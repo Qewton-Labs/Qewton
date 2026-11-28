@@ -109,7 +109,11 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
         return self._current_product.subproduct(factors)
 
     def to_numpy(self) -> None:
-        """Convert the current points and cells to numpy arrays in place."""
+        """Convert the current points and cells to numpy arrays in place;
+        a second call changes nothing (the values of one run may be drawn
+        more than once)."""
+        if self._is_numpy:
+            return
         if self._current_points is not None:
             self._current_points = self.backend.to_numpy(self._current_points)
         if self._current_cells is not None:

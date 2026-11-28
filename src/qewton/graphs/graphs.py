@@ -1039,6 +1039,7 @@ class Graph(Serializable):
         mode: EvaluationPhase = EvaluationPhase.ALWAYS,
         discretization: "float | dict[Variable, float] | None" = None,
         on_node_done: "Callable[[Node], None] | None" = None,
+        until: "Node | None" = None,
     ):
         """Run all nodes in execution order.
 
@@ -1059,19 +1060,26 @@ class Graph(Serializable):
                 discretization. None (default) samples as usual.
             on_node_done: Called with each node of this graph once it has
                 run, in execution order, e.g. to report progress.
+            until: If given, only this node and the nodes it needs are run
+                (unlike :meth:`run_to`, which leaves the node itself out).
         """
         self._ensure_plan()
+        owners = self._nodes_needed_for({until}) if until is not None else None
         if discretization is None:
-            self._execute(mode, on_node_done=on_node_done)
+            self._execute(mode, owners=owners, on_node_done=on_node_done)
             return
         from qewton.data.dataloaders.sampler.point_sampler import (
             PointSampler,
             discretization_mode,
         )
 
-        samplers = [node for node in self.sorted_nodes if isinstance(node, PointSampler)]
+        samplers = [
+            node
+            for node in self.sorted_nodes
+            if isinstance(node, PointSampler) and (owners is None or node in owners)
+        ]
         with discretization_mode(samplers, discretization):
-            self._execute(mode, on_node_done=on_node_done)
+            self._execute(mode, owners=owners, on_node_done=on_node_done)
 
     def _build_path_to_node(self, node: Node) -> set[Node]:
         """Unordered set of all nodes `node` depends on inside this graph,

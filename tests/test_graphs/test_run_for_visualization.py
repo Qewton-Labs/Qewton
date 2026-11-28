@@ -92,6 +92,13 @@ class TestVisualizeWithoutRunning:
         assert isinstance(layout, Overlay)
         assert isinstance(layout.plots[0], HeatmapPlot)
 
+    def test_draws_the_same_run_more_than_once(self, graph_sampler_model):
+        graph, _, model = graph_sampler_model
+        graph.run(discretization=0.05)
+        graph.visualize(model.output_ports[0], run=False)
+        layout = graph.visualize(model.output_ports[0], run=False)
+        assert isinstance(layout.plots[0], HeatmapPlot)
+
     def test_matches_visualizing_with_a_run_at_the_same_discretization(
         self, graph_sampler_model
     ):
@@ -123,3 +130,15 @@ class TestMeshModeSizes:
         sampler.unset_mesh_mode()
         assert before == points() == 20
         assert meshed > 20
+
+
+class TestRunUntil:
+    def test_runs_only_the_nodes_a_node_needs_and_the_node(self, graph_sampler_model):
+        graph, sampler, model = graph_sampler_model
+        done = []
+        graph.run(until=sampler, on_node_done=done.append, discretization=0.1)
+        assert done == [sampler]
+        assert sampler.mesh_mode is False
+        done.clear()
+        graph.run(until=model, on_node_done=done.append)
+        assert done == [sampler, model]
