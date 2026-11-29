@@ -3,7 +3,7 @@ them from plain Python functions."""
 
 from __future__ import annotations
 from collections import deque
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from typing import Any, Callable, TYPE_CHECKING
 from warnings import warn
 import inspect
@@ -78,6 +78,9 @@ class Graph(Serializable):
         self.sorted_nodes: list[Node] = []
         self.graph_was_sorted = False
         self.mode = EvaluationPhase.ALWAYS
+        # The mesh distance of the last run, None if it sampled as usual;
+        # visualize(run=False) reads the configurations in that mode.
+        self._discretization = None
 
         self.incoming_edges: dict[Node, list[Edge]] = {}
         self.outgoing_edges: dict[Node, list[Edge]] = {}
@@ -987,9 +990,12 @@ class Graph(Serializable):
             outputs = tuple((path, port) for port in node.output_ports)
             self._steps.append((node, sources, outputs, owner or node))
 
-    def _execute(self, mode, owners=None, on_node_done=None) -> None:
+    def _execute(self, mode, owners=None, on_node_done=None, discretization=None) -> None:
         """Evaluate the listed steps, only those of `owners` if given; call
-        `on_node_done` with each owning node after its last step."""
+        `on_node_done` with each owning node after its last step. Remember
+        `discretization`, the mesh distance the samplers run with (None when
+        they sample as usual)."""
+        self._discretization = discretization
         values = self._values
         steps = [step for step in self._steps if owners is None or step[3] in owners]
         last_step = {id(step[3]): index for index, step in enumerate(steps)}
@@ -1056,8 +1062,9 @@ class Graph(Serializable):
                 it outputs the vertices of a mesh of its geometry with this
                 maximal vertex distance (one value, or one per geometry
                 Variable) instead of sampled points. The values can then be
-                drawn with ``visualize(port, run=False)`` at the same
-                discretization. None (default) samples as usual.
+                drawn with ``visualize(port, run=False)``. None (default)
+                samples as usual; ``visualize(port, run=False)`` then draws
+                the sampled points.
             on_node_done: Called with each node of this graph once it has
                 run, in execution order, e.g. to report progress.
             until: If given, only this node and the nodes it needs are run
@@ -1079,7 +1086,12 @@ class Graph(Serializable):
             if isinstance(node, PointSampler) and (owners is None or node in owners)
         ]
         with discretization_mode(samplers, discretization):
-            self._execute(mode, owners=owners, on_node_done=on_node_done)
+            self._execute(
+                mode,
+                owners=owners,
+                on_node_done=on_node_done,
+                discretization=discretization,
+            )
 
     def _build_path_to_node(self, node: Node) -> set[Node]:
         """Unordered set of all nodes `node` depends on inside this graph,
@@ -1140,14 +1152,15 @@ class Graph(Serializable):
         return [n for n in nodes_to_run if isinstance(n, PointSampler)]
 
     def _run_nodes_needed_for(
-        self, ports: tuple[Port, ...], mode: EvaluationPhase
+        self, ports: tuple[Port, ...], mode: EvaluationPhase, discretization=None
     ) -> None:
         """Run every node needed to produce a value for each of `ports` in
         topological order, including the owning nodes of `ports`. Requires
-        a sorted graph."""
+        a sorted graph. `discretization`: the mesh distance the samplers are
+        switched to by the caller, if any."""
         nodes_to_run = self._nodes_needed_for({p.node for p in ports})
         self._ensure_plan()
-        self._execute(mode, owners=nodes_to_run)
+        self._execute(mode, owners=nodes_to_run, discretization=discretization)
 
     def diagram(self,
                 depth: int = 1,
@@ -1245,7 +1258,8 @@ class Graph(Serializable):
             max_vertex_distance: Maximal vertex distance of the mesh used in
                 mesh mode. A dict sets it per geometry Variable, e.g. per
                 factor of a space-time domain; geometries missing from it use
-                None (the coarsest mesh). Unused with plain reference data.
+                None (the coarsest mesh). Unused with plain reference data,
+                and with ``run=False`` (the last run's distance is used).
             device: If given, every node needed for `port` is moved to this
                 device before running, and mesh-mode points are created there.
             share_scale: With `reference`, whether the reference and prediction
@@ -1278,11 +1292,12 @@ class Graph(Serializable):
             mode: The evaluation phase every run node is set to; selects which
                 split a data loader provides.
             run: Whether to run the nodes needed for `port` first. False
-                draws the values of the last run instead, which must have
-                been ``run(discretization=max_vertex_distance)`` at the same
-                `max_vertex_distance` (the configurations are read in mesh
-                mode, so data and configuration agree). Not supported with
-                `reference`.
+                draws the values of the last run instead, in the mode it ran
+                in: on its mesh after ``run(discretization=...)``, or the
+                sampled points after a run that sampled as usual (e.g. a
+                scatter plot of random points). The configurations are read
+                in that mode, so data and configuration agree. Not supported
+                with `reference`.
             **plot_kwargs: Passed to
                 :func:`~qewton.visualization.auto.auto_plot` for every plot.
 
@@ -1355,13 +1370,21 @@ class Graph(Serializable):
         combined_variable = Variable.compose(variables) if variables else None
         value = self._shared_value(variables)
         plots = AutoPlots(controls)
-        # The configurations are read in mesh mode: the dims bound to the
-        # number of points of a sampler have the number of mesh points.
-        with discretization_mode(samplers, max_vertex_distance, device):
-            # Without running, the values are those of an earlier run in mesh
-            # mode; switching to mesh mode sized the configurations for them.
+        # The configurations are read in the mode the values were made in:
+        # in mesh mode the dims bound to the number of points of a sampler
+        # have the number of mesh points. Without running, that is the mode
+        # of the last run, mesh or sampled as usual.
+        distance = max_vertex_distance if run else self._discretization
+        mesh = (
+            discretization_mode(samplers, distance, device)
+            if distance is not None
+            else nullcontext()
+        )
+        with mesh:
             if run:
-                self._run_nodes_needed_for(run_ports, mode=mode)
+                self._run_nodes_needed_for(
+                    run_ports, mode=mode, discretization=max_vertex_distance
+                )
             mask_values = self._mask_values(mask)
 
             # Move right before plotting, not before running - the sampler(s)
@@ -1533,7 +1556,9 @@ class Graph(Serializable):
 
                 samplers = self._samplers_on_path_to((port,))
                 modes.enter_context(discretization_mode(samplers, max_vertex_distance, device))
-                self._run_nodes_needed_for(run_ports, mode=mode)
+                self._run_nodes_needed_for(
+                    run_ports, mode=mode, discretization=max_vertex_distance
+                )
 
                 for sampler in samplers:
                     for sampled_geometry in sampler.sampled_geometries:

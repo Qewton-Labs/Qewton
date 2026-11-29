@@ -7,9 +7,10 @@ import pytest
 from qewton.algorithms.dl_models.fcn import FCN
 from qewton.config.variables import Variable
 from qewton.data.dataloaders.sampler.grid_sampler import GridSampler
+from qewton.data.dataloaders.sampler.random_sampler import RandomUniformSampler
 from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
 from qewton.graphs.graphs import Graph
-from qewton.visualization import HeatmapPlot
+from qewton.visualization import HeatmapPlot, ScatterPlot
 from qewton.visualization.layout import Overlay
 
 
@@ -107,6 +108,42 @@ class TestVisualizeWithoutRunning:
         stored = graph.visualize(model.output_ports[0], run=False)
         fresh = graph.visualize(model.output_ports[0], max_vertex_distance=0.05)
         assert type(stored.plots[0]) is type(fresh.plots[0])
+
+    def test_needs_no_distance_after_a_mesh_run(self, graph_sampler_model):
+        graph, _, model = graph_sampler_model
+        graph.run(discretization=0.1)
+        # The run's distance is used; another one given here is ignored.
+        layout = graph.visualize(model.output_ports[0], run=False, max_vertex_distance=0.02)
+        data = layout.plots[0]
+        fresh = graph.visualize(model.output_ports[0], max_vertex_distance=0.1).plots[0]
+        assert np.asarray(data.data).shape == np.asarray(fresh.data).shape
+
+    def test_draws_a_run_that_sampled_as_usual(self, graph_sampler_model):
+        graph, sampler, model = graph_sampler_model
+        graph.run()
+        layout = graph.visualize(model.output_ports[0], run=False)
+        assert sampler.mesh_mode is False
+        assert np.asarray(layout.plots[0].data).shape[0] == 20
+
+    def test_draws_random_points_as_a_scatter(self):
+        X = Variable("x", 2)
+        U = Variable("u", 1)
+        sampler = RandomUniformSampler(Rectangle(X, [0.0, 0.0], 1.0, 1.0), 50)
+        model = FCN(in_neurons=X, hidden_neurons=4, out_neurons=U, n_hidden_layers=1)
+        graph = Graph()
+        graph.connect(sampler, model)
+        graph.setup()
+        graph.run()
+        layout = graph.visualize(model.output_ports[0], run=False)
+        assert isinstance(layout.plots[0], ScatterPlot)
+        assert np.asarray(layout.plots[0].data).shape[0] == 50
+
+    def test_a_run_for_a_plot_counts_as_the_last_run(self, graph_sampler_model):
+        graph, _, model = graph_sampler_model
+        graph.run()
+        graph.visualize(model.output_ports[0], max_vertex_distance=0.1)
+        again = graph.visualize(model.output_ports[0], run=False)
+        assert isinstance(again.plots[0], HeatmapPlot)
 
     def test_refuses_a_reference_without_running(self, graph_sampler_model):
         graph, _, model = graph_sampler_model
