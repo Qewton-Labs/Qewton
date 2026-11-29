@@ -145,6 +145,21 @@ class TestVisualizeWithoutRunning:
         again = graph.visualize(model.output_ports[0], run=False)
         assert isinstance(again.plots[0], HeatmapPlot)
 
+    def test_draws_a_port_inside_a_graph_node(self, graph_sampler_model):
+        """An FCN is a graph of layers; the outer graph keeps the values of
+        the ports inside it, so an inner activation can be drawn."""
+        graph, _, model = graph_sampler_model
+        graph.run(discretization=0.1)
+        activation = model.inner_graph.sorted_nodes[1]
+        layout = graph.visualize(activation.output_ports[0], run=False)
+        assert isinstance(layout.plots[0], HeatmapPlot)
+
+    def test_runs_up_to_a_port_inside_a_graph_node(self, graph_sampler_model):
+        graph, _, model = graph_sampler_model
+        activation = model.inner_graph.sorted_nodes[1]
+        layout = graph.visualize(activation.output_ports[0], max_vertex_distance=0.1)
+        assert isinstance(layout.plots[0], HeatmapPlot)
+
     def test_refuses_a_reference_without_running(self, graph_sampler_model):
         graph, _, model = graph_sampler_model
         with pytest.raises(ValueError, match="run"):

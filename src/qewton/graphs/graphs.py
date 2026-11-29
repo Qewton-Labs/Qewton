@@ -1137,11 +1137,21 @@ class Graph(Serializable):
 
     def _nodes_needed_for(self, target_nodes: set[Node]) -> set[Node]:
         """All nodes needed to produce a value for `target_nodes`,
-        including the target nodes themselves."""
-        nodes_to_run = set(target_nodes)
-        for node in target_nodes:
+        including the target nodes themselves. A node inside a GraphNode
+        stands for the outermost GraphNode containing it, which runs whole."""
+        outer = {self._outermost(node) for node in target_nodes}
+        nodes_to_run = set(outer)
+        for node in outer:
             nodes_to_run |= self._build_path_to_node(node)
         return nodes_to_run
+
+    def _outermost(self, node: Node) -> Node:
+        """`node` itself if it is a node of this graph, else the GraphNode of
+        this graph that contains it (at any depth)."""
+        if node in self.nodes:
+            return node
+        path = self._path_of(node, None)
+        return path[0] if path else node
 
     def _samplers_on_path_to(self, ports: tuple[Port, ...]) -> list:
         """All PointSamplers needed to produce a value for any of `ports`,
@@ -1395,7 +1405,7 @@ class Graph(Serializable):
 
             for p in ports:
                 data = p.node.backend.to_numpy(self.value_of(p))
-                config = p.get_data_configuration(self)
+                config = self._with_named_features(p.get_data_configuration(self), p)
                 if combined_variable is not None:
                     data, config = self._narrow_to_variable(
                         data, config, combined_variable
@@ -1728,6 +1738,32 @@ class Graph(Serializable):
                 else:
                     plot.title = name
             return layout
+
+    @staticmethod
+    def _with_named_features(config: DataConfiguration, port: Port) -> DataConfiguration:
+        """`config`, with its features named after the node of `port` if they
+        have no named Variable (e.g. the hidden neurons after a layer inside a
+        network), so auto_plot can draw them; else `config` itself."""
+        features = config.feature_axes
+        if features is None or features.is_empty:
+            return config
+        variable = features.variables
+        if variable is not None and not variable.is_empty and variable.name is not None:
+            return config
+        sizes = [getattr(dim, "size", dim) for dim in features.shape]
+        if not all(isinstance(size, int) for size in sizes):
+            return config
+        name = port.node.name or type(port.node).__name__
+        count = int(np.prod(sizes))
+        # Scalars, one per feature: auto_plot draws each and selects among them.
+        named = Variable.compose([Variable(f"{name}_{i + 1}", 1) for i in range(count)])
+        if count == 1:
+            named = Variable(name, 1)
+        new_axes = tuple(
+            FeatureAxes(named) if isinstance(axes, FeatureAxes) else axes
+            for axes in config.axes
+        )
+        return DataConfiguration(*new_axes, dtype=config.dtype)
 
     @staticmethod
     def _narrow_to_variable(data, config: DataConfiguration, variable: Variable):
