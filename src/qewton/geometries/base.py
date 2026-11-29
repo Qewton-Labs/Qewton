@@ -56,6 +56,9 @@ class Geometry(Serializable, Generic[TensorType]):
         backend: The backend used for computations.
 
     Attributes:
+        name (str or None): A name given to the geometry, e.g. a TeX formula
+            such as ``r"\Gamma"`` or ``r"\partial\Omega"``; None until set.
+            Not set by the library itself, a boundary starts without one.
         variable (Variable): The variable that belongs to this geometry.
         dim (int or None): The dimension, taken from `variable` if it is not
             empty, otherwise the `dim` passed at construction or set by
@@ -89,6 +92,7 @@ class Geometry(Serializable, Generic[TensorType]):
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
     ):
         self.variable = variable if variable is not None else Variable.empty()
+        self.name: str | None = None
         self._dim = dim
         self.shape: tuple[int | None, ...] | EllipsisType = shape
         if variable is not None and dim is not None:

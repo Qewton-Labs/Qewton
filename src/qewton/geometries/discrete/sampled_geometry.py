@@ -47,6 +47,9 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
         super().__init__(
             shape=(n_points,), variable=geometry.variable, backend=geometry.backend
         )
+        # The points are a discretization of `geometry`, as the library's
+        # other discretizations record it.
+        self.discretization_of = geometry
 
     def __deepcopy__(self, memo):
         """Return this object itself instead of a copy."""
