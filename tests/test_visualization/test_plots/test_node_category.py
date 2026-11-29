@@ -4,7 +4,7 @@ import pytest
 
 from qewton.algorithms import FCN
 from qewton.constraints import MSEConstraint
-from qewton.data.dataloaders.base import DataLoader
+from qewton.data.dataloaders import DataLoader
 from qewton.visualization import NodeCategory, node_category
 
 

@@ -51,12 +51,6 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
         # other discretizations record it.
         self.discretization_of = geometry
 
-    def __deepcopy__(self, memo):
-        """Return this object itself instead of a copy."""
-        # Shared, sampler-owned state: copies of a DataConfiguration must
-        # keep referencing the object the sampler updates.
-        return self
-
     @property
     def discretization_points(self) -> TensorType:
         return self._current_points  # type: ignore

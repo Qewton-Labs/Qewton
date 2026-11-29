@@ -128,10 +128,28 @@ class TestBoundHyperParameters:
         assert AxesDim(width).hyperparameters == (width,)
 
     def test_merged_dims_report_the_hyperparameters_of_both(self):
+        """Merged dims are one group of a Matching; it knows the
+        HyperParameters of all of them."""
+        from qewton.config.matching import Matching
         from qewton.optim.parameters.hyperparameter_base import HyperParameter
 
         first, second = HyperParameter.inferred("a"), HyperParameter.inferred("b")
         dim_a, dim_b = AxesDim(first), AxesDim(second)
-        dim_a.merge(dim_b)
-        assert set(dim_a.hyperparameters) == {first, second}
-        assert set(dim_b.hyperparameters) == {first, second}
+        matching = Matching()
+        matching.merge(dim_a, dim_b)
+        assert {id(p) for p in matching.parameters(dim_a)} == {id(first), id(second)}
+        assert {id(p) for p in matching.parameters(dim_b)} == {id(first), id(second)}
+        # Each dim still reports only its own.
+        assert dim_a.hyperparameters[0] is first and len(dim_a.hyperparameters) == 1
+
+    def test_an_unmerged_dim_reports_only_its_own_in_a_matching(self):
+        from qewton.config.matching import Matching
+        from qewton.optim.parameters.hyperparameter_base import HyperParameter
+
+        width = HyperParameter.inferred("width")
+        matching = Matching()
+        dim = AxesDim(width)
+        matching.merge(dim, AxesDim(None))
+        assert len(matching.parameters(dim)) == 1
+        assert matching.parameters(dim)[0] is width
+        assert matching.parameters(AxesDim(3)) == ()

@@ -57,7 +57,7 @@ class Geometry(Serializable, Generic[TensorType]):
 
     Attributes:
         name (str or None): A name given to the geometry, e.g. a TeX formula
-            such as ``r"\Gamma"`` or ``r"\partial\Omega"``; None until set.
+            such as ``\\Gamma`` or ``\\partial\\Omega``; None until set.
             Not set by the library itself, a boundary starts without one.
         variable (Variable): The variable that belongs to this geometry.
         dim (int or None): The dimension, taken from `variable` if it is not
@@ -312,6 +312,10 @@ class Geometry(Serializable, Generic[TensorType]):
         )
         dis_geo.discretization_of = self
         return dis_geo
+
+    #: Whether this geometry consists of given points (and cells), so that
+    #: nothing discretizes it further.
+    is_discrete = False
 
     def is_discretization_of(
         self, other_geometry: Geometry  # pylint: disable=unused-argument
@@ -572,6 +576,8 @@ class DiscreteGeometry(Geometry[TensorType]):
         overrides `structure`, `topological_dim` and `cells`, and
         :meth:`axis_coordinates` for :attr:`Structure.GRID`.
     """
+
+    is_discrete = True
 
     def __init__(
         self,

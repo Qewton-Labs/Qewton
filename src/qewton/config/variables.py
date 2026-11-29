@@ -4,13 +4,18 @@ from qewton.config.saving.saving import Serializable
 
 
 class Variable(Serializable):
-    """A named quantity of the data, e.g. a coordinate or a field; ports
-    and axes refer to it by identity, not by name.
+    """A named quantity of the data, e.g. ``u`` with 1 or ``x`` with 2
+    components; ports and axes refer to it by identity, not by name.
 
     A Variable of several dims has a child per dim (`<name>_<i>`), or the
     given children in order. Combining Variables (`x * t`) gives a composite
     named after its parts. The placeholder for "no variable" is
     :meth:`empty`, the only Variable without a name.
+
+    Variables are values: two are equal if their names, dims and children
+    are (``==``), and copies are equal to the original. Composing them
+    (``u * p``) builds a new Variable and leaves its parts unchanged; the
+    order of the children matters.
 
     Args:
         name: The name of the quantity; required and not empty.
@@ -22,21 +27,6 @@ class Variable(Serializable):
     Raises:
         ValueError: If the name is empty, or dims and children disagree.
     """
-
-    def __deepcopy__(self, memo):
-        # Variables are objects with reference identity, not names (the
-        # same principle that makes Scale an object rather than a string
-        # key) - two ports/configs are "the same quantity" exactly when
-        # they share one Variable instance. Every node's dynamic
-        # DataConfiguration is a deepcopy of its static one
-        # (Node.copy_data_config_of_port), so without this, a caller who
-        # deliberately passes the same Variable to two different nodes
-        # would still see two different (deep-copied) objects looking back
-        # from each node's own dynamic config - silently defeating any
-        # identity-based comparison. Exempted from copying instead, the
-        # same way SampledGeometry.__deepcopy__ already exempts itself for
-        # an analogous reason.
-        return self
 
     def __init__(
         self,
@@ -74,8 +64,6 @@ class Variable(Serializable):
             overall_dim = 0
             c_dim_is_none = False
             for child in children:
-                if child.parent is None:
-                    child.parent = self
                 if isinstance(child.dim, tuple):
                     raise ValueError("Children cannot have multiple axes.")
                 if isinstance(child.dim, int):
@@ -191,12 +179,7 @@ class Variable(Serializable):
         return f"Variable({self.name}, dim={self.dim}, children={len(self.children)})"
 
     def __mul__(self, other: Variable) -> "Variable":
-        new_var = Variable(name=f"({self.name}, {other.name})", children=[self, other])
-        if self.parent is None:
-            self.parent = new_var
-        if other.parent is None:
-            other.parent = new_var
-        return new_var
+        return Variable(name=f"({self.name}, {other.name})", children=[self, other])
 
     __add__ = __mul__
 
