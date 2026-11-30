@@ -2,6 +2,7 @@
 and :class:`BoundaryGeometry`."""
 
 from __future__ import annotations
+from abc import abstractmethod
 from enum import Enum, auto
 from types import EllipsisType
 import warnings
@@ -304,11 +305,13 @@ class Geometry(Serializable, Generic[TensorType]):
                     p_s == s or s is None
                 ), f"Default shape {self.shape} does not match provided points"
 
-        dis_geo = DiscreteGeometry(
+        from qewton.geometries.discrete.point_cloud import PointCloud
+
+        # The given points as a plain point set of this geometry's variable.
+        dis_geo = PointCloud(
             variable=self.variable,
-            dim=self.dim,
-            shape=shape,
             discretization_points=discretization_points,
+            backend=self.backend,
         )
         dis_geo.discretization_of = self
         return dis_geo
@@ -447,8 +450,21 @@ class Geometry(Serializable, Generic[TensorType]):
         """
         raise NotImplementedError()
 
+    @classmethod
+    def construct_new_object(cls, serializer, data_config: dict) -> Any:
+        """See :meth:`Serializable.construct_new_object`. Files of format
+        version 1 hold a placeholder as `Geometry`, abstract since: it loads
+        as a :class:`PlaceholderGeometry`."""
+        target = PlaceholderGeometry if cls is Geometry else cls
+        return target.__new__(target)
+
+    @abstractmethod
     def bounding_box(self):
         """Compute the axis-aligned bounds of the geometry.
+
+        Every concrete geometry implements it, which also makes `Geometry`
+        itself abstract: a geometry is always of a concrete kind; an unknown
+        one is a :class:`PlaceholderGeometry`.
 
         Returns:
             TensorType: Tensor of length ``2 * dim`` of the form
@@ -503,6 +519,18 @@ class Geometry(Serializable, Generic[TensorType]):
         if self._user_volume is None:
             return self._get_volume()
         return self._user_volume
+
+
+class PlaceholderGeometry(Geometry[TensorType]):
+    """Stands in for a geometry not known yet, e.g. of geometry axes
+    declared only by their shape; it has a shape but no extent.
+
+    Args:
+        variable, dim, shape, backend: As for :class:`Geometry`.
+    """
+
+    def bounding_box(self):
+        raise ValueError("A placeholder geometry has no extent.")
 
 
 class Structure(Enum):
@@ -592,17 +620,33 @@ class DiscreteGeometry(Geometry[TensorType]):
         self.discretization_points = discretization_points
         self.point_filter: TensorType | None = None
 
+    @classmethod
+    def construct_new_object(cls, serializer, data_config: dict) -> Any:
+        """See :meth:`Serializable.construct_new_object`. Files of format
+        version 1 hold plain point sets as `DiscreteGeometry`, abstract since:
+        they load as a :class:`~qewton.geometries.discrete.point_cloud.PointCloud`."""
+        from qewton.geometries.discrete.point_cloud import PointCloud
+
+        target = PointCloud if cls is DiscreteGeometry else cls
+        return target.__new__(target)
+
+    # Every kind of discrete geometry says how its points are connected,
+    # which also makes `DiscreteGeometry` itself abstract; a plain set of
+    # points is a PointCloud.
     @property
+    @abstractmethod
     def structure(self) -> Structure:
-        return Structure.POINTS
+        """How the points are connected."""
 
     @property
+    @abstractmethod
     def topological_dim(self) -> int:
-        return 0
+        """Dimension of the cells: 0 for points, 1 for curves, ..."""
 
     @property
+    @abstractmethod
     def cells(self) -> np.ndarray | None:
-        return None
+        """Point indices per cell; None for points without cells."""
 
     @property
     def boundary_cells(self) -> np.ndarray:

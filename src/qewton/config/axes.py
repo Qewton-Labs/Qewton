@@ -207,13 +207,13 @@ class GeometryAxes(Axes):
             ValueError: Only one geometry or shape can be provided, not both.
             ValueError: Either geometry or shape must be provided.
         """
-        from qewton.geometries.base import Geometry
+        from qewton.geometries.base import Geometry, PlaceholderGeometry
 
         self._geometry: Geometry
         if geometry is not None:
             self._geometry = geometry
         elif shape is not None and geometry is None:
-            self._geometry = Geometry(
+            self._geometry = PlaceholderGeometry(
                 shape=tuple(i.size if isinstance(i, AxesDim) else i for i in shape)
             )
         else:

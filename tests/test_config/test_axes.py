@@ -12,7 +12,7 @@ from qewton.config.axes import (
 )
 from qewton.config.variables import Variable
 from qewton.config.errors import DataConfigMismatchError
-from qewton.geometries.base import Geometry
+from qewton.geometries.base import PlaceholderGeometry
 
 # --- AxesDim Tests ---
 
@@ -74,7 +74,7 @@ def test_batch_axes():
 
 
 def test_geometry_axes_init():
-    geo = Geometry(shape=(128, 128))
+    geo = PlaceholderGeometry(shape=(128, 128))
     ga = GeometryAxes(geometry=geo)
     assert len(ga.shape) == 2
     assert ga.geometry == geo
