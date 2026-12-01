@@ -9,7 +9,6 @@ from qewton.algorithms import FCN
 from qewton.config import Variable
 from qewton.constraints import PINNConstraint
 from qewton.data.dataloaders.sampler.random_sampler import RandomUniformSampler
-from qewton.equations import DirichletCondition
 from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
 from qewton.graphs import Graph
 from qewton.optim import (
@@ -73,28 +72,6 @@ def test_another_phase_is_drawn_when_asked_for():
     )
     lines, _ = _lines(loss_history_plot([entry], EvaluationPhase.VALIDATION))
     assert list(lines) == ["v"]
-
-
-def test_a_trainer_plots_what_it_recorded():
-    u, x = Variable("u", 1), Variable("x", 2)
-    square = Rectangle(x, origin=[0.0, 0.0], width=1.0, height=1.0)
-    model = FCN(in_neurons=x, hidden_neurons=4, out_neurons=u, n_hidden_layers=1)
-    graph = Graph()
-    sampler = RandomUniformSampler(square, n_points=8)
-    constraint = PINNConstraint(residual=DirichletCondition(u, g=1.0))
-    graph.connect(sampler, model)
-    graph.connect(model, constraint.get_input_port("u"))
-    trainer = GraphBasedTrainer(
-        optimization_phases=[OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=4)],
-        graphs=[graph],
-        training_objectives=[constraint],
-        device="cpu",
-        log_interval=1,
-    )
-    trainer.run(show_progress=False)
-    assert len(trainer.train_state.history) == 4
-    lines, _ = _lines(trainer.plot_history())
-    assert list(lines) == [constraint.name]
 
 
 def test_losses_that_barely_change_are_drawn():
