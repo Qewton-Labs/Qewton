@@ -207,13 +207,13 @@ class GeometryAxes(Axes):
             ValueError: Only one geometry or shape can be provided, not both.
             ValueError: Either geometry or shape must be provided.
         """
-        from qewton.geometries.base import Geometry
+        from qewton.geometries.base import Geometry, PlaceholderGeometry
 
         self._geometry: Geometry
         if geometry is not None:
             self._geometry = geometry
         elif shape is not None and geometry is None:
-            self._geometry = Geometry(
+            self._geometry = PlaceholderGeometry(
                 shape=tuple(i.size if isinstance(i, AxesDim) else i for i in shape)
             )
         else:
@@ -359,7 +359,7 @@ class FeatureAxes(Axes):
         """
         if self._variable is not None:
             return self._variable
-        return Variable()
+        return Variable.empty()
 
     def _content_open(self) -> bool:
         """Features without a Variable can get one."""
@@ -492,6 +492,16 @@ class AxesDim(Serializable):
         """Whether this dim can have another size at every place: it has no
         size and is bound to no HyperParameter."""
         return self._size is None and not self.parameters
+
+    @property
+    def hyperparameters(self) -> tuple:
+        """The HyperParameters this dim is bound to (its `parameters`); empty
+        for a dim whose size is not bound to one.
+
+        Returns:
+            tuple[HyperParameter, ...]: The bound HyperParameters.
+        """
+        return tuple(self.parameters)
 
     @property
     def parts(self) -> tuple:

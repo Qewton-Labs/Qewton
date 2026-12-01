@@ -406,9 +406,9 @@ class TestVisualizeEvaluationPhase:
         seen_modes = []
         original = Graph._run_nodes_needed_for
 
-        def spy(self, ports, mode):
+        def spy(self, ports, mode, **kwargs):
             seen_modes.append(mode)
-            return original(self, ports, mode)
+            return original(self, ports, mode, **kwargs)
 
         monkeypatch.setattr(Graph, "_run_nodes_needed_for", spy)
         return seen_modes

@@ -11,7 +11,7 @@ from qewton.config import (
     GeometryAxes,
     Variable,
 )
-from qewton.geometries.base import Geometry
+from qewton.geometries.base import PlaceholderGeometry
 
 
 def test_save_and_load_variable_leaf(tmp_path):
@@ -77,7 +77,7 @@ def test_save_and_load_batch_axes(tmp_path):
 
 
 def test_save_and_load_geometry_axes(tmp_path):
-    geometry = Geometry(
+    geometry = PlaceholderGeometry(
         variable=Variable(
             name="domain",
             children=[Variable(name="x", dim=2), Variable(name="y", dim=3)],
@@ -162,7 +162,7 @@ def test_save_and_load_data_configuration_with_feature_axes(tmp_path):
 
 
 def test_save_and_load_data_configuration_with_batch_geometry_feature_axes(tmp_path):
-    geometry = Geometry(
+    geometry = PlaceholderGeometry(
         variable=Variable(name="domain", children=[Variable(name="x", dim=2)]),
         shape=(24, 12),
     )
@@ -201,7 +201,7 @@ def test_save_and_load_data_configuration_with_batch_geometry_feature_axes(tmp_p
 
 
 def test_save_and_load_data_configuration_with_ellipsis_and_multiple_axes(tmp_path):
-    geometry = Geometry(shape=(10, 20))
+    geometry = PlaceholderGeometry(shape=(10, 20))
     feature_axes = FeatureAxes(
         variable=Variable(
             name="state",

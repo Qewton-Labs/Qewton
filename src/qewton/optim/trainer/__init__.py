@@ -4,6 +4,7 @@ from .training_controllers import OptimizationPhase, TrainerState
 from .base_trainer import Trainer
 from .graph_trainer import GraphBasedTrainer
 from .function_trainer import FunctionBasedTrainer
+from .history import loss_history_plot
 
 from .callbacks.base_callback import Callback
 from .callbacks.training_callbacks import (

@@ -32,12 +32,14 @@ scale in every state).
   DataFrame); text and boolean columns are categorical. Channels take
   column names or Selectors of them; controls reference a column and draw
   the rows of one of its values; log columns are drawn by their log10
-  with ticks labeled by values. Types: `TableScatter`, `TableHeatMap`,
-  `ParallelCoordinatesPlot`.
+  with ticks labeled by values. Types: `TableScatter`, `TableLine` (rows
+  joined in the order of x), `TableHeatMap`, `ParallelCoordinatesPlot`.
 - **`GeometryPlot`** (`geometry/`): a geometry without data: points,
   curves, surfaces with edges, volumes by their boundary.
 - **`GraphPlot`** (`graph/`): a computation graph as a node-link diagram,
-  laid out by `GraphLayout`.
+  laid out by `GraphLayout`. A node's colors follow its `NodeCategory`,
+  which `node_category` reads from the node's class (also for a class
+  without any node, e.g. to describe a node type).
 
 ## Results (`result.py`)
 
@@ -45,7 +47,7 @@ scale in every state).
 |---|---|---|
 | `HeatmapResult` | colored cells of a rectilinear grid | `HeatmapPlot`, `TableHeatMap` |
 | `SurfaceResult` | triangles, flat in 2D or a surface in 3D | `HeatmapPlot` (mesh), `SurfacePlot`, `GeometryPlot` |
-| `LineResult` | segments through points | `LinePlot`, `GeometryPlot` |
+| `LineResult` | segments through points | `LinePlot`, `TableLine`, `GeometryPlot` |
 | `MarkerResult` | a marker per point | `ScatterPlot`, `TableScatter`, `GeometryPlot` |
 | `BarResult` | a bar per point | `BarPlot` |
 | `ArrowResult` | an arrow per point | `VectorPlot` |

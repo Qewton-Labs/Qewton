@@ -29,6 +29,6 @@ from .data import (
     VectorPlot,
     drawable_geometry,
 )
-from .table import TablePlot, ParallelCoordinatesPlot, TableHeatMap, TableScatter
+from .table import TablePlot, ParallelCoordinatesPlot, TableHeatMap, TableLine, TableScatter
 from .geometry import GeometryPlot
 from .graph import GraphPlot

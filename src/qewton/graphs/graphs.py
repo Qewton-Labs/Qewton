@@ -3,7 +3,7 @@ them from plain Python functions."""
 
 from __future__ import annotations
 from collections import deque
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from typing import Any, Callable, TYPE_CHECKING
 from warnings import warn
 import inspect
@@ -79,6 +79,9 @@ class Graph(Serializable):
         self.sorted_nodes: list[Node] = []
         self.graph_was_sorted = False
         self.mode = EvaluationPhase.ALWAYS
+        # The mesh distance of the last run, None if it sampled as usual;
+        # visualize(run=False) reads the configurations in that mode.
+        self._discretization = None
 
         self.incoming_edges: dict[Node, list[Edge]] = {}
         self.outgoing_edges: dict[Node, list[Edge]] = {}
@@ -326,6 +329,42 @@ class Graph(Serializable):
                 if default is not None:
                     configs[port].merge(default)
 
+    @contextmanager
+    def _unchanged_on_mismatch(self):
+        """Leave the nodes, edges and configurations as they were if the
+        body raises a DataConfigMismatchError. Merging can not be undone, so
+        the configurations are matched again from the declarations."""
+        nodes = set(self.nodes)
+        incoming = {node: list(edges) for node, edges in self.incoming_edges.items()}
+        outgoing = {node: list(edges) for node, edges in self.outgoing_edges.items()}
+        from_outside = list(self.edges_from_outside)
+        to_outside = list(self.edges_to_outside)
+        skip_connections = list(self.skip_connections)
+        try:
+            yield
+        except DataConfigMismatchError:
+            self.nodes.clear()
+            self.nodes.update(nodes)
+            self.incoming_edges, self.outgoing_edges = incoming, outgoing
+            self.edges_from_outside = from_outside
+            self.edges_to_outside = to_outside
+            self.skip_connections = skip_connections
+            self._rematch()
+            raise
+
+    def _rematch(self) -> None:
+        """Match again after a part of the graph is gone (an edge or node
+        removed or replaced, a connection that failed). Sizes inferred from
+        the connections may have lost their source, so the inferred
+        HyperParameters of the nodes not built yet are opened and inferred
+        anew from the remaining connections; a built node keeps them, since
+        its weights depend on them."""
+        for node in self.nodes:
+            if node.state == NodeState.UNINITIALIZED:
+                for parameter in node.hyperparameters:
+                    parameter.reopen()
+        self._rebuild(refine=False)
+
     def _rebuild(self, refine: bool) -> None:
         """Match all configurations from the declarations. With `refine`,
         as at the end of a setup, also defaults of unconnected inputs, and
@@ -525,7 +564,8 @@ class Graph(Serializable):
             ValueError: If the numbers of ports do not match or an input port
                 is already connected.
             DataConfigMismatchError: If the data configurations of the
-                connected ports are incompatible.
+                connected ports are incompatible. The graph is left as it
+                was: no node or edge is added.
         """
         self._check_graph_was_sorted()
         self._invalidate()
@@ -557,17 +597,18 @@ class Graph(Serializable):
         for to_port in to_ports:
             self._check_port_is_free(to_node, to_port)  # type: ignore
 
-        # Nodes must be added to the graph
-        self.add_node(from_node, check_warning=False)
-        self.add_node(to_node, check_warning=False)
+        with self._unchanged_on_mismatch():
+            # Nodes must be added to the graph
+            self.add_node(from_node, check_warning=False)
+            self.add_node(to_node, check_warning=False)
 
-        # Configurations are merged
-        for from_port, to_port in zip(from_ports, to_ports):
-            edge = Edge(from_port, to_port)
-            self._merge_edge((), edge)
-            self.incoming_edges[to_node].append(edge)
-            self.outgoing_edges[from_node].append(edge)
-        self._relate_waiting()
+            # Configurations are merged
+            for from_port, to_port in zip(from_ports, to_ports):
+                edge = Edge(from_port, to_port)
+                self._merge_edge((), edge)
+                self.incoming_edges[to_node].append(edge)
+                self.outgoing_edges[from_node].append(edge)
+            self._relate_waiting()
 
     def remove(self, obj: Node | Edge):
         """Remove a node or edge from the graph.
@@ -612,7 +653,7 @@ class Graph(Serializable):
                         self.outgoing_edges[obj.from_port.node].remove(obj)
         # Merging cannot be undone, so the configurations are matched again
         # from the declarations.
-        self._rebuild(refine=False)
+        self._rematch()
         self._invalidate()
         # A graph is never sorted after a node or edge was removed, since the
         # order might have changed.
@@ -746,11 +787,14 @@ class Graph(Serializable):
         self.nodes.remove(old_node)
 
         # Match the configurations again after replacement
-        self._rebuild(refine=False)
+        self._rematch()
         self._invalidate()
 
-        # Mark the graph as unsorted since the structure has changed
+        # Mark the graph as unsorted since the structure has changed; the old
+        # order still holds the replaced node.
         self.graph_was_sorted = False
+        self.sorted_nodes = []
+        self.sorted_incoming_edges = []
 
     def _remove_node_connections(self, edge_container: list[Edge], node: Node):
         """Remove all edges touching `node` from `edge_container` in place."""
@@ -809,18 +853,20 @@ class Graph(Serializable):
         Raises:
             ValueError: If `to_port` is already connected.
             DataConfigMismatchError: If the data configurations of the ports
-                are incompatible. The edge is not added in this case.
+                are incompatible. The graph is left as it was: no node or
+                edge is added.
         """
         self._check_graph_was_sorted()
         to_node = to_port.node
         self._check_port_is_free(to_node, to_port)
-        self.add_node(to_node, check_warning=False)
+        with self._unchanged_on_mismatch():
+            self.add_node(to_node, check_warning=False)
 
-        edge = Edge(from_port, to_port, connects_to_outside=True)
-        self._merge_edge((), edge)
-        self.edges_from_outside.append(edge)
-        self.incoming_edges[to_node].append(edge)
-        self._relate_waiting()
+            edge = Edge(from_port, to_port, connects_to_outside=True)
+            self._merge_edge((), edge)
+            self.edges_from_outside.append(edge)
+            self.incoming_edges[to_node].append(edge)
+            self._relate_waiting()
 
     def connect_to_outside_of_graph(self, from_port: OutputPort, to_port: Port):
         """Connect an output port inside this graph to a port outside of it.
@@ -835,16 +881,18 @@ class Graph(Serializable):
 
         Raises:
             DataConfigMismatchError: If the data configurations of the ports
-                are incompatible. The edge is not added in this case.
+                are incompatible. The graph is left as it was: no node or
+                edge is added.
         """
         self._check_graph_was_sorted()
         from_node = from_port.node
-        self.add_node(from_node, check_warning=False)
-        edge = Edge(from_port, to_port, connects_to_outside=True)
-        self._merge_edge((), edge)
-        self.edges_to_outside.append(edge)
-        self.outgoing_edges[from_node].append(edge)
-        self._relate_waiting()
+        with self._unchanged_on_mismatch():
+            self.add_node(from_node, check_warning=False)
+            edge = Edge(from_port, to_port, connects_to_outside=True)
+            self._merge_edge((), edge)
+            self.edges_to_outside.append(edge)
+            self.outgoing_edges[from_node].append(edge)
+            self._relate_waiting()
 
     def add_skip_connection(self, from_port: Port, to_port: Port):
         """Add a skip connection between two ports.
@@ -856,10 +904,16 @@ class Graph(Serializable):
         Args:
             from_port: The port providing the data.
             to_port: The port receiving the data.
+
+        Raises:
+            DataConfigMismatchError: If the data configurations of the ports
+                are incompatible. The graph is left as it was: no edge is
+                added.
         """
-        edge = Edge(from_port, to_port, connects_to_outside=True)
-        self._merge_edge((), edge)
-        self.skip_connections.append(edge)
+        with self._unchanged_on_mismatch():
+            edge = Edge(from_port, to_port, connects_to_outside=True)
+            self._merge_edge((), edge)
+            self.skip_connections.append(edge)
         self._invalidate()
 
     def validate(self) -> None:
@@ -947,12 +1001,16 @@ class Graph(Serializable):
             outputs = tuple((path, port) for port in node.output_ports)
             self._steps.append((node, sources, outputs, owner or node))
 
-    def _execute(self, mode, owners=None) -> None:
-        """Evaluate the listed steps, only those of `owners` if given."""
+    def _execute(self, mode, owners=None, on_node_done=None, discretization=None) -> None:
+        """Evaluate the listed steps, only those of `owners` if given; call
+        `on_node_done` with each owning node after its last step. Remember
+        `discretization`, the mesh distance the samplers run with (None when
+        they sample as usual)."""
+        self._discretization = discretization
         values = self._values
-        for node, sources, outputs, owner in self._steps:
-            if owners is not None and owner not in owners:
-                continue
+        steps = [step for step in self._steps if owners is None or step[3] in owners]
+        last_step = {id(step[3]): index for index, step in enumerate(steps)}
+        for index, (node, sources, outputs, owner) in enumerate(steps):
             node.set_mode(mode)
             result = node(
                 *[
@@ -964,6 +1022,8 @@ class Graph(Serializable):
                 values[outputs[0]] = result
             elif outputs:
                 values.update(zip(outputs, result))
+            if on_node_done is not None and last_step[id(owner)] == index:
+                on_node_done(owner)
 
     def evaluate(
         self,
@@ -991,7 +1051,13 @@ class Graph(Serializable):
 
     # endregion
 
-    def run(self, mode: EvaluationPhase = EvaluationPhase.ALWAYS):
+    def run(
+        self,
+        mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        discretization: "float | dict[Variable, float] | None" = None,
+        on_node_done: "Callable[[Node], None] | None" = None,
+        until: "Node | None" = None,
+    ):
         """Run all nodes in execution order.
 
         Each input receives the value of its incoming edge, or its default
@@ -1000,9 +1066,43 @@ class Graph(Serializable):
 
         Args:
             mode: The evaluation phase every node is set to.
+            discretization: If given, every
+                :class:`~qewton.data.dataloaders.sampler.point_sampler.PointSampler`
+                of the graph is switched to mesh mode for this run (see
+                :func:`~qewton.data.dataloaders.sampler.point_sampler.discretization_mode`):
+                it outputs the vertices of a mesh of its geometry with this
+                maximal vertex distance (one value, or one per geometry
+                Variable) instead of sampled points. The values can then be
+                drawn with ``visualize(port, run=False)``. None (default)
+                samples as usual; ``visualize(port, run=False)`` then draws
+                the sampled points.
+            on_node_done: Called with each node of this graph once it has
+                run, in execution order, e.g. to report progress.
+            until: If given, only this node and the nodes it needs are run
+                (unlike :meth:`run_to`, which leaves the node itself out).
         """
         self._ensure_plan()
-        self._execute(mode)
+        owners = self._nodes_needed_for({until}) if until is not None else None
+        if discretization is None:
+            self._execute(mode, owners=owners, on_node_done=on_node_done)
+            return
+        from qewton.data.dataloaders.sampler.point_sampler import (
+            PointSampler,
+            discretization_mode,
+        )
+
+        samplers = [
+            node
+            for node in self.sorted_nodes
+            if isinstance(node, PointSampler) and (owners is None or node in owners)
+        ]
+        with discretization_mode(samplers, discretization):
+            self._execute(
+                mode,
+                owners=owners,
+                on_node_done=on_node_done,
+                discretization=discretization,
+            )
 
     def _build_path_to_node(self, node: Node) -> set[Node]:
         """Unordered set of all nodes `node` depends on inside this graph,
@@ -1048,11 +1148,21 @@ class Graph(Serializable):
 
     def _nodes_needed_for(self, target_nodes: set[Node]) -> set[Node]:
         """All nodes needed to produce a value for `target_nodes`,
-        including the target nodes themselves."""
-        nodes_to_run = set(target_nodes)
-        for node in target_nodes:
+        including the target nodes themselves. A node inside a GraphNode
+        stands for the outermost GraphNode containing it, which runs whole."""
+        outer = {self._outermost(node) for node in target_nodes}
+        nodes_to_run = set(outer)
+        for node in outer:
             nodes_to_run |= self._build_path_to_node(node)
         return nodes_to_run
+
+    def _outermost(self, node: Node) -> Node:
+        """`node` itself if it is a node of this graph, else the GraphNode of
+        this graph that contains it (at any depth)."""
+        if node in self.nodes:
+            return node
+        path = self._path_of(node, None)
+        return path[0] if path else node
 
     def _samplers_on_path_to(self, ports: tuple[Port, ...]) -> list:
         """All PointSamplers needed to produce a value for any of `ports`,
@@ -1063,14 +1173,15 @@ class Graph(Serializable):
         return [n for n in nodes_to_run if isinstance(n, PointSampler)]
 
     def _run_nodes_needed_for(
-        self, ports: tuple[Port, ...], mode: EvaluationPhase
+        self, ports: tuple[Port, ...], mode: EvaluationPhase, discretization=None
     ) -> None:
         """Run every node needed to produce a value for each of `ports` in
         topological order, including the owning nodes of `ports`. Requires
-        a sorted graph."""
+        a sorted graph. `discretization`: the mesh distance the samplers are
+        switched to by the caller, if any."""
         nodes_to_run = self._nodes_needed_for({p.node for p in ports})
         self._ensure_plan()
-        self._execute(mode, owners=nodes_to_run)
+        self._execute(mode, owners=nodes_to_run, discretization=discretization)
 
     def diagram(self,
                 depth: int = 1,
@@ -1115,6 +1226,7 @@ class Graph(Serializable):
         prediction_config: DataConfiguration | None = None,
         reference_config: DataConfiguration | None = None,
         mode: EvaluationPhase = EvaluationPhase.VALIDATION,
+        run: bool = True,
         **plot_kwargs,
     ) -> "Layout":
         """Evaluate the graph for `port` and build plots of the result.
@@ -1167,7 +1279,8 @@ class Graph(Serializable):
             max_vertex_distance: Maximal vertex distance of the mesh used in
                 mesh mode. A dict sets it per geometry Variable, e.g. per
                 factor of a space-time domain; geometries missing from it use
-                None (the coarsest mesh). Unused with plain reference data.
+                None (the coarsest mesh). Unused with plain reference data,
+                and with ``run=False`` (the last run's distance is used).
             device: If given, every node needed for `port` is moved to this
                 device before running, and mesh-mode points are created there.
             share_scale: With `reference`, whether the reference and prediction
@@ -1199,6 +1312,13 @@ class Graph(Serializable):
                 `reference` in this graph. Required for plain reference data.
             mode: The evaluation phase every run node is set to; selects which
                 split a data loader provides.
+            run: Whether to run the nodes needed for `port` first. False
+                draws the values of the last run instead, in the mode it ran
+                in: on its mesh after ``run(discretization=...)``, or the
+                sampled points after a run that sampled as usual (e.g. a
+                scatter plot of random points). The configurations are read
+                in that mode, so data and configuration agree. Not supported
+                with `reference`.
             **plot_kwargs: Passed to
                 :func:`~qewton.visualization.auto.auto_plot` for every plot.
 
@@ -1222,6 +1342,10 @@ class Graph(Serializable):
         ports = port if isinstance(port, list) else [port]
 
         if reference is not None:
+            if not run:
+                raise ValueError(
+                    "reference needs a run of its own; visualize with run=True."
+                )
             if len(ports) != 1:
                 raise ValueError(
                     "reference is only supported for a single port, not a list."
@@ -1267,10 +1391,21 @@ class Graph(Serializable):
         combined_variable = Variable.compose(variables) if variables else None
         value = self._shared_value(variables)
         plots = AutoPlots(controls)
-        # The configurations are read in mesh mode: the dims bound to the
-        # number of points of a sampler have the number of mesh points.
-        with discretization_mode(samplers, max_vertex_distance, device):
-            self._run_nodes_needed_for(run_ports, mode=mode)
+        # The configurations are read in the mode the values were made in:
+        # in mesh mode the dims bound to the number of points of a sampler
+        # have the number of mesh points. Without running, that is the mode
+        # of the last run, mesh or sampled as usual.
+        distance = max_vertex_distance if run else self._discretization
+        mesh = (
+            discretization_mode(samplers, distance, device)
+            if distance is not None
+            else nullcontext()
+        )
+        with mesh:
+            if run:
+                self._run_nodes_needed_for(
+                    run_ports, mode=mode, discretization=max_vertex_distance
+                )
             mask_values = self._mask_values(mask)
 
             # Move right before plotting, not before running - the sampler(s)
@@ -1281,7 +1416,7 @@ class Graph(Serializable):
 
             for p in ports:
                 data = p.node.backend.to_numpy(self.value_of(p))
-                config = p.get_data_configuration(self)
+                config = self._with_named_features(p.get_data_configuration(self), p)
                 if combined_variable is not None:
                     data, config = self._narrow_to_variable(
                         data, config, combined_variable
@@ -1442,7 +1577,9 @@ class Graph(Serializable):
 
                 samplers = self._samplers_on_path_to((port,))
                 modes.enter_context(discretization_mode(samplers, max_vertex_distance, device))
-                self._run_nodes_needed_for(run_ports, mode=mode)
+                self._run_nodes_needed_for(
+                    run_ports, mode=mode, discretization=max_vertex_distance
+                )
 
                 for sampler in samplers:
                     for sampled_geometry in sampler.sampled_geometries:
@@ -1612,6 +1749,32 @@ class Graph(Serializable):
                 else:
                     plot.title = name
             return layout
+
+    @staticmethod
+    def _with_named_features(config: DataConfiguration, port: Port) -> DataConfiguration:
+        """`config`, with its features named after the node of `port` if they
+        have no named Variable (e.g. the hidden neurons after a layer inside a
+        network), so auto_plot can draw them; else `config` itself."""
+        features = config.feature_axes
+        if features is None or features.is_empty:
+            return config
+        variable = features.variables
+        if variable is not None and not variable.is_empty and variable.name is not None:
+            return config
+        sizes = [getattr(dim, "size", dim) for dim in features.shape]
+        if not all(isinstance(size, int) for size in sizes):
+            return config
+        name = port.node.name or type(port.node).__name__
+        count = int(np.prod(sizes))
+        # Scalars, one per feature: auto_plot draws each and selects among them.
+        named = Variable.compose([Variable(f"{name}_{i + 1}", 1) for i in range(count)])
+        if count == 1:
+            named = Variable(name, 1)
+        new_axes = tuple(
+            FeatureAxes(named) if isinstance(axes, FeatureAxes) else axes
+            for axes in config.axes
+        )
+        return DataConfiguration(*new_axes, dtype=config.dtype)
 
     @staticmethod
     def _narrow_to_variable(data, config: DataConfiguration, variable: Variable):
