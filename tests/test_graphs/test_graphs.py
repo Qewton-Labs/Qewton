@@ -429,6 +429,18 @@ class TestGraphLogic(unittest.TestCase):
 
         self.assertIs(self.n2.input_ports[0].node, self.n2)
 
+    def test_replace_node_forgets_the_execution_order(self):
+        # A sorted graph must not keep the replaced node in its order.
+        n3 = MockNode(name="N3")
+        self.graph.connect(self.n1.output_ports[0], self.n2.input_ports[0])
+        self.graph.sort()
+
+        self.graph.replace_node(self.n2, n3)
+
+        self.assertFalse(self.graph.graph_was_sorted)
+        self.assertEqual(self.graph.sorted_nodes, [])
+        self.assertEqual(self.graph.sorted_incoming_edges, [])
+
 
 class TestNodeSetup(unittest.TestCase):
     """`Node.setup` belongs to the library: it builds an unbuilt node once

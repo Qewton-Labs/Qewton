@@ -790,8 +790,11 @@ class Graph(Serializable):
         self._rematch()
         self._invalidate()
 
-        # Mark the graph as unsorted since the structure has changed
+        # Mark the graph as unsorted since the structure has changed; the old
+        # order still holds the replaced node.
         self.graph_was_sorted = False
+        self.sorted_nodes = []
+        self.sorted_incoming_edges = []
 
     def _remove_node_connections(self, edge_container: list[Edge], node: Node):
         """Remove all edges touching `node` from `edge_container` in place."""
