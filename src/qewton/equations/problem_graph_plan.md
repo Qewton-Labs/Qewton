@@ -35,7 +35,7 @@ M1–M6 import nothing numeric except `ContinuousGeometry`, used by `Domain` to 
 
 **Backend coupling (decided at M8).** The equations stay independent of any solver. A backend protocol for FEM libraries (`FormBackend`: the operator names of the `OPS` registry mapped to backend functions, plus hooks for function spaces, measures, Dirichlet conditions, assembly and solving) lives in `qewton/backends`, and `equations` imports it from there. M8 builds the `WeakProblem` only; the protocol, a printing fake backend and the FEniCSx backend follow in M9.
 
-**TODO: tighter coupling between `SetNode` and `Geometry`.** For now a mesh tag is looked up by name (`Part` name = tag name). A given mesh geometry should instead be linked to the `Domain`, `Boundary` and `Part` objects, so that tags, subdomains and interfaces come from the geometry and not from matching strings.
+**Sets from geometries (decided).** Set nodes stay the symbolic layer (frozen, compared by name and structure, usable without any geometry), and geometries are their source: every geometry has a `name` (default: its class name), `domain(geometry)` makes the `Domain` (a product geometry the product of its factors' domains) and keeps the geometry, continuous or a mesh, out of equality. `boundary_parts(Omega)` and `subdomains(Omega)` make the `Part`s the facet and cell markers of a mesh name, each carrying its marker id (also out of equality); `marker_of(part)` also binds a part written by hand by its name. A problem that uses marker parts gets their `Partition` when the markers cover the whole (`marker_partitions`, checked on the mesh); a declared partition comes first. Validation reports two different geometries with one name, parts that name no marker, and markers that do not cover what their parts partition. A domain made from a mesh counts as meshed in the Task. The FEM lowering (B1) reads the marker ids from the parts.
 
 Every package's `__init__.py` re-exports the public names of its modules, and `qewton.equations` combines those of its layers. No module is named like a function its package exports, so a re-export never hides a module.
 
@@ -43,7 +43,8 @@ Every package's `__init__.py` re-exports the public names of its modules, and `q
 qewton/equations/
     ├── geometry/
     │   ├── coordinates.py       # check_coordinate: a coordinate is a config Variable with an integer dim
-    │   └── sets.py              # SetNode hierarchy (built_from), Partition, and every query about sets: is_subset, factors, boundary_of, sliced_axes, depends_on, ...
+    │   ├── markers.py           # the markers of a geometry: cell and facet markers, whether they cover the mesh
+    │   └── sets.py              # SetNode hierarchy (built_from), Partition, sets of geometries (domain, boundary_parts, subdomains, marker_partitions), and every query about sets: is_subset, factors, boundary_of, sliced_axes, depends_on, ...
     ├── expr/
     │   ├── base.py              # Expr: structure, shape, free_axes, linearity and shape-inference hooks, each defined per node class
     │   ├── leaves.py            # FunctionSymbol, Coord, Const, Normal, Tangent (2D), as_expr
@@ -642,8 +643,8 @@ Suggestions
 - Coordinates are plain `Variable`s. Their equality is `Variable`'s name-based rule, so inside one problem `x` means the same x everywhere. The kind comes from `Problem(time=...)` and the Task.
 - The symbolic package is parallel to the numeric code. M1–M6 reuse nothing.
 - Derivative operators take their axes as arguments: `grad(u, x)`, `lap(u, x)`, `div(v, x)`, `dt(u, t)`.
-- `Domain` holds an optional continuous geometry, and its coordinate becomes the ambient. The geometry is excluded from equality. Meshes are bound in `Task.values`.
-- `set_from_geometry(geometry, name)` turns a continuous geometry into a `Domain`, and a `ProductGeometry` into a `Product` whose factors are named after their coordinates. Discrete geometries are rejected.
+- `Domain` holds an optional geometry (continuous or a mesh), and its coordinate becomes the ambient. The geometry is excluded from equality, so a task may still bind another mesh in `Task.values`.
+- `domain(geometry, name=None)` turns a geometry (continuous or a mesh) into a `Domain` named like the geometry, and a `ProductGeometry` into the `Product` of its factors' domains. It replaces `set_from_geometry`, which took names from the coordinates and rejected meshes.
 - The `Literal` node is renamed `Const`.
 - Integrals, delays and periodic conditions are in scope: `Integral`, `Shift`, `Periodic` and global constraints (`on=None`). Periodicity is `Periodic` plus a shifted constraint.
 - Shapes are checked eagerly where every shape is known, and again by the infer pass for the rest.

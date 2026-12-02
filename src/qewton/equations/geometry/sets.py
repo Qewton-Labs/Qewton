@@ -6,8 +6,13 @@ boundary of, a product knows its factors. The functions at the end answer what t
 other layers need to know from that structure, e.g. `boundary_of(region)` or
 `depends_on(node, source)`, so that no other module walks the set classes itself.
 
-TODO: A direct connection to the underlying geometry and boundaries
-might be added later.
+Sets are made from geometries, or written down without one. `domain(geometry)` gives
+the set of a geometry, named like it; `boundary_parts(Omega)` and `subdomains(Omega)`
+give the parts its markers name, each carrying its marker id, and a problem that uses
+them knows the partition they form (`marker_partitions`). The geometry and the marker
+ids stay out of equality: a set is its name and structure, so a problem written
+symbolically equals the same problem built from a mesh, and the analysis does not
+depend on how a set is discretized.
 """
 
 from __future__ import annotations
@@ -19,9 +24,15 @@ from typing import Sequence
 
 from qewton.config.variables import Variable
 from qewton.equations.geometry.coordinates import check_coordinate
+from qewton.equations.geometry.markers import (
+    Marker,
+    cell_markers,
+    covers_boundary,
+    covers_cells,
+    facet_markers,
+)
 from qewton.equations.printable import Printable
 from qewton.geometries.base import Geometry
-from qewton.geometries.continuous.base import ContinuousGeometry
 from qewton.geometries.product import ProductGeometry
 
 
@@ -64,22 +75,26 @@ def _check_set(obj: object) -> SetNode:
 class Domain(SetNode):
     """An open set named `name`, e.g. Omega.
 
-    Give either `ambient`, the coordinate, or a continuous `geometry`, whose
-    coordinate then becomes `ambient`. The geometry is left out of equality and
-    hashing: the same named set is the same set however it is discretized.
-    Meshes/Geometries are bound in the Task, not here.
+    Give either `ambient`, the coordinate, or a `geometry`, whose coordinate then
+    becomes `ambient` (see `domain`, which also takes the geometry's name). The
+    geometry may be continuous or a mesh, whose markers name its parts. It is left
+    out of equality and hashing: the same named set is the same set however it is
+    discretized, and a task may still bind another mesh to it.
     """
 
     name: str
     ambient: Variable | None = None
-    geometry: ContinuousGeometry | None = field(default=None, compare=False, repr=False)
+    geometry: Geometry | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         if self.geometry is not None:
-            if not isinstance(self.geometry, ContinuousGeometry):
+            if not isinstance(self.geometry, Geometry) or isinstance(
+                self.geometry, ProductGeometry
+            ):
                 raise TypeError(
-                    f"Domain {self.name!r} needs a continuous geometry, got "
-                    f"{type(self.geometry).__name__}. Bind meshes in the Task instead."
+                    f"Domain {self.name!r} needs the geometry of one coordinate, got "
+                    f"{type(self.geometry).__name__}; a product geometry gives a "
+                    "product of domains, see domain()."
                 )
             if self.ambient is not None and self.ambient != self.geometry.variable:
                 raise ValueError(
@@ -126,10 +141,15 @@ class Boundary(SetNode):
 
 @dataclass(frozen=True)
 class Part(SetNode):
-    """A named piece of `of`, e.g. Gamma_D inside the boundary of Omega."""
+    """A named piece of `of`, e.g. Gamma_D inside the boundary of Omega.
+
+    `marker` is the id of the mesh marker the part is made of, if it comes from one
+    (see `boundary_parts`); like a domain's geometry, it is left out of equality.
+    """
 
     name: str
     of: SetNode
+    marker: int | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         _check_set(self.of)
@@ -416,29 +436,93 @@ def depends_on(
     return any(node in p.parts and source in p.parts for p in partitions)
 
 
-def set_from_geometry(geometry: Geometry, name: str | None = None) -> SetNode:
-    """The set described by a geometry.
+# region Sets of geometries
+def domain(geometry: Geometry, name: str | None = None) -> SetNode:
+    """The set of a geometry, named `name` or else like the geometry.
 
-    A continuous geometry becomes a Domain called `name`. A ProductGeometry becomes a
-    Product with one Domain per factor, named after the factor's coordinate, because a
-    product has no name of its own. Other geometries, such as meshes, are rejected:
-    they are bound in the Task.
+    A product geometry gives the product of the domains of its factors, each named
+    like its factor; it takes no name of its own.
     """
     if isinstance(geometry, ProductGeometry):
         if name is not None:
             raise ValueError(
-                "A product has no name. Its factors are named after their coordinates."
+                "A product has no name of its own; name its factors instead, e.g. "
+                "square.named('Omega') * interval.named('I')."
             )
-        domain_list = []
-        for factor in geometry.factors:
-            if not isinstance(factor, ContinuousGeometry):
-                raise TypeError("All factors of a product must be continuous geometries.")
-            if factor.variable.name is None:
-                raise ValueError("Each factor must have a variable name.")
-            domain_list.append(Domain(factor.variable.name, geometry=factor))
-        return Product(tuple(domain_list))
-    if name is None:
-        raise ValueError("A continuous geometry needs a name for its domain.")
-    if not isinstance(geometry, ContinuousGeometry):
-        raise ValueError("Only continuous geometries can be converted to a Domain.")
-    return Domain(name, geometry=geometry)
+        return Product(tuple(domain(factor) for factor in geometry.factors))
+    if not isinstance(geometry, Geometry):
+        raise TypeError(f"Expected a geometry, got {type(geometry).__name__}.")
+    return Domain(name or geometry.name, geometry=geometry)
+
+
+def _geometry(of: SetNode) -> Geometry:
+    if not isinstance(of, Domain) or of.geometry is None:
+        raise ValueError(f"{of} has no geometry, so it has no markers.")
+    return of.geometry
+
+
+def _parts(found: tuple[Marker, ...], whole: SetNode) -> tuple[Part, ...]:
+    return tuple(Part(m.name, whole, marker=m.id) for m in found)
+
+
+def boundary_parts(of: Domain) -> tuple[Part, ...]:
+    """The parts of the boundary of `of` that the facet markers of its mesh name,
+    each a `Part` of `Boundary(of)` carrying its marker id."""
+    found = facet_markers(_geometry(of))
+    if not found:
+        raise ValueError(f"The geometry of {of.name} has no boundary markers.")
+    return _parts(found, Boundary(of))
+
+
+def subdomains(of: Domain) -> tuple[Part, ...]:
+    """The subdomains of `of` that the cell markers of its mesh name, each a `Part`
+    of `of` carrying its marker id."""
+    found = cell_markers(_geometry(of))
+    if not found:
+        raise ValueError(f"The geometry of {of.name} has no subdomain markers.")
+    return _parts(found, of)
+
+
+def _marked_parts(whole: SetNode) -> tuple[Part, ...]:
+    """The marker parts of a domain's boundary, or of a domain; () if none."""
+    if isinstance(whole, Boundary) and isinstance(whole.of, Domain) and whole.of.geometry:
+        return _parts(facet_markers(whole.of.geometry), whole)
+    if isinstance(whole, Domain) and whole.geometry is not None:
+        return _parts(cell_markers(whole.geometry), whole)
+    return ()
+
+
+def marker_of(part: Part) -> int | None:
+    """The marker id of a part: its own, or that of the marker of its name on the
+    mesh of its domain (so a part written by hand binds to the mesh too)."""
+    if part.marker is not None:
+        return part.marker
+    return next((p.marker for p in _marked_parts(part.of) if p.name == part.name), None)
+
+
+def marker_partitions(sets: Iterable[SetNode]) -> tuple[Partition, ...]:
+    """The partitions the markers of the geometries among `sets` declare.
+
+    For each part among `sets` that names a marker, the markers of the same kind
+    partition its whole (the boundary, or the domain) if they cover it all.
+    """
+    found: dict[SetNode, Partition] = {}
+    ordered = dict.fromkeys(f for node in sets for f in (node, *factors(node)))
+    for node in ordered:
+        if not isinstance(node, Part) or node.of in found or marker_of(node) is None:
+            continue
+        parts = _marked_parts(node.of)
+        ids = {p.marker for p in parts}
+        whole = node.of
+        geometry = (whole.of if isinstance(whole, Boundary) else whole).geometry  # type: ignore
+        covered = (
+            covers_boundary(geometry, ids)
+            if isinstance(whole, Boundary)
+            else covers_cells(geometry, ids)
+        )
+        if covered:
+            found[whole] = Partition(whole, parts)
+    return tuple(found.values())
+
+
+# endregion

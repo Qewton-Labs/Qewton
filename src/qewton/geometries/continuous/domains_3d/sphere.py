@@ -31,9 +31,10 @@ class Sphere(ContinuousGeometry[TensorType]):
         center: TensorType | list[float] | tuple[float, float, float],
         radius: float,
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        name: str | None = None,
     ):
         assert variable.dim == 3
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
         self.center: TensorType = self.backend.build_tensor(center, dtype=Float32)
         self.radius = self.backend.build_tensor(radius, dtype=Float32)
 

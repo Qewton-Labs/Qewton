@@ -16,6 +16,12 @@
     ctx = eq.AnalysisContext(problem.task(unknown=[u]))
     print(ctx.report())
 
+Sets can also come from geometries, named like them; the markers of a mesh name the
+parts of its boundary:
+
+    Omega = eq.domain(mesh_geometry)               # or eq.domain(circle, "Omega")
+    inlet, wall, outlet = eq.boundary_parts(Omega)
+
 The package is layered; each layer builds only on the ones before it, and its
 `__init__.py` lists its public names, which are all available from here:
 

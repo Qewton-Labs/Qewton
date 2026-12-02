@@ -137,6 +137,10 @@ def _check_key(problem: Problem, key: object, what: str) -> None:
         )
 
 
+def _has_mesh(node: SetNode) -> bool:
+    return getattr(getattr(node, "geometry", None), "mesh", None) is not None
+
+
 def _check_value(
     problem: Problem,
     symbol: FunctionSymbol,
@@ -296,10 +300,11 @@ def build_task(
             (Role.VARYING, _as_mapping(varying, Role.VARYING.value)),
         ],
     )
-    # A value given for a set is its mesh: it covers the set's coordinates.
-    meshes = frozenset(
-        axis.whole for key in values if isinstance(key, SetNode) for axis in key.axes
-    )
+    # A value given for a set is its mesh: it covers the set's coordinates. So does a
+    # mesh the set was made from.
+    meshed = [key for key in values if isinstance(key, SetNode)]
+    meshed += [s for s in with_factors(problem.sets()) if _has_mesh(s)]
+    meshes = frozenset(axis.whole for key in meshed for axis in key.axes)
     for key, value in values.items():
         if isinstance(key, FunctionSymbol):
             _check_value(problem, key, value, meshes, roles[key] is Role.VARYING)

@@ -1,5 +1,6 @@
 """The underlying mathematical problem: constraints,
-boundary partitions and the variables.
+boundary partitions and the variables. Partitions are declared, or known from the
+markers of a mesh whose parts the constraints use (see `marker_partitions`).
 
 A Problem is mathematics only. It assigns no roles (unknown, fixed, varying);
 that is the Task's job.
@@ -18,6 +19,7 @@ from qewton.equations.geometry.sets import (
     Partition,
     Periodic,
     SetNode,
+    marker_partitions,
     set_free_axes,
 )
 from qewton.equations.model.constraints import Constraint
@@ -64,6 +66,15 @@ class Problem(Printable):
                 )
         for constraint in self.constraints:
             _check_axes(constraint, self.time)
+        # The markers of a mesh that name the parts in use partition what they cover;
+        # a partition the user declares for the same set comes first.
+        declared = {p.whole for p in self.partitions}
+        derived = marker_partitions(s for c in self.constraints for s in c.sets())
+        object.__setattr__(
+            self,
+            "partitions",
+            self.partitions + tuple(p for p in derived if p.whole not in declared),
+        )
 
     def task(self, unknown=(), fixed=None, varying=None, observed=None) -> Task:
         """Assign roles to the functions of this problem; see `build_task`.

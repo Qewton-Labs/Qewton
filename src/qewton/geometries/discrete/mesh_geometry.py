@@ -31,6 +31,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         mesh: Mesh,
         discretization_of: Geometry | None = None,
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        name: str | None = None,
     ):
         assert (
             len(mesh.vertices[0]) == variable.dim
@@ -41,6 +42,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
             shape=(mesh.vertices.shape[0],),
             discretization_points=mesh.vertices,
             backend=backend,
+            name=name,
         )
         if discretization_of is not None:
             self.discretization_of = discretization_of

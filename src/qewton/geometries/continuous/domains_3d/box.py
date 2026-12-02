@@ -36,9 +36,10 @@ class Box(ContinuousGeometry[TensorType]):
         height: float,
         depth: float,
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        name: str | None = None,
     ):
         assert variable.dim == 3
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
         self.origin = self._to_vector(origin)
         self.width = float(width)
         self.height = float(height)

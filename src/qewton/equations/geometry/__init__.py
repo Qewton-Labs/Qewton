@@ -1,8 +1,9 @@
 """Geometry layer: coordinates and the sets they span.
 
 The set classes live in `sets.py`, together with the queries the other layers ask
-about them (`boundary_of`, `depends_on`, ...); `coordinates.py` has the helpers for
-coordinates, which are config `Variable`s.
+about them (`boundary_of`, `depends_on`, ...) and the sets of geometries (`domain`,
+`boundary_parts`, `subdomains`); `markers.py` reads the markers of a geometry, and
+`coordinates.py` has the helpers for coordinates, which are config `Variable`s.
 """
 
 from qewton.equations.geometry.sets import (
@@ -15,8 +16,12 @@ from qewton.equations.geometry.sets import (
     Product,
     SetNode,
     Slice,
+    boundary_parts,
+    domain,
     is_subset,
-    set_from_geometry,
+    marker_of,
+    marker_partitions,
+    subdomains,
 )
 
 __all__ = [
@@ -29,6 +34,10 @@ __all__ = [
     "Product",
     "SetNode",
     "Slice",
+    "boundary_parts",
+    "domain",
     "is_subset",
-    "set_from_geometry",
+    "marker_of",
+    "marker_partitions",
+    "subdomains",
 ]

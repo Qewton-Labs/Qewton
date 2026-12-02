@@ -32,13 +32,19 @@ from qewton.equations.diagnostics import (
 )
 from qewton.equations.analysis.prepare.infer import infer_shapes
 from qewton.equations.expr.ops import OPS, ShapeError
+from qewton.equations.geometry.markers import markers
 from qewton.equations.geometry.sets import (
+    Boundary,
+    Domain,
     Interface,
+    Part,
     Product,
     SetNode,
     factors,
+    marker_of,
     set_free_axes,
     sliced_axes,
+    with_factors,
 )
 from qewton.equations.model.constraints import Constraint
 from qewton.equations.model.problem import Problem
@@ -49,6 +55,8 @@ Found = Iterator[Diagnostic]
 def validate(problem: Problem) -> tuple[Diagnostic, ...]:
     """All findings about `problem`, errors first."""
     found = [
+        *_geometry_names(problem),
+        *_markers(problem),
         *_partitions(problem),
         *_periodic(problem),
         *_interfaces(problem),
@@ -59,6 +67,74 @@ def validate(problem: Problem) -> tuple[Diagnostic, ...]:
         *_shapes(problem),
     ]
     return by_severity(found)
+
+
+def _geometry_names(problem: Problem) -> Found:
+    """Two different geometries must not make domains of the same name: sets are
+    told apart by name, so they would be one set."""
+    by_name: dict[str, list] = {}
+    for node in _all_domains(problem):
+        if node.geometry is not None:
+            seen = by_name.setdefault(node.name, [])
+            if all(g is not node.geometry for g in seen):
+                seen.append(node.geometry)
+    for name, geometries in sorted(by_name.items()):
+        if len(geometries) > 1:
+            kinds = ", ".join(type(g).__name__ for g in geometries)
+            yield error(
+                f"{len(geometries)} different geometries ({kinds}) make a domain named "
+                f"{name!r}, which would be one set; name them, e.g. "
+                "geometry.named('Omega').",
+                name,
+            )
+
+
+def _all_domains(problem: Problem) -> Iterator[Domain]:
+    """Every domain object the problem refers to, equal ones included: sets compare
+    by name, so collecting them in a set would hide a second geometry."""
+    pending: list[SetNode] = []
+    for constraint in problem.constraints:
+        if constraint.on is not None:
+            pending.append(constraint.on)
+        pending.extend(s for node in constraint.nodes() for s in node.sets())
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Domain):
+            yield node
+        pending.extend(node.built_from())
+
+
+def _markers(problem: Problem) -> Found:
+    """A part of a meshed domain should name one of its markers, and the markers of
+    the parts in use should cover what they partition."""
+    partitioned = {p.whole for p in problem.partitions}
+    warned: set[SetNode] = set()
+    for node in sorted(with_factors(problem.sets()), key=str):
+        if not isinstance(node, Part):
+            continue
+        meshed = _meshed_domain(node.of)
+        if meshed is None or not markers(meshed.geometry):
+            continue
+        if marker_of(node) is None:
+            yield warning(
+                f"{node.name} is no marker of the mesh of {meshed.name}, so the mesh "
+                "cannot tell where it is.",
+                node,
+            )
+        elif node.of not in partitioned and node.of not in warned:
+            warned.add(node.of)
+            yield warning(
+                f"The markers of {meshed.name} do not cover all of {node.of}, so its "
+                "parts form no partition.",
+                node.of,
+            )
+
+
+def _meshed_domain(whole: SetNode) -> Domain | None:
+    domain_ = whole.of if isinstance(whole, Boundary) else whole
+    if isinstance(domain_, Domain) and domain_.geometry is not None:
+        return domain_
+    return None
 
 
 def _nodes(problem: Problem) -> Iterator[tuple[Constraint, Expr]]:

@@ -30,12 +30,13 @@ class Circle(ContinuousGeometry[TensorType]):
         center: list[float] | tuple[float, float],
         radius: float,
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        name: str | None = None,
     ):
         assert variable.dim == 2
         assert len(center) == 2
         self.center = backend.build_tensor(center)
         self.radius = radius
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
 
     def create_mesh(
         self, max_vertex_distance: float | None = None, device: Device = cpu

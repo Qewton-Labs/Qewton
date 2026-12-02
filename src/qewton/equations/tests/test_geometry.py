@@ -21,8 +21,8 @@ from qewton.equations.geometry.sets import (
     factors,
     is_subset,
     lies_on_boundary,
+    domain,
     set_free_axes,
-    set_from_geometry,
     sliced_axes,
     spatial_domain,
     with_factors,
@@ -139,9 +139,9 @@ class TestIsSubset:
 
 class TestDomainGeometry:
     def test_coordinate_comes_from_the_geometry(self):
-        domain = Domain("Omega", geometry=unit_square)
-        assert domain.ambient == x
-        assert domain.axes == frozenset({x})
+        with_geometry = Domain("Omega", geometry=unit_square)
+        assert with_geometry.ambient == x
+        assert with_geometry.axes == frozenset({x})
 
     def test_geometry_is_not_part_of_equality_or_hash(self):
         other = Rectangle(Variable("x", dim=2), origin=(0.0, 0.0), width=2.0, height=1.0)
@@ -157,33 +157,41 @@ class TestDomainGeometry:
         with pytest.raises(ValueError):
             Domain("Omega")
 
-    def test_only_continuous_geometries_are_accepted(self):
-        with pytest.raises(TypeError):
-            Domain("Omega", geometry=Geometry(variable=x))
+    def test_a_product_geometry_is_refused(self):
+        with pytest.raises(TypeError, match="product of domains"):
+            Domain("Omega", geometry=unit_square * unit_time)
 
 
-class TestSetFromGeometry:
-    def test_continuous_geometry_becomes_a_named_domain(self):
-        domain = set_from_geometry(unit_square, "Omega")
-        assert domain == Omega
-        assert domain.geometry is unit_square
+class TestDomainOfAGeometry:
+    def test_the_domain_takes_the_name_of_the_geometry(self):
+        square = Rectangle(x, origin=(0.0, 0.0), width=1.0, height=1.0)
+        assert domain(square) == Domain("Rectangle", ambient=x)
+        assert domain(square).geometry is square
+        square.named("Omega")
+        assert domain(square) == Omega
+
+    def test_a_name_can_be_given(self):
+        assert domain(unit_square, "Omega") == Omega
+        named = Rectangle(x, origin=(0.0, 0.0), width=1.0, height=1.0, name="Omega")
+        assert domain(named) == Omega
 
     def test_product_geometry_becomes_a_product_of_named_factors(self):
-        space_time = set_from_geometry(unit_square * unit_time)
-        assert space_time == Product((Domain("x", ambient=x), Domain("t", ambient=t)))
+        square = Rectangle(x, origin=(0.0, 0.0), width=1.0, height=1.0, name="Omega")
+        time = IntervalGeometry(t, 0.0, 1.0, name="I")
+        space_time = domain(square * time)
+        assert space_time == Product((Omega, Interval))
         assert space_time.axes == frozenset({x, t})
 
     def test_product_rejects_a_name(self):
-        with pytest.raises(ValueError):
-            set_from_geometry(unit_square * unit_time, "Omega")
+        with pytest.raises(ValueError, match="no name of its own"):
+            domain(unit_square * unit_time, "Omega")
 
-    def test_continuous_geometry_needs_a_name(self):
-        with pytest.raises(ValueError):
-            set_from_geometry(unit_square)
-
-    def test_non_continuous_factor_is_rejected(self):
+    def test_only_geometries_are_accepted(self):
         with pytest.raises(TypeError):
-            set_from_geometry(unit_square * Geometry(variable=t))
+            domain("Omega")  # type: ignore[arg-type]
+
+    def test_any_geometry_with_a_coordinate_is_accepted(self):
+        assert domain(Geometry(variable=x), "Omega") == Omega
 
 
 class TestProductSyntax:

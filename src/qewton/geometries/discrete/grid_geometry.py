@@ -84,6 +84,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         point_filter: TensorType | None = None,
         discretization_of: Geometry | None = None,
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        name: str | None = None,
     ):
         assert (
             len(point_grid.shape) - 1 == variable.dim
@@ -104,6 +105,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
             dim=variable.dim,
             discretization_points=backend.build_tensor(point_grid),
             backend=backend,
+            name=name,
         )
         self.discretization_points: TensorType = self.discretization_points
         self.discretization_of = discretization_of

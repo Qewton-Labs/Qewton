@@ -42,6 +42,8 @@ class DeviceTransferWarning(UserWarning):
     ``to(device)`` avoids the transfer."""
 
 
+# The common interface of every geometry: sampling, meshing, markers, products, ...
+# pylint: disable-next=too-many-public-methods
 class Geometry(Serializable, Generic[TensorType]):
     """Geometric domain used for sampling points, meshing and plotting.
 
@@ -54,9 +56,12 @@ class Geometry(Serializable, Generic[TensorType]):
         shape: The discrete shape of the geometry. Entries may be ``None`` and
             ``...`` means the shape is unknown.
         backend: The backend used for computations.
+        name: The name of the geometry, e.g. "Omega", which the sets of the
+            equations built from it take; defaults to the class name.
 
     Attributes:
         variable (Variable): The variable that belongs to this geometry.
+        name (str): The name of the geometry; see :meth:`named`.
         dim (int or None): The dimension, taken from `variable` if it is not
             empty, otherwise the `dim` passed at construction or set by
             unification.
@@ -87,7 +92,11 @@ class Geometry(Serializable, Generic[TensorType]):
         dim: int | None = None,
         shape: tuple[int | None, ...] | EllipsisType = ...,
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        name: str | None = None,
     ):
+        self._name: str | None = None
+        if name is not None:
+            self.name = name
         self.variable = variable if variable is not None else Variable()
         self._dim = dim
         self.shape: tuple[int | None, ...] | EllipsisType = shape
@@ -107,6 +116,24 @@ class Geometry(Serializable, Generic[TensorType]):
             str(self.backend.get_device(value)) if key == "_device" else value
             for key, value in zip(keys, values)
         ]
+
+    @property
+    def name(self) -> str:
+        """The name of the geometry: the one given, else the class name."""
+        # Geometries saved before names existed have no _name.
+        return getattr(self, "_name", None) or type(self).__name__
+
+    @name.setter
+    def name(self, name: str) -> None:
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"A geometry name must be a non-empty string, got {name!r}.")
+        self._name = name
+
+    def named(self, name: str) -> Geometry:
+        """Give the geometry a name and return it, e.g. for a geometry made by an
+        operation: ``(circle - hole).named("Omega")``."""
+        self.name = name
+        return self
 
     @property
     def device(self) -> Device | str:
@@ -576,8 +603,11 @@ class DiscreteGeometry(Geometry[TensorType]):
         dim: int | None = None,
         discretization_points: TensorType | None = None,
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        name: str | None = None,
     ):
-        super().__init__(variable=variable, dim=dim, shape=shape, backend=backend)
+        super().__init__(
+            variable=variable, dim=dim, shape=shape, backend=backend, name=name
+        )
         self.discretization_of: Geometry | None = None
         self.discretization_points = discretization_points
         self.point_filter: TensorType | None = None

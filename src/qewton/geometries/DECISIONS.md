@@ -64,3 +64,13 @@ device. An already discrete geometry (e.g. a loaded `MeshGeometry`) returns
 itself unchanged instead of a copy. Code that needs the points on a device
 moves the points it hands on, e.g. a `PointSampler` in mesh mode moves the
 mesh vertices to its mesh device.
+
+## Geometries have names
+A geometry has a `name` (given to the constructor or set with `named()`,
+e.g. for the result of an operation), which defaults to its class name. The
+equations take the names of their sets from it (`qewton.equations.domain`),
+and the marker labels of a mesh name the parts of its boundary and its
+subdomains. Since sets are told apart by name, two different geometries of
+one problem need different names; the equations check that. The name is a
+plain attribute, so it is saved with the geometry; one saved before names
+existed falls back to the class name.

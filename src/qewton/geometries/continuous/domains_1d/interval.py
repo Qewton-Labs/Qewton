@@ -32,11 +32,12 @@ class Interval(ContinuousGeometry[TensorType]):
         lower_bound,
         upper_bound,
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        name: str | None = None,
     ):
         assert variable.dim == 1
         self.lower_bound = lower_bound
         self.upper_bound = upper_bound
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
 
     def contains(self, points):
         bigger_then_low = points >= self.lower_bound
