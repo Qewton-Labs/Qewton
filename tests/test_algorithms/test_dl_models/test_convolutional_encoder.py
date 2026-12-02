@@ -16,18 +16,11 @@ from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, NodeState, OutputPort
+from backend_registry import DL_BACKENDS
 
 
-def all_subclasses(cls):
-    """Recursively get all subclasses of a class."""
-    result = []
-    for sub_cls in cls.__subclasses__():
-        result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(DeepLearningBackend)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 
 
@@ -48,7 +41,7 @@ class Values(Node):
 class TestConvolutionalEncoderInitialization:
     """Test encoder initialization with different configurations."""
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_encoder_1d_initialization(self, backend: type[DeepLearningBackend]):
         encoder = ConvolutionalEncoder(
             in_channels=3,
@@ -63,7 +56,7 @@ class TestConvolutionalEncoderInitialization:
         assert encoder.out_channels.value == 5
         assert encoder.image_dim == 1
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_encoder_2d_initialization(self, backend: type[DeepLearningBackend]):
         encoder = ConvolutionalEncoder(
             in_channels=1,
@@ -77,7 +70,7 @@ class TestConvolutionalEncoderInitialization:
         assert encoder.image_dim == 2
         assert len(encoder.channels) == 2
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_encoder_3d_initialization(self, backend: type[DeepLearningBackend]):
         encoder = ConvolutionalEncoder(
             in_channels=1,
@@ -90,7 +83,7 @@ class TestConvolutionalEncoderInitialization:
         assert encoder is not None
         assert encoder.image_dim == 3
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_encoder_variable_channels(self, backend: type[DeepLearningBackend]):
         in_var = Variable("u", 2)
         out_var = Variable("v", 7)
@@ -111,7 +104,7 @@ class TestConvolutionalEncoderInitialization:
 class TestConvolutionalEncoderHyperparameters:
     """Test encoder hyperparameter registration."""
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_encoder_activation_hyperparameter(self, backend: type[DeepLearningBackend]):
         encoder_relu = ConvolutionalEncoder(
             in_channels=1,

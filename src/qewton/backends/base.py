@@ -1,7 +1,10 @@
 from __future__ import annotations
+import inspect
 from pathlib import Path
 from typing import Generic, TypeVar, ClassVar, TYPE_CHECKING, Protocol, Any
 
+from qewton.backends.dtype_table import DTypeTable
+from qewton.backends.unsupported import Unsupported
 from qewton.config import dtypes as qt_dtypes
 from qewton.config.devices import Device, cpu
 from qewton.config.saving.loading import Deserializer
@@ -56,9 +59,35 @@ class Backend(Serializable, Generic[TensorType]):
     Pre-defined subclasses require the implementation of certain methods.
 
     All backends are expected to be stateless, and only contain class methods.
+
+    A protocol (e.g. `MathBackend`, declared with `protocol=True`) declares
+    its ops as abstract static methods. A part of a backend implementing a
+    protocol (e.g. `TorchMathBackend`) implements every op or declares it
+    `Unsupported`; otherwise defining the class raises `TypeError`.
     """
 
     default_dtype: ClassVar[type[TensorType]]  # type: ignore
+
+    def __init_subclass__(cls, protocol: bool = False, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if protocol:
+            return
+        missing = sorted(
+            name
+            for name in dir(cls)
+            if getattr(inspect.getattr_static(cls, name), "__isabstractmethod__", False)
+        )
+        if missing:
+            raise TypeError(
+                f"{cls.__name__} must implement or declare Unsupported: {', '.join(missing)}."
+            )
+
+    @classmethod
+    def unsupported_ops(cls) -> frozenset[str]:
+        """The ops of the protocol this backend part declares `Unsupported`."""
+        return frozenset(
+            name for name in dir(cls) if isinstance(inspect.getattr_static(cls, name), Unsupported)
+        )
 
     @classmethod
     def save(cls, serializer: Serializer) -> None:
@@ -79,39 +108,19 @@ class ComputingBackend(Backend[TensorType]):
     random: ClassVar[type[RandomBackend]]
     linalg: ClassVar[type[LinAlgBackend]]
 
-    dtypes: ClassVar[dict]
+    dtypes: ClassVar[DTypeTable]
 
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
+    @classmethod
+    def parts(cls) -> dict[str, type[Backend]]:
+        """The parts of this backend by name, each implementing a protocol."""
+        return {"math": cls.math, "random": cls.random, "linalg": cls.linalg}
 
-        # check only non abstract classes
-        required_keys = [
-            qt_dtypes.BFloat16,
-            qt_dtypes.Float16,
-            qt_dtypes.Float32,
-            qt_dtypes.Float64,
-            qt_dtypes.Complex32,
-            qt_dtypes.Complex64,
-            qt_dtypes.Complex128,
-            qt_dtypes.UInt8,
-            qt_dtypes.UInt16,
-            qt_dtypes.UInt32,
-            qt_dtypes.UInt64,
-            qt_dtypes.Int8,
-            qt_dtypes.Int16,
-            qt_dtypes.Int32,
-            qt_dtypes.Int64,
-            qt_dtypes.Number,
-            qt_dtypes.Bool,
-        ]
-
-        if not hasattr(cls, "dtypes") or not isinstance(cls.dtypes, dict):
-            raise TypeError(f"Backend {cls.__name__} requires a 'dtypes' dictionary.")
-
-        missing = [str(k) for k in required_keys if k not in cls.dtypes]
-        if missing:
-            raise KeyError(f"In {cls.__name__}.dtypes the following keys are missing:\
-                    {', '.join(missing)}")
+    @classmethod
+    def unsupported_ops(cls) -> frozenset[str]:
+        """The ops its parts declare `Unsupported`, as `"part.op"`."""
+        return frozenset(
+            f"{name}.{op}" for name, part in cls.parts().items() for op in part.unsupported_ops()
+        )
 
     @classmethod
     def build_tensor(
@@ -143,6 +152,27 @@ class ComputingBackend(Backend[TensorType]):
         raise NotImplementedError(
             "The moving to a different device is backend dependent."
         )
+
+    @classmethod
+    def dtype_of(cls, data) -> Any:
+        """The Qewton dtype (e.g. `Float32`) of `data`.
+
+        Raises:
+            ValueError: If the dtype of `data` has no Qewton dtype.
+        """
+        return cls.dtypes.qewton(data.dtype)
+
+    @classmethod
+    def device_of(cls, data) -> Device:
+        """The device `data` lives on.
+
+        Args:
+            data (TensorType): A tensor of this backend.
+
+        Returns:
+            Device: `cpu` or `cuda(i)`.
+        """
+        raise NotImplementedError("The device of data is backend dependent.")
 
     @classmethod
     def move_to_same_device(cls, data, reference) -> TensorType:
@@ -229,25 +259,9 @@ class DeepLearningBackend(ComputingBackend[TensorType]):
     nn: ClassVar[type[NNBackend]]
     param: ClassVar[type[ParameterBackend]]
 
-    dtypes = {
-        qt_dtypes.BFloat16: None,
-        qt_dtypes.Float16: None,
-        qt_dtypes.Float32: None,
-        qt_dtypes.Float64: None,
-        qt_dtypes.Complex32: None,
-        qt_dtypes.Complex64: None,
-        qt_dtypes.Complex128: None,
-        qt_dtypes.UInt8: None,
-        qt_dtypes.UInt16: None,
-        qt_dtypes.UInt32: None,
-        qt_dtypes.UInt64: None,
-        qt_dtypes.Int8: None,
-        qt_dtypes.Int16: None,
-        qt_dtypes.Int32: None,
-        qt_dtypes.Int64: None,
-        qt_dtypes.Number: None,
-        qt_dtypes.Bool: None,
-    }
+    @classmethod
+    def parts(cls) -> dict[str, type[Backend]]:
+        return super().parts() | {"nn": cls.nn, "grad": cls.grad, "param": cls.param, "optim": cls.optim}
 
     @classmethod
     def from_numpy(cls, data, dtype=qt_dtypes.Float32):

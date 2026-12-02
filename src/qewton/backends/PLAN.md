@@ -1,0 +1,293 @@
+# Backends: PLAN (working file)
+
+How the requirements of [SPEC.md](SPEC.md) are met. Decisions D…, open
+questions Q…, requirements R…, principles P… refer to the SPEC.
+
+## Model
+
+A backend is a subpackage of `qewton.backends`: mappings of names to its
+library (ops, optimizers, schedulers) plus a fixed set of primitives. All
+other modules are shared and call the backend through these. Values on
+edges are always the backend's own tensors.
+
+Two things are differentiated:
+
+- **inputs** (PINN derivatives): a derivative step knows its *path* in the
+  plan, the steps between the sources of its inputs; replayed, the path is
+  a function f: x -> u, which the backend differentiates in the step's
+  mode (D3);
+- **weights** (training): the optimization step of the backend
+  differentiates the loss of a run with respect to the parameters, which
+  are bound into the ParameterNodes for that run (D4).
+
+Both rest on one capability of the graph: evaluating a set of its steps as
+a function of some values (D2). Control flow on graph level (D7) uses the
+same capability.
+
+## Decisions
+
+### D1 Backend structure (P5, R7, R12)
+
+`ComputingBackend` has the parts `math`, `random`, `linalg`;
+`DeepLearningBackend` adds `nn`, `grad`, `param`, `optim` (`parts()`).
+Each part implements a protocol (a class declared with `protocol=True`
+whose ops are abstract static methods). Per backend:
+
+| Part | Content |
+|---|---|
+| parts | every op of the protocol implemented, or declared `Unsupported()`; a part that does neither cannot be defined (`TypeError`) |
+| dtype table | a `DTypeTable` in the backend's `dtypes.py`: the library type of every supported element dtype; ops with a `dtype` parameter call `DTYPES.native(dtype)`, `dtype_of` reads tensors back |
+| tensors | `build_tensor`, `cast_dtype`, `to`, `device_of`, `dtype_of`, `to_numpy`, `from_numpy`, `save_data`, `load_data`, `memory_consumption` |
+| `grad` primitives | `vjp(f, x)`, `jvp(f, x, t)`, `custom_vjp(fwd, bwd)`, `track(x)` (marks x for a backend that differentiates values, torch) |
+| `param` | `initialize`, `to`, `bind(nodes, values)` for one run |
+| `optim` | `setup_optimizer`, `do_optimization_step(phase, run_losses, ...)` (D4) |
+| setup | import order, GPU memory growth unless configured by the user, precision (D8) |
+
+The differential operators (gradient, laplacian, hessian, jacobian,
+divergence, rotation, symmetric gradient, normal derivative, partial) are
+written once in `backends/grad.py` on `vjp`/`jvp`, each per mode. A backend
+may override an operator (torch reverse mode uses its values directly).
+
+Ops follow NumPy's semantics; the float dtype of the inputs is kept, and
+created values are Float32 unless a dtype is given (R14).
+
+### D2 Steps as functions (graphs)
+
+`graphs/plan.py`: a `Step` is one evaluation of a node at its place (the
+node, the places its inputs read, the places of its outputs, its owner in
+the graph); a `Plan` is the steps of a graph in order, inner graphs of
+GraphNodes inserted at their places (`graph.plan`). `plan.evaluate(given,
+mode)` runs the steps as a function of given values and returns all values
+without storing anything; `plan.of(owners)` is the plan of some nodes.
+`Graph._execute` and `Graph.evaluate` evaluate a plan and write the values
+back after the run (during a run with a progress callback, after each
+reported node, so that `value_of` sees its values).
+
+### D3 Derivatives with respect to inputs (R16)
+
+- *Derivative nodes* (`derivatives.py`) are a kind of node with a `mode`
+  argument. The plan stores, per derivative step and place, its path: the
+  steps that depend on the source of x and that the source of u depends on
+  (in plan order, across GraphNodes). At run time the step receives u, x
+  and f: x -> u, a replay of the path (D2) where every value not depending
+  on x is taken as computed.
+- A derivative step on the path of another one is replayed through its
+  operator (nested derivatives, e.g. a gradient of a gradient).
+- `mode="auto"` (default) chooses from the sizes in the configurations at
+  setup: reverse if u has fewer components than x, else forward (laplacian:
+  forward over reverse). An explicit mode overrides it.
+- torch, reverse mode: differentiates the values (as today); the plan
+  calls `grad.track` on the outputs that are differentiated with respect to
+  (sets `requires_grad`). JAX, TF and all forward modes replay the path;
+  within a compiled step XLA computes the replayed forward pass once.
+- Nodes that must not be replayed (random or stateful in training: Dropout,
+  BatchNorm) declare it (`replayable = False`); a path containing one fails
+  at setup if its mode replays.
+- The plan checks at setup that u depends on x (else ValueError).
+- `GradientTracking` is removed; `PINNPipeline` no longer inserts it.
+  Residuals using a library's autograd directly (`track_residual=False`)
+  are backend-specific.
+- Custom operators: a derivative node gets f and x and may use any
+  primitive (`vjp`, `jvp`, `vmap`-like batching), e.g. stochastic trace
+  estimators.
+
+Spikes: see SPEC findings (values equal to today's within float32
+rounding; torch not slower; JAX/TF compiled).
+
+### D4 Training (R2, R3, R5, R12)
+
+- The trainer stays: it hands `do_optimization_step` a function that runs
+  the graphs and returns the losses (today `eval_function`).
+- In every backend a run is available as a function of the parameters
+  (`param.bind`; torch via `torch.func.functional_call`-style binding). It
+  returns the losses by name, not only their sum, so that steps can use
+  gradients per loss (adaptive loss weights), parameter groups with their
+  own optimizer (min-max training, self-adaptive weights), Jacobians in
+  parameter space (Gauss-Newton, natural gradient), closures (LBFGS) and
+  batching over parameters (ensembles).
+- torch: losses, `backward`, `optimizer.step()` (as today).
+- TF: parameters are `tf.Variable`s; a `tf.function` step with
+  `GradientTape` and Keras `apply_gradients`.
+- JAX: parameters are arrays; the step is jitted: bind the parameters into
+  the ParameterNodes (`param.bind`), run, `value_and_grad`, optax update;
+  the updated parameters are written back after the step.
+- Optimizers and schedulers are mappings (`torch.optim`, Keras, optax).
+  LBFGS: torch and optax; not in TF (R7).
+- The step returns the losses; logging reads them after the step.
+- Distributed training (R15): gradients are reduced across devices inside
+  `do_optimization_step` (DDP, `tf.distribute`, JAX sharding).
+
+### D5 What can be compiled: node traits and regions
+
+Every node class declares how it may be executed (class attributes,
+defaults in brackets):
+
+| Trait | Meaning | Examples of `False` |
+|---|---|---|
+| `traceable` (True) | runs inside `jit`/`tf.function`: no Python decisions on values, no `.item()`, no foreign library | samplers with caches, FEM solves, NumPy/SciPy code |
+| `replayable` (True) | may run again on the same inputs with the same result and no effect (D3) | Dropout, BatchNorm in training |
+| `stateful` (False) | changes state of its own while running; the state is then an explicit input and output of the run (carried by the backend), never a Python attribute mutated during a traced run | BatchNorm statistics, EMA, solver handles |
+
+Declared today: `DataNode` (not traceable, not replayable, stateful),
+`PlotNode` and `FunctionWrappingNode` (not traceable, not replayable),
+`FunctionalBatchNorm` (stateful, replayable outside training). A
+`GraphNode` derives its traits from its inner nodes. Caches of computed
+values (e.g. the grid of `GridEmbeddingND`) must not keep values of a
+traced run (W8).
+
+The plan splits the steps into *regions*: maximal runs of traceable steps
+are compiled as one function each, the other steps run eagerly between
+them. Data steps are the common case of a non-traceable step at the start.
+torch runs everything eagerly (optionally `torch.compile` per region).
+Randomness inside a compiled region gets its key as an input (JAX).
+
+### D6 Parameters (R13)
+
+`ParameterNode` holds the backend's parameter object (torch leaf tensor,
+`tf.Variable`, JAX array) and binds values for one run. Saving stays per
+backend; moving a project to another backend converts the saved arrays
+(later).
+
+### D7 Control flow on graph level (future)
+
+Nodes that choose between inner graphs (`Cond`) or repeat one (`Loop`,
+`Scan`) are containers like GraphNodes, but are one step whose inner
+graphs are evaluated as functions (D2) under a backend primitive:
+
+| | torch | JAX | TF |
+|---|---|---|---|
+| `cond(pred, branches, operands)` | Python `if` | `lax.cond`/`lax.switch` | `tf.cond` |
+| `loop(n, body, carry)` | Python `for` | `lax.fori_loop`/`lax.scan` | `tf.while_loop` |
+| `while_loop(cond, body, carry)` | Python `while` | `lax.while_loop` | `tf.while_loop` |
+
+- Matching gives what compiled control flow requires: the outputs of all
+  branches are merged into one configuration, the carried outputs of a
+  body with its carried inputs (no growing sizes), checked at setup.
+- Tracking: Python `if`/`for` on traced values cannot be recorded; the
+  tracker gets functions in the style of `lax.cond`
+  (`cond(pred, true_fn, false_fn, *operands)`, `loop(n, body_fn, carry)`)
+  that trace each function into an inner graph.
+- Derivatives across a `Cond` step: the step lies on a path and is replayed
+  (all backends differentiate their cond). Derivatives across a loop:
+  reverse mode needs a fixed number of iterations (`scan`); a loop with a
+  computed condition is forward mode only in JAX (R7). A derivative inside
+  a body with respect to a value outside (e.g. spatial derivatives of a
+  state after k time steps) is a total derivative through the iterations:
+  forward mode carries the tangent with the state; see Q4.
+- Decisions on Python values (hyperparameters, the iteration of training)
+  are no control flow nodes; they change the plan (re-plan, retrace).
+
+### D8 Coexistence and precision (R10, R14)
+
+- torch imports Triton when the torch backend is imported (TensorFlow
+  loaded first crashes Triton).
+- TF: memory growth, JAX: no preallocation, unless the user configured
+  them.
+- One precision setting for float32 matmuls (`"highest"` default, TF32 on
+  request) applied to every backend; JAX float64 enables x64.
+
+### D11 Random numbers (R11)
+
+Default: each backend's native generator (torch Philox/MT, JAX
+Threefry, TF Philox). Portable mode (`random.set_seed(seed,
+portable=True)`): every backend draws from one counter-based generator
+(Threefry-2x32, as in JAX; TF has it; torch and NumPy get an
+implementation in integer ops) with the same mapping of bits to uniform
+floats and the same transforms to other distributions, so the same seed
+gives the same numbers everywhere. Costs speed in torch and NumPy; meant
+for comparing backends and reproducing results across them.
+
+### D12 Unsupported ops (R7)
+
+A backend part declares an op it does not provide as `Unsupported()`;
+calling it raises `ValueError` naming the part and the op.
+`backend.unsupported_ops()` lists them as `"part.op"`, and the README is
+generated from it. Nothing is replaced or wrapped at runtime: the protocol
+only checks, when a part is defined, that every op is implemented or
+declared.
+
+### D13 Choosing the backend (R4)
+
+Everything created without a backend takes the *backend in use*
+(`backends/selection.py`): the one of the innermost `use_backend(...)`
+context, else the one of `set_backend(...)`, initially
+`DEFAULT_DL_BACKEND`. Constructors take `backend=None` and resolve it as
+their first statement with `backend_or_in_use(backend)`. Objects with a
+natural source of their backend take it from there when none is given: a
+sampler from its geometry, a product from its factors, a DeepONet from its
+branch network, a data loader from its dataset (a dataset from its data);
+a different backend given explicitly raises `ValueError`. A traced
+function (`FromFunctionNode`, `TrackedNode`) is traced inside
+`use_backend` of its own backend, so the nodes created while tracing
+share it. Containers without computations of their own (`GraphNode`, the
+wrapper node) keep the abstract `Backend`, which makes their ports
+backend-neutral.
+
+### D14 Logging (Q6)
+
+`TensorboardLogger` writes with `tensorboard.summary.Writer`, which needs
+no deep learning library, so it works with every backend; `tensorboard`
+is an optional dependency, imported when the logger is created. Losses
+reach loggers as Python floats (`backend.to_numpy`). TensorBoard imports
+TensorFlow when it is installed; after the torch backend has loaded Triton
+this is harmless (D8).
+
+### D9 Mixing backends (R6)
+
+No code: sources declare their tensor class as dtype; merging dtypes
+rejects two backends. Within the deep learning part of a graph there is
+one backend. Other kinds of backends (NumPy, the FEM backend of
+`equations`) meet it only through explicit conversion nodes, which the
+dtypes then require.
+
+### D10 Foreign computations (FEM solves, NumPy/SciPy, simulators)
+
+A node computing with another library is not traceable (D5) and runs
+between compiled regions; inside a compiled region it is called as a host
+callback (`jax.pure_callback`, `tf.numpy_function`). Its derivative, if
+needed (e.g. a network predicting coefficients of a FEM solve, trained
+through it), is a rule of its own (`grad.custom_vjp`, e.g. the adjoint of
+the solve). A solver handle or factorization is state of the node (D5).
+
+## Future features checked against this plan
+
+| Feature | Fits by |
+|---|---|
+| `Cond`, `Loop`, `ScanNode` (time stepping, fixed-point coupling; planned in `equations`) | D2, D7 |
+| FEM solves and hybrid FEM–NN training | D9, D10 |
+| Adaptive sampling depending on the model (residual-based refinement) | D5: the sampler is a non-traceable step after a compiled region |
+| Varying point counts, meshes, refinement | recompiling per shape (Q2); padding with masks (domain masks exist) |
+| Adaptive loss weights, min-max training, second-order and natural-gradient optimizers, LBFGS | D4 |
+| Ensembles, parameter studies, per-sample gradients (batching over parameters or inputs) | D4 run as function of parameters; nodes without in-place ops |
+| Graph networks, message passing on meshes (scatter, segment sums, sparse matrices) | functional scatter ops in `math` (Q5 of SPEC); sparse formats differ per backend (R7) |
+| Recomputing activations to save memory (checkpointing) | primitive `checkpoint(fn)`, a flag of a GraphNode |
+| Nodes on different devices, sharded parameters, data-parallel training | node devices (graphs DECISIONS), D4 |
+| Mixed precision | D8 precision setting extended by a policy |
+| Export of a trained graph (ONNX, StableHLO, SavedModel) | D2: a graph run is one function |
+
+## Changes per module
+
+| Module | Change |
+|---|---|
+| `backends` | protocols (D1), shared operators in `grad.py`, torch rewritten behind them, new `jax/`, rewritten `tensorflow/`, setup (D8) |
+| `graphs/graphs.py` | steps as functions (D2), paths of derivative steps (D3), data steps before the compiled part (D5) |
+| `algorithms/building_blocks/derivatives.py` | derivative nodes with `mode`, operating on (u, x, f); `GradientTracking` removed |
+| `algorithms/building_blocks/parameters.py` | `bind` for one run (D6) |
+| `graphs/pipelines/pinn_pipeline.py` | no GradientTracking |
+| `optim/trainer` | losses returned by the step; no torch calls (`training_controllers` uses no private backend methods) |
+| `graphs/nodes.py` | traits `traceable`, `replayable`, `stateful` (D5); nodes that are not traceable, not replayable or stateful declare it (samplers, Dropout, BatchNorm) |
+| code using tensor methods (`.detach`, `.item`, `.device`, ~25 files) | through the backend (R9) |
+| `optim/trainer/callbacks/log_callback.py` | logging without `torch.utils.tensorboard` (Q6 of SPEC) |
+
+## Order of work
+
+See [TASKS.md](TASKS.md).
+
+## Open questions
+
+| ID | Question |
+|---|---|
+| Q1 | ~~Name and place of the steps-as-function capability~~: `Plan` in `graphs/plan.py` (D2). |
+| Q2 | How compiled runs are cached (per graph and input shapes) and invalidated (re-plan, changed parameters). |
+| Q3 | TF performance: `jit_compile=True`, `ForwardAccumulator` for forward-over-reverse. |
+| Q4 | Semantics of derivatives inside loop bodies (total through iterations vs. partial per iteration), when loops are introduced. |

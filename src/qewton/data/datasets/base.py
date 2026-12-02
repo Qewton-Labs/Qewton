@@ -4,6 +4,7 @@ from typing import Any
 from abc import ABC, abstractmethod
 
 
+from qewton.backends.base import ComputingBackend
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.saving.saving import Serializable
 
@@ -13,7 +14,12 @@ class DataSet(ABC, Serializable):
 
     A DataSet provides a standard interface for accessing data samples,
     batches, and configuration metadata. It supports both eager and lazy loading.
+
+    Attributes:
+        backend (type[ComputingBackend]): The backend of its data.
     """
+
+    backend: "type[ComputingBackend]"
 
     @property
     @abstractmethod

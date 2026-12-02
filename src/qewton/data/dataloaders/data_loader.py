@@ -4,7 +4,7 @@ from typing import Any
 import math
 import numpy as np
 
-from qewton.backends import Backend, DEFAULT_DL_BACKEND, DeepLearningBackend, TensorType
+from qewton.backends import Backend, DeepLearningBackend, TensorType
 from qewton.config.axes import BatchAxes, AxesDim
 from qewton.config.data_configurations import DataConfiguration
 from qewton.data.dataloaders.base import DataNode
@@ -41,7 +41,7 @@ class DataLoader(DataNode[TensorType]):
         shuffle_seed (int | None, optional): Random seed for reproducibility.
             Defaults to None.
         backend (type[Backend] | None, optional): The backend used for data
-            types and device transfers.. Defaults to DEFAULT_DL_BACKEND.
+            types and device transfers. Defaults to that of `data_set`.
         name (str, optional): Name of this data loader. Defaults to "DataLoader".
         test_data_set (DataSet | None, optional): A separate dataset used
             for the Test split instead of the portion of `data_set` that
@@ -66,7 +66,7 @@ class DataLoader(DataNode[TensorType]):
         splitting_ratio: tuple[float, float, float] = (1.0, 0.0, 0.0),
         shuffle_data: bool | CategoricalHyperparameter = True,
         shuffle_seed: int | None = None,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         name: str = "DataLoader",
         test_data_set: DataSet | None = None,
         validation_batch_size: (
@@ -76,6 +76,8 @@ class DataLoader(DataNode[TensorType]):
             int | DiscreteHyperparameter | CategoricalHyperparameter | None
         ) = None,
     ):
+        if backend is None:
+            backend = data_set.backend
         self.data_set = data_set
         self.test_data_set = test_data_set
         self.splitting_ratio = splitting_ratio

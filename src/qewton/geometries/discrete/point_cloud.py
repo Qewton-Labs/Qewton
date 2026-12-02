@@ -4,9 +4,9 @@ import math
 from qewton.config.variables import Variable
 from qewton.geometries.base import Geometry, DiscreteGeometry, Structure
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Bool
+from qewton.backends.selection import backend_or_in_use
 
 
 class PointCloud(DiscreteGeometry[TensorType]):
@@ -19,7 +19,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
         discretization_of (Geometry | None, optional): The geometry this
             mesh is a discretization of. Defaults to None.
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -27,8 +27,9 @@ class PointCloud(DiscreteGeometry[TensorType]):
         variable: Variable,
         discretization_points: TensorType,
         discretization_of: Geometry | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(
             # Excludes the trailing coordinate-component axis, same
             # convention as MeshGeometry (mesh.vertices.shape[0]) and
@@ -113,7 +114,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
         points_device = self._device_of(points)
         points = self._transfer(points, self.device)
         point_check = self.backend.math.zeros(
-            (len(points), 1), dtype=self.backend.dtypes[Bool], device=self.device
+            (len(points), 1), dtype=Bool, device=self.device
         )
         for i, p in enumerate(points):
             point_check[i] = p in self.discretization_points

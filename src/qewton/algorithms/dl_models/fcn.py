@@ -6,7 +6,7 @@ from typing import Annotated, Generic
 from qewton.algorithms.building_blocks.math import Power, Add
 from qewton.algorithms.building_blocks.linear import Linear, Quadratic
 from qewton.algorithms.building_blocks.activation_functions import ReLU, Tanh
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
 from qewton.config.axes import AxesDim, FeatureAxes, EllipsisAxes
@@ -14,6 +14,7 @@ from qewton.graphs.graphs import SequentialGraph, Graph
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 class FFN(GraphNode, Generic[TensorType]):
@@ -72,8 +73,9 @@ class FFN(GraphNode, Generic[TensorType]):
         bias: bool | HyperParameter = True,
         activation: type[Node] | HyperParameter = ReLU,
         name: str = "ffn",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         if isinstance(in_neurons, Variable):
             self.input_var = in_neurons
             in_neurons = in_neurons.dim
@@ -245,8 +247,9 @@ class FCN(FFN[TensorType]):
         bias: bool | HyperParameter = True,
         activation: type[Node[TensorType]] | HyperParameter = Tanh,
         name: str = "fcn",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(
             layer_blocks=Linear,
             in_neurons=in_neurons,
@@ -294,8 +297,9 @@ class QRES(FFN[TensorType]):
         bias: bool | HyperParameter = True,
         activation: type[Node[TensorType]] | HyperParameter = ReLU,
         name: str = "fcn",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(
             layer_blocks=Quadratic,
             in_neurons=in_neurons,
@@ -346,8 +350,9 @@ class DeepRitzNet(FCN[TensorType]):
         depth: int | HyperParameter,
         bias: bool | HyperParameter = True,
         name: str = "DeepRitzNet",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         super().__init__(
             in_neurons=in_neurons,
             out_neurons=out_neurons,

@@ -7,9 +7,9 @@ from qewton.geometries.continuous.base import (
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry, Mesh
 from qewton.config.variables import Variable
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32, Int32
+from qewton.backends.selection import backend_or_in_use
 
 
 class Triangle(ContinuousGeometry[TensorType]):
@@ -25,8 +25,7 @@ class Triangle(ContinuousGeometry[TensorType]):
         corner_2 (TensorType | list[float] | tuple[float, float]):
             The third corner of the triangle.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -35,8 +34,9 @@ class Triangle(ContinuousGeometry[TensorType]):
         origin: TensorType | list[float] | tuple[float, float],
         corner_1: TensorType | list[float] | tuple[float, float],
         corner_2: TensorType | list[float] | tuple[float, float],
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert variable.dim == 2
         super().__init__(variable=variable, backend=backend)
         self.origin = self._to_vector(origin)

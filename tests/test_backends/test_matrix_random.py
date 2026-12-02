@@ -1,0 +1,160 @@
+"""Test matrix of random numbers: distribution × check × backend.
+
+Samples are drawn after `set_seed(0)`, so every check is deterministic.
+Checks: shape, default dtype (Float32 for real values, Int64 for integers),
+device, the requested dtype, the support of the distribution, its mean
+and variance within a statistical tolerance, and reproducibility after
+`set_seed`. Portable mode (the same numbers in every backend) is planned
+(PLAN D11) and a strict xfail until then.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Callable
+
+import numpy as np
+import pytest
+import torch
+from backend_registry import BACKEND_PARAMS
+
+from qewton.config import dtypes as qd
+from qewton.config.devices import cpu, cuda
+
+N = 100_000
+DEVICES = [cpu] + ([cuda(0)] if torch.cuda.is_available() else [])
+
+
+@dataclass
+class Distribution:
+    """`draw(random, n, **options)` draws n samples (`options` are dtype
+    and device); `mean` and `var` are those of the distribution; `support`
+    checks a sample as NumPy array."""
+
+    draw: Callable
+    mean: float
+    var: float
+    integer: bool = False
+    support: Callable = lambda x: np.isfinite(x).all()
+
+
+def _gumbel_moments(loc, scale):
+    return loc + scale * np.euler_gamma, (math.pi * scale) ** 2 / 6
+
+
+DISTRIBUTIONS = {
+    "normal": Distribution(lambda r, n, **o: r.normal((n,), mean=1.0, std=2.0, **o), 1.0, 4.0),
+    "standard_normal": Distribution(lambda r, n, **o: r.standard_normal((n,), **o), 0.0, 1.0),
+    "uniform": Distribution(lambda r, n, **o: r.uniform((n,), low=-1.0, high=3.0, **o), 1.0, 16 / 12,
+                            support=lambda x: ((x >= -1) & (x < 3)).all()),
+    "randint": Distribution(lambda r, n, **o: r.randint(0, 10, shape=(n,), **o), 4.5, 99 / 12, integer=True,
+                            support=lambda x: ((x >= 0) & (x < 10)).all()),
+    "choice": Distribution(lambda r, n, **o: r.choice(5, shape=(n,), **o), 2.0, 2.0, integer=True,
+                           support=lambda x: ((x >= 0) & (x < 5)).all()),
+    "exponential": Distribution(lambda r, n, **o: r.exponential((n,), scale=2.0, **o), 2.0, 4.0,
+                                support=lambda x: (x >= 0).all()),
+    "binomial": Distribution(lambda r, n, **o: r.binomial(10, 0.3, shape=(n,), **o), 3.0, 2.1, integer=True,
+                             support=lambda x: ((x >= 0) & (x <= 10)).all()),
+    "poisson": Distribution(lambda r, n, **o: r.poisson(3.0, shape=(n,), **o), 3.0, 3.0, integer=True,
+                            support=lambda x: (x >= 0).all()),
+    "gamma": Distribution(lambda r, n, **o: r.gamma(2.0, scale=1.5, shape=(n,), **o), 3.0, 4.5,
+                          support=lambda x: (x > 0).all()),
+    "beta": Distribution(lambda r, n, **o: r.beta(2.0, 5.0, shape=(n,), **o), 2 / 7, 10 / (49 * 8),
+                         support=lambda x: ((x > 0) & (x < 1)).all()),
+    "lognormal": Distribution(lambda r, n, **o: r.lognormal(0.0, 0.5, shape=(n,), **o), math.exp(0.125),
+                              (math.exp(0.25) - 1) * math.exp(0.25), support=lambda x: (x > 0).all()),
+    "gumbel": Distribution(lambda r, n, **o: r.gumbel(1.0, 2.0, shape=(n,), **o), *_gumbel_moments(1.0, 2.0)),
+    "multivariate_normal": Distribution(
+        lambda r, n, **o: r.multivariate_normal(np.array([1.0, -1.0]), np.array([[2.0, 0.5], [0.5, 1.0]]),
+                                                shape=(n,), **o)[:, 0], 1.0, 2.0),
+}
+
+CHECKS = ["shape", "default_dtype", "dtype", "device", "support", "moments", "seed"]
+
+
+def _sample(backend, name, **options):
+    backend.random.set_seed(0)
+    return DISTRIBUTIONS[name].draw(backend.random, N, **options)
+
+
+#: (backend name, distribution, check) -> reason; strict xfail until fixed.
+KNOWN_DEFECTS: dict[tuple[str, str, str], str] = {}
+
+#: (backend name, test) -> reason, for the tests outside the matrix.
+KNOWN_DEFECTS_OTHER: dict[tuple[str, str], str] = {}
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+@pytest.mark.parametrize("check", CHECKS)
+@pytest.mark.parametrize("name", list(DISTRIBUTIONS))
+def test_distribution(backend, name, check, request):
+    reason = KNOWN_DEFECTS.get((backend.__name__, name, check))
+    if reason is not None:
+        request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
+    distribution = DISTRIBUTIONS[name]
+    default = qd.Int64 if distribution.integer else qd.Float32
+
+    if check == "shape":
+        assert tuple(backend.math.shape(_sample(backend, name))) == (N,)
+    elif check == "default_dtype":
+        assert backend.dtype_of(_sample(backend, name)) is default
+    elif check == "dtype":
+        if name == "choice":
+            pytest.skip("choice draws from the given values; it has no dtype")
+        requested = qd.Int32 if distribution.integer else qd.Float64
+        assert backend.dtype_of(_sample(backend, name, dtype=requested)) is requested
+    elif check == "device":
+        for device in DEVICES:
+            if backend.__name__ == "NumPyBackend" and device != cpu:
+                continue  # test_unsupported_device in test_matrix_tensors
+            assert backend.device_of(_sample(backend, name, device=device)) == device
+    elif check == "support":
+        assert distribution.support(np.asarray(backend.to_numpy(_sample(backend, name)), dtype=np.float64))
+    elif check == "moments":
+        x = np.asarray(backend.to_numpy(_sample(backend, name)), dtype=np.float64)
+        assert abs(x.mean() - distribution.mean) < 6 * math.sqrt(distribution.var / N)
+        assert abs(x.var() - distribution.var) < 0.05 * distribution.var
+    elif check == "seed":
+        first = np.asarray(backend.to_numpy(_sample(backend, name)))
+        second = np.asarray(backend.to_numpy(_sample(backend, name)))
+        np.testing.assert_array_equal(first, second)
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+def test_permutation(backend, request):
+    reason = KNOWN_DEFECTS_OTHER.get((backend.__name__, "permutation"))
+    if reason is not None:
+        request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
+    backend.random.set_seed(0)
+    p = np.asarray(backend.to_numpy(backend.random.permutation(10)))
+    np.testing.assert_array_equal(np.sort(p), np.arange(10))
+    x = backend.build_tensor(np.arange(10.0), dtype=qd.Float32)
+    q = np.asarray(backend.to_numpy(backend.random.permutation(x)))
+    np.testing.assert_array_equal(np.sort(q), np.arange(10.0))
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+def test_shuffle_returns_the_shuffled_tensor(backend, request):
+    """Tensors of JAX and TF cannot change, so shuffle returns its result."""
+    reason = KNOWN_DEFECTS_OTHER.get((backend.__name__, "shuffle"))
+    if reason is not None:
+        request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
+    backend.random.set_seed(0)
+    x = backend.build_tensor(np.arange(12.0).reshape(6, 2), dtype=qd.Float32)
+    shuffled = np.asarray(backend.to_numpy(backend.random.shuffle(x, axis=0)))
+    assert sorted(map(tuple, shuffled)) == sorted(map(tuple, np.arange(12.0).reshape(6, 2)))
+
+
+@pytest.mark.parametrize("name", list(DISTRIBUTIONS))
+def test_portable_mode_draws_the_same_numbers_in_every_backend(name):
+    installed = [b.values[0] for b in BACKEND_PARAMS if b.values[0] is not None]
+    samples = []
+    for backend in installed:
+        try:
+            backend.random.set_seed(0, portable=True)
+        except TypeError:
+            pytest.xfail("portable mode not implemented yet (PLAN D11)")
+        samples.append(np.asarray(backend.to_numpy(DISTRIBUTIONS[name].draw(backend.random, 1000))))
+    for other in samples[1:]:
+        np.testing.assert_array_equal(other, samples[0])

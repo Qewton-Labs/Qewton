@@ -7,11 +7,11 @@ from qewton.geometries.continuous.base import (
 )
 from qewton.config.variables import Variable
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32
 from qewton.geometries.continuous.domains_2d.circle import Circle
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry, Mesh
+from qewton.backends.selection import backend_or_in_use
 
 
 class Cylinder(ContinuousGeometry[TensorType]):
@@ -26,8 +26,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
         radius (float): The radius of the cylinder.
         height (float): The height of the cylinder.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -36,8 +35,9 @@ class Cylinder(ContinuousGeometry[TensorType]):
         center: TensorType | list[float] | tuple[float, float, float],
         radius: float,
         height: float,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert variable.dim == 3
         super().__init__(variable=variable, backend=backend)
         self.center: TensorType = self.backend.build_tensor(center, dtype=Float32)
@@ -53,7 +53,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
         center = self._on(self.center, self._device_of(points))
         radius = self._on(self.radius, self._device_of(points))
         height = self._on(self.height, self._device_of(points))
-        p_device = points.device if hasattr(points, "device") else cpu
+        p_device = self._device_of(points)
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
         # Distance from axis in x-y plane
         radial_dist = self.backend.linalg.norm(
@@ -233,7 +233,7 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
         center = self._on(self.geometry.center, self._device_of(points))
         radius = self._on(self.geometry.radius, self._device_of(points))
         height = self._on(self.geometry.height, self._device_of(points))
-        p_device = points.device if hasattr(points, "device") else cpu
+        p_device = self._device_of(points)
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
         radial_dist = self.backend.linalg.norm(
             points[:, :2] - center[:2], axis=1, order=2

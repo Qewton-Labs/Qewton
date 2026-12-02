@@ -1,24 +1,16 @@
 import pytest
 
 from qewton.algorithms.dl_models.deeponet.deeponet_cnn import CNNDeepONet
-from qewton.backends.base import DeepLearningBackend
 from qewton.config.devices import cpu, cuda, cuda_available
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, OutputPort
+from backend_registry import DL_BACKENDS
 
 
-def all_subclasses(cls):
-    """Recursively get all subclasses of a class."""
-    result = []
-    for sub_cls in cls.__subclasses__():
-        result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(DeepLearningBackend)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 
 
@@ -48,7 +40,7 @@ def evaluated(model, device, *values):
     return graph.value_of(model.output_ports[0])
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_cnn_deeponet_initialization_single_output(backend):
     model = CNNDeepONet(
         trunk_input=2,
@@ -70,7 +62,7 @@ def test_cnn_deeponet_initialization_single_output(backend):
     assert len(model.output_ports) == 1
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_cnn_deeponet_initialization_with_variable_output(backend):
     output_var = Variable("u", 3)
     model = CNNDeepONet(
@@ -91,7 +83,7 @@ def test_cnn_deeponet_initialization_with_variable_output(backend):
     assert model.intermediate_neurons.current_value == 6
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_cnn_deeponet_eval_single_output(backend, device):
     model = CNNDeepONet(
@@ -117,7 +109,7 @@ def test_cnn_deeponet_eval_single_output(backend, device):
     assert output.shape[2] == 1
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 @pytest.mark.parametrize("output_strategy", ["split", "split_branch", "split_trunk"])
 def test_cnn_deeponet_eval_multi_output_strategies(backend, device, output_strategy):
@@ -143,7 +135,7 @@ def test_cnn_deeponet_eval_multi_output_strategies(backend, device, output_strat
     assert output.shape == (6, 3, 4)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("output_strategy", ["split", "split_branch", "split_trunk"])
 def test_cnn_deeponet_trunk_with_several_point_dims(backend, output_strategy):
     model = CNNDeepONet(
@@ -160,7 +152,7 @@ def test_cnn_deeponet_trunk_with_several_point_dims(backend, output_strategy):
     assert output.shape == (2, 5, 7, 3)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_cnn_deeponet_setup_reinitializes_graph(backend, device):
     model = CNNDeepONet(
@@ -199,7 +191,7 @@ def test_cnn_deeponet_setup_reinitializes_graph(backend, device):
     assert output.shape == (4, 5, 3)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_cnn_deeponet_can_not_be_called_before_its_branch_shape_is_known(backend):
     model = CNNDeepONet(
         trunk_input=2, branch_input=1, output=1, trunk_hidden_neurons=4,

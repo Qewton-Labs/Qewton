@@ -3,13 +3,14 @@
 from typing import Annotated, Literal, get_args
 
 from qewton.algorithms.building_blocks.parameters import ParameterNode
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.dtypes import Complex64
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node
+from qewton.backends.selection import backend_or_in_use
 
 FFTNorm = Literal["forward", "backward", "ortho"]
 """The normalization modes of the fast Fourier transform."""
@@ -35,16 +36,17 @@ class FunctionalSpectralConv(Node[TensorType]):
         name (str, optional): Name of the node.
             Defaults to "functional_spectral_conv".
         backend (type[Backend[TensorType]], optional): The backend used for the
-            computations. Defaults to DEFAULT_DL_BACKEND.
+            computations. Defaults to the backend in use.
     """
 
     def __init__(
         self,
         n_dim: int,
         name: str = "functional_spectral_conv",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
         # Shape information for the data configurations
+        backend = backend_or_in_use(backend)
         self.batch_axes = BatchAxes(AxesDim(None))
         channel_dim_in, self.channel_dim_out = AxesDim(None), AxesDim(None)
         mode_dims = tuple(AxesDim(None) for _ in range(n_dim))
@@ -121,8 +123,8 @@ class FunctionalSpectralConv(Node[TensorType]):
         mode_slices = self._mode_slices(spectrum_shape, weight.shape[2:])
         out_spectrum = math.zeros(
             (x.shape[0], weight.shape[1], *spectrum_shape),
-            dtype=x_spectrum.dtype,
-            device=x_spectrum.device,
+            dtype=self.backend.dtype_of(x_spectrum),
+            device=self.backend.device_of(x_spectrum),
         )
         out_spectrum[mode_slices] = math.einsum(
             "bi...,io...->bo...", x_spectrum[mode_slices], weight
@@ -236,7 +238,7 @@ class SpectralConv(GraphNode[TensorType]):
             inverse FFT. Defaults to "forward".
         name (str, optional): Name of the node. Defaults to "spectral_conv".
         backend (type[Backend[TensorType]], optional): The backend used for the
-            computations. Defaults to DEFAULT_DL_BACKEND.
+            computations. Defaults to the backend in use.
 
     Raises:
         ValueError: If a number of channels or modes is not positive, `init_std` is
@@ -252,8 +254,9 @@ class SpectralConv(GraphNode[TensorType]):
         init_std: float | Literal["auto"] = "auto",
         fft_norm: FFTNorm | None = "forward",
         name: str = "spectral_conv",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self._check_arguments(in_channels, out_channels, n_modes, init_std, fft_norm)
         self.fft_norm = fft_norm
         if init_std == "auto":
@@ -266,7 +269,7 @@ class SpectralConv(GraphNode[TensorType]):
         self.weight = ParameterNode(
             weight_shape,
             initial_value=backend.random.normal(
-                weight_shape, std=init_std, dtype=backend.dtypes[Complex64]
+                weight_shape, std=init_std, dtype=Complex64
             ),
             name="weight",
             backend=backend,

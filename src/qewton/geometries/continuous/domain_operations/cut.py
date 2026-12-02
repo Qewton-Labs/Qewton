@@ -22,8 +22,7 @@ class CutGeometry(ContinuousGeometry[TensorType]):
         geometry_b (ContinuousGeometry): The second geometry.
         contained (bool): Whether geometry_b is fully contained within geometry_a.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(

@@ -10,7 +10,6 @@ from qewton.algorithms.building_blocks.array_operations import (
 
 from qewton.config.variables import Variable
 
-from qewton.backends import DEFAULT_DL_BACKEND
 
 from qewton.algorithms.building_blocks.derivatives import GradientTracking
 
@@ -19,6 +18,7 @@ from qewton.constraints.pinn_constraint import PINNConstraint
 from qewton.data.dataloaders.base import DataNode
 from qewton.graphs.nodes import Node, OutputPort
 from qewton.graphs import Graph
+from qewton.backends.selection import backend_or_in_use
 
 
 def _variable_segments(leaves: list[Variable], to_vars: list[Variable]) -> list[list[Variable]]:
@@ -79,7 +79,7 @@ class PINNPipeline(Graph):
         weight (float, optional): The weight of the built constraint. Default
             is 1.0.
         backend (type[Backend], optional): The backend of the built constraint.
-            Default is ``DEFAULT_DL_BACKEND``.
+            Defaults to the backend in use.
 
     Raises:
         AssertionError: If neither `constraint` nor `residual` is given.
@@ -100,8 +100,9 @@ class PINNPipeline(Graph):
         track_residual: bool = True,
         reduction: Callable | None = None,
         weight=1.0,
-        backend=DEFAULT_DL_BACKEND,
+        backend=None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__()
 
         if constraint is None:

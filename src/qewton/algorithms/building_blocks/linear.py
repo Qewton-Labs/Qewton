@@ -3,12 +3,13 @@ from typing import Annotated, Generic
 from qewton.algorithms.building_blocks.math import MatMul, Add, Multiply
 from qewton.algorithms.building_blocks.creation import Identity
 from qewton.algorithms.building_blocks.parameters import ParameterNode
-from qewton.backends import DEFAULT_DL_BACKEND, DeepLearningBackend, TensorType
+from qewton.backends import DeepLearningBackend, TensorType
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.axes import EllipsisAxes, FeatureAxes, AxesDim
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.graphs import Graph
 from qewton.graphs.control_nodes.graph_node import GraphNode
+from qewton.backends.selection import backend_or_in_use
 
 
 class FunctionalLinear(GraphNode, Generic[TensorType]):
@@ -20,8 +21,9 @@ class FunctionalLinear(GraphNode, Generic[TensorType]):
         self,
         name="functional_linear",
         bias=True,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.matmul_node = MatMul(backend=backend)
         self.add_node = Add(backend=backend)
         graph = Graph()
@@ -65,7 +67,7 @@ class Linear(GraphNode, Generic[TensorType]):
         bias (bool): Whether to include a bias term. Defaults to True.
         name (str): Name of the node. Defaults to "linear".
         backend (type[DeepLearningBackend[TensorType]]): The deep learning backend
-            to use. Defaults to DEFAULT_DL_BACKEND.
+            to use. Defaults to the backend in use.
     """
 
     def __init__(
@@ -74,8 +76,9 @@ class Linear(GraphNode, Generic[TensorType]):
         out_neurons: int | HyperParameter,
         bias=True,
         name="linear",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.ellipsis_axes: (
             EllipsisAxes  # defined in x_data_config to allow usage in multiple graphs
         )
@@ -143,8 +146,9 @@ class Quadratic(Linear[TensorType]):
         out_neurons: int | HyperParameter,
         bias=True,
         name="quadratic",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.weight_2 = ParameterNode(
             (in_neurons, out_neurons), name="weight", backend=backend
         )

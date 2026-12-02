@@ -1,20 +1,22 @@
+from abc import abstractmethod
 from typing import Any, Optional
 from qewton.backends.base import Backend, TensorType
 from qewton.config.devices import Device, cpu
 
 
-class RandomBackend(Backend[TensorType]):
+class RandomBackend(Backend[TensorType], protocol=True):
     """A Backend that implements random number generation.
     Method selection and behavior inspired by numpy.random to unify
     usage across different backends.
     """
 
     @staticmethod
+    @abstractmethod
     def set_seed(seed: int):
         """Sets the seed for the random number generator."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def normal(
         shape: Any,
         mean: float = 0.0,
@@ -23,16 +25,16 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a normal (Gaussian) distribution."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def standard_normal(
         shape: Any, dtype: Any = None, device: Device | str = cpu
     ) -> TensorType:
         """Samples from a standard normal distribution (mean=0, std=1)."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def uniform(
         shape: Any,
         low: float = 0.0,
@@ -41,9 +43,9 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a uniform distribution over [low, high)."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def randint(
         low: int,
         high: Optional[int] = None,
@@ -52,9 +54,9 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a discrete uniform distribution over [low, high)."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def choice(
         a: Any,
         shape: Any = None,
@@ -63,21 +65,21 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Generates a random sample from a given 1-D array or integer."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def permutation(x: Any, device: Device | str = cpu) -> TensorType:
         """Randomly permute a sequence, or return a permuted range."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def exponential(
         shape: Any, scale: float = 1.0, dtype: Any = None, device: Device | str = cpu
     ) -> TensorType:
         """Samples from an exponential distribution."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def multivariate_normal(
         mean: Any,
         cov: Any,
@@ -86,14 +88,14 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a multivariate normal distribution."""
-        raise NotImplementedError
 
     @staticmethod
-    def shuffle(x: Any, axis: int = 0) -> None:
+    @abstractmethod
+    def shuffle(x: Any, axis: int = 0) -> TensorType:
         """Modify a sequence in-place by shuffling its contents."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def binomial(
         n: int | Any,
         p: float | Any,
@@ -102,9 +104,9 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a binomial distribution."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def poisson(
         lam: float | Any,
         shape: Any = None,
@@ -112,9 +114,9 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a Poisson distribution."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def gamma(
         shape_param: float | Any,
         scale: float | Any = 1.0,
@@ -123,9 +125,9 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a Gamma distribution."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def beta(
         a: float | Any,
         b: float | Any,
@@ -134,9 +136,9 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a Beta distribution."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def lognormal(
         mean: float = 0.0,
         sigma: float = 1.0,
@@ -145,9 +147,9 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a log-normal distribution."""
-        raise NotImplementedError
 
     @staticmethod
+    @abstractmethod
     def gumbel(
         loc: float = 0.0,
         scale: float = 1.0,
@@ -156,4 +158,3 @@ class RandomBackend(Backend[TensorType]):
         device: Device | str = cpu,
     ) -> TensorType:
         """Samples from a Gumbel distribution."""
-        raise NotImplementedError

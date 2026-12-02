@@ -18,7 +18,7 @@ from qewton.algorithms.building_blocks.array_operations import (
     Slice,
 )
 from qewton.algorithms.building_blocks.creation import Identity
-from qewton.backends import DEFAULT_DL_BACKEND, DeepLearningBackend, TensorType
+from qewton.backends import DeepLearningBackend, TensorType
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
@@ -26,6 +26,7 @@ from qewton.graphs.graphs import SequentialGraph, Graph
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 def _image_config(
@@ -72,7 +73,7 @@ class CNN(GraphNode, Generic[TensorType]):
             should be used. Defaults to ReLU.
         name (str, optional): The name of this node. Defaults to "ccn".
         backend (type[DeepLearningBackend[TensorType]], optional): The computation
-            backend. Defaults to DEFAULT_DL_BACKEND.
+            backend. Defaults to the backend in use.
     """
 
     def __init__(
@@ -85,9 +86,10 @@ class CNN(GraphNode, Generic[TensorType]):
         bias: bool | HyperParameter = True,
         activation: type[Node] | HyperParameter = ReLU,
         name: str = "ccn",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
         # Handle variable as input and output channels
+        backend = backend_or_in_use(backend)
         if isinstance(in_channels, Variable):
             self.input_var = in_channels
             in_channels = in_channels.dim
@@ -240,7 +242,7 @@ class UNet(GraphNode, Generic[TensorType]):
             Defaults to ReLU.
         name (str, optional): Defaults to "UNet".
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -255,9 +257,10 @@ class UNet(GraphNode, Generic[TensorType]):
         bias: bool | HyperParameter = True,
         activation: type[Node] | HyperParameter = ReLU,
         name: str = "UNet",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
         # Handle variable as input and output channels
+        backend = backend_or_in_use(backend)
         if isinstance(in_channels, Variable):
             self.input_var = in_channels
             in_channels = in_channels.dim

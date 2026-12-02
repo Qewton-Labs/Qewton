@@ -84,6 +84,13 @@ else:
         pass
 
 
+#: Every concrete element dtype; `Number` stands for any of them.
+ELEMENT_DTYPES = (
+    BFloat16, Float16, Float32, Float64, Complex32, Complex64, Complex128,
+    UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Bool,
+)
+
+
 def merge_dtypes(first: Any, second: Any) -> Any:
     """The dtype that data of both `first` and `second` has.
 

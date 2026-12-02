@@ -6,11 +6,12 @@ from qewton.algorithms.building_blocks.conv import Flattened1dConv
 from qewton.algorithms.building_blocks.creation import Identity
 from qewton.algorithms.building_blocks.math import Add, Multiply
 from qewton.algorithms.building_blocks.parameters import ParameterNode
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.config.data_configurations import DataConfiguration
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node
+from qewton.backends.selection import backend_or_in_use
 
 SkipType = Literal["soft-gating", "linear", "identity"]
 """The kinds of skip connections available in `skip_connection`."""
@@ -38,7 +39,7 @@ class SoftGating(GraphNode, Generic[TensorType]):
         bias (bool, optional): If a learned bias should be added. Defaults to False.
         name (str, optional): Name of the node. Defaults to "soft_gating".
         backend (type[Backend[TensorType]], optional): The backend used for the
-            computations. Defaults to DEFAULT_DL_BACKEND.
+            computations. Defaults to the backend in use.
     """
 
     def __init__(
@@ -48,8 +49,9 @@ class SoftGating(GraphNode, Generic[TensorType]):
         n_dim: int = 2,
         bias: bool = False,
         name: str = "soft_gating",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         if out_features is not None and in_features != out_features:
             raise ValueError(
                 f"Got in_features={in_features} and out_features={out_features}, "
@@ -114,7 +116,7 @@ def skip_connection(
     n_dim: int = 2,
     bias: bool = False,
     skip_type: SkipType = "soft-gating",
-    backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+    backend: type[Backend[TensorType]] | None = None,
 ) -> Node:
     """Builds a skip connection node.
 
@@ -128,7 +130,7 @@ def skip_connection(
         skip_type (SkipType, optional): "soft-gating" for a learned scale per channel,
             "linear" for a 1x1 convolution, or "identity". Defaults to "soft-gating".
         backend (type[Backend[TensorType]], optional): The backend used for the
-            computations. Defaults to DEFAULT_DL_BACKEND.
+            computations. Defaults to the backend in use.
 
     Returns:
         Node: The skip connection, with a single input and a single output port.
@@ -137,6 +139,7 @@ def skip_connection(
         ValueError: If `skip_type` is unknown, or if the soft-gating or the identity
             is requested with `in_features != out_features`.
     """
+    backend = backend_or_in_use(backend)
     if skip_type == "soft-gating":
         return SoftGating(
             in_features, out_features, n_dim=n_dim, bias=bias, backend=backend

@@ -8,9 +8,9 @@ from qewton.config.variables import Variable
 from qewton.geometries.base import Geometry, DiscreteGeometry, BoundaryGeometry, Structure
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Bool, Int32
+from qewton.backends.selection import backend_or_in_use
 
 
 class MeshGeometry(DiscreteGeometry[TensorType]):
@@ -22,7 +22,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         discretization_of (Geometry | None, optional): The geometry this
             mesh is a discretization of. Defaults to None.
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -30,8 +30,9 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         variable: Variable,
         mesh: Mesh,
         discretization_of: Geometry | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert (
             len(mesh.vertices[0]) == variable.dim
         ), "Dimension of variable must match dimension of mesh vertices."
@@ -56,7 +57,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         cls,
         variable: Variable,
         file_path: str,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         prune_z: bool = False,
     ) -> MeshGeometry:
         """Loads a *volume* mesh from a path.
@@ -67,13 +68,14 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
                 load the mesh. Supported formats are .msh/.vtk/.vtu/.xdmf/.inp and
                 more, see the meshio documentation.
             backend (type[ComputingBackend[TensorType]], optional):
-                Defaults to DEFAULT_DL_BACKEND.
+                Defaults to the backend in use.
             prune_z (bool, optional): If True, the z-coordinate of the mesh will be
                 removed. This is useful for 2D meshes that are stored in 3D.
 
         Returns:
             MeshGeometry: _description_
         """
+        backend = backend_or_in_use(backend)
         return cls(
             variable=variable,
             mesh=Mesh.load_mesh(file_path, backend=backend, prune_z=prune_z),
@@ -307,11 +309,11 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         n_points = len(points)
         dim = self.variable.dim
         cell_idx = self.backend.math.zeros(
-            n_points, dtype=self.backend.dtypes[Int32], device=device
+            n_points, dtype=Int32, device=device
         )
         weights = self.backend.math.zeros((n_points, dim + 1), device=device)  # type: ignore
         found = self.backend.math.zeros(
-            n_points, dtype=self.backend.dtypes[Bool], device=device
+            n_points, dtype=Bool, device=device
         )
 
         for i, p in enumerate(points):
@@ -338,11 +340,11 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         n_points = len(points)
         dim = self.variable.dim
         cell_idx = self.backend.math.zeros(
-            n_points, dtype=self.backend.dtypes[Int32], device=device
+            n_points, dtype=Int32, device=device
         )
         weights = self.backend.math.zeros((n_points, dim + 1), device=device)  # type: ignore
         found = self.backend.math.zeros(
-            n_points, dtype=self.backend.dtypes[Bool], device=device
+            n_points, dtype=Bool, device=device
         )
 
         for cell in range(len(self.mesh.cells)):
@@ -436,10 +438,10 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
 
     def _contains_point_based_search(self, points):
         point_inside = self.backend.math.zeros(
-            len(points), dtype=self.backend.dtypes[Bool], device=self.device
+            len(points), dtype=Bool, device=self.device
         )
         cell_idx = self.backend.math.zeros(
-            len(points), dtype=self.backend.dtypes[Int32], device=self.device
+            len(points), dtype=Int32, device=self.device
         )
         for i, p in enumerate(points):
             # Check if points are close to face
@@ -462,10 +464,10 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
 
     def _contains_cell_based_search(self, points):
         point_inside = self.backend.math.zeros(
-            len(points), dtype=self.backend.dtypes[Bool], device=self.device
+            len(points), dtype=Bool, device=self.device
         )
         cell_idx = self.backend.math.zeros(
-            len(points), dtype=self.backend.dtypes[Int32], device=self.device
+            len(points), dtype=Int32, device=self.device
         )
         for cell in range(len(self.mesh.cells)):
             mask = (
@@ -563,7 +565,7 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
 
         points = self.backend.math.vstack(all_points)
         face_idx = self.backend.build_tensor(
-            face_idx, dtype=self.backend.dtypes[Int32], device=device
+            face_idx, dtype=Int32, device=device
         )
         # Check how many points we have and either cut them or add some more
         random_normals = None

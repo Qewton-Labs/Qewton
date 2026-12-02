@@ -4,8 +4,8 @@ from types import EllipsisType
 from qewton.config.variables import Variable
 from qewton.geometries.base import Geometry, BoundaryGeometry
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import cpu, Device
+from qewton.backends.selection import backend_or_in_use
 
 
 class ContinuousGeometry(Geometry[TensorType]):
@@ -22,8 +22,9 @@ class ContinuousGeometry(Geometry[TensorType]):
         self,
         variable: Variable,
         shape: tuple[int | None, ...] | EllipsisType = ...,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(variable, dim=variable.dim, shape=shape, backend=backend)
 
     def create_boundary(self):

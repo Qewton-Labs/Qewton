@@ -6,7 +6,7 @@ from qewton.algorithms.building_blocks.array_operations import ConcatNode
 from qewton.algorithms.building_blocks.creation import Identity
 from qewton.algorithms.building_blocks.activation_functions import ReLU
 from qewton.algorithms.dl_models.fcn import FCN
-from qewton.backends import DEFAULT_DL_BACKEND, ComputingBackend, TensorType
+from qewton.backends import ComputingBackend, TensorType
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.axes import FeatureAxes, EllipsisAxes, AxesDim
 from qewton.graphs.graphs import Graph
@@ -14,6 +14,7 @@ from qewton.graphs.nodes import NodeState, Node
 from qewton.config.variables import Variable
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 class HarmonicEmbedding(GraphNode[TensorType]):
@@ -30,7 +31,7 @@ class HarmonicEmbedding(GraphNode[TensorType]):
             be included in the output. Defaults to True.
         name (str, optional): Defaults to "HarmonicEmbedding".
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -38,9 +39,10 @@ class HarmonicEmbedding(GraphNode[TensorType]):
         max_harmonic: int | HyperParameter,
         include_input: bool | HyperParameter = True,
         name: str = "HarmonicEmbedding",
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.max_harmonic = HyperParameter.from_value(max_harmonic, "Max. Harmonic")
         self.include_input = HyperParameter.from_value(include_input, "Include input")
 
@@ -156,7 +158,7 @@ class HarmonicFCN(GraphNode[TensorType]):
             input will be included in the output. Defaults to True.
         name (str, optional): Defaults to "HarmonicFCN".
         backend (type[ComputingBackend[TensorType]], optional):
-            The backend to use for computations. Defaults to DEFAULT_DL_BACKEND.
+            The backend to use for computations. Defaults to the backend in use.
     """
 
     def __init__(
@@ -170,9 +172,10 @@ class HarmonicFCN(GraphNode[TensorType]):
         activation: type[Node] | HyperParameter = ReLU,
         include_input: bool | HyperParameter = True,
         name: str = "HarmonicFCN",
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         if isinstance(input_dim, Variable):
             self.in_neurons = input_dim.dim
         self.in_neurons = HyperParameter.from_value(input_dim, "Input dimension")

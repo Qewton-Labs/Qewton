@@ -6,11 +6,11 @@ from qewton.geometries.continuous.base import (
 )
 from qewton.config.variables import Variable
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32, Bool
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
 from qewton.geometries.discrete.mesh import Mesh
+from qewton.backends.selection import backend_or_in_use
 
 
 class Box(ContinuousGeometry[TensorType]):
@@ -24,8 +24,7 @@ class Box(ContinuousGeometry[TensorType]):
         height (float): The height of the box.
         depth (float): The depth of the box.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -35,8 +34,9 @@ class Box(ContinuousGeometry[TensorType]):
         width: float,
         height: float,
         depth: float,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert variable.dim == 3
         super().__init__(variable=variable, backend=backend)
         self.origin = self._to_vector(origin)
@@ -49,11 +49,11 @@ class Box(ContinuousGeometry[TensorType]):
 
     def contains(self, points):
         origin = self._on(self.origin, self._device_of(points))
-        p_device = points.device if hasattr(points, "device") else cpu
+        p_device = self._device_of(points)
         points = self.backend.build_tensor(points, dtype=Float32)
         points = points.reshape(-1, 3)
         relative = points - origin
-        inside = self.backend.math.ones((len(points), 1), dtype=bool, device=p_device)
+        inside = self.backend.math.ones((len(points), 1), dtype=Bool, device=p_device)
         scale_list = [self.width, self.height, self.depth]
         for i in range(3):
             in_current = self.backend.math.logical_and(
@@ -198,15 +198,15 @@ class BoxBoundary(ContinuousBoundaryGeometry):
         origin = self._on(self.geometry.origin, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32)
         points = points.reshape(-1, 3)
-        p_device = points.device if hasattr(points, "device") else cpu
+        p_device = self._device_of(points)
         relative = points - origin
         scale_list = [self.geometry.width, self.geometry.height, self.geometry.depth]
 
         on_boundary = self.backend.math.zeros(
-            (len(points), 1), dtype=self.backend.dtypes[Bool], device=p_device
+            (len(points), 1), dtype=Bool, device=p_device
         )
         inside = self.backend.math.ones(
-            (len(points), 1), dtype=self.backend.dtypes[Bool], device=p_device
+            (len(points), 1), dtype=Bool, device=p_device
         )
         for i in range(3):
             # Check if on boundary at min or max in this direction

@@ -33,7 +33,13 @@ class FunctionWrappingNode(Node):
             function's `__name__`.
         backend (type[Backend[TensorType]], optional): The backend type
             for tensor operations. Defaults to Backend.
+
+    The wrapped code is opaque to Qewton, so the node is neither
+    traceable nor replayable.
     """
+
+    traceable = False
+    replayable = False
 
     def __init__(
         self,

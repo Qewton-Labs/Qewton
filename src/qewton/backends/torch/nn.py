@@ -10,7 +10,9 @@ class TorchNNBackend(NNBackend[torch.Tensor]):
     relu = torch.nn.functional.relu
     sigmoid = torch.nn.functional.sigmoid
     tanh = torch.nn.functional.tanh
-    softmax = torch.nn.functional.softmax
+    @staticmethod
+    def softmax(x: torch.Tensor, /, dim: int = -1) -> torch.Tensor:
+        return torch.nn.functional.softmax(x, dim=dim)
     gelu = torch.nn.functional.gelu
     softplus = torch.nn.functional.softplus
 
@@ -40,4 +42,6 @@ class TorchNNBackend(NNBackend[torch.Tensor]):
         ] = "nearest",
         align_corners: bool = False,
     ) -> torch.Tensor:
+        if mode in ("nearest", "area", "nearest-exact"):
+            align_corners = None
         return torch.nn.functional.interpolate(x, size, scale_factor, mode, align_corners)

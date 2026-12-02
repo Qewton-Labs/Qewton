@@ -14,13 +14,14 @@ from qewton.graphs.graphs import Graph
 
 from qewton.graphs.control_nodes.graph_node import GraphNode, FromFunctionNode
 
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.constraints.base import ConstraintObjective
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.nodes import Node
 
 from qewton.constraints.base import Constraint
+from qewton.backends.selection import backend_or_in_use
 
 
 class PINNConstraint(Constraint, GraphNode):
@@ -81,8 +82,9 @@ class PINNConstraint(Constraint, GraphNode):
         track_residual: bool = True,
         objective: ConstraintObjective = ConstraintObjective.MINIMIZE,
         evaluated_in_mode: EvaluationPhase = EvaluationPhase.ALWAYS,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.track_residual = track_residual
         if name is None:
             name = getattr(residual, "__name__", "<lambda>")

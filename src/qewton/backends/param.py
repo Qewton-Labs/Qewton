@@ -3,7 +3,7 @@ from abc import abstractmethod
 from qewton.backends.base import Backend, TensorType
 
 
-class ParameterBackend(Backend[TensorType]):
+class ParameterBackend(Backend[TensorType], protocol=True):
     @staticmethod
     @abstractmethod
     def initialize(shape=None, tensor=None) -> TensorType:

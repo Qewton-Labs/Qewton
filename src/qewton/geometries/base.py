@@ -14,9 +14,7 @@ from qewton.config.variables import Variable
 from qewton.config.devices import Device, cpu
 from qewton.config.saving.saving import Serializable
 from qewton.backends.base import ComputingBackend, TensorType
-from qewton.backends import DEFAULT_DL_BACKEND
-
-
+from qewton.backends.selection import backend_or_in_use
 def vertex_distance_for(
     max_vertex_distance: float | dict[Variable, float] | None, variable: Variable
 ) -> float | None:
@@ -90,7 +88,7 @@ class Geometry(Serializable, Generic[TensorType]):
         variable: Variable | None = None,
         dim: int | None = None,
         shape: tuple[int | None, ...] | EllipsisType = ...,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
         self.variable = variable if variable is not None else Variable.empty()
         self.name: str | None = None
@@ -101,7 +99,7 @@ class Geometry(Serializable, Generic[TensorType]):
         self.markers = {}
         self._user_volume = None
         self.boundary_object: BoundaryGeometry | None = None
-        self.backend = backend
+        self.backend = backend_or_in_use(backend)
         self._device: Device | str = cpu
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
@@ -183,10 +181,12 @@ class Geometry(Serializable, Generic[TensorType]):
         or scalar tensors, on this geometry's device."""
         return self.backend.build_tensor([float(b) for b in bounds], device=self.device)
 
-    @staticmethod
-    def _device_of(points) -> Device | str:
-        """The device of `points`, the CPU for data without one."""
-        return getattr(points, "device", cpu)
+    def _device_of(self, points) -> Device:
+        """The device of `points`: that of a tensor of this geometry's
+        backend, the CPU for other data (e.g. lists)."""
+        if isinstance(points, self.backend.default_dtype):
+            return self.backend.device_of(points)
+        return cpu
 
     @property
     def boundary(self) -> BoundaryGeometry:
@@ -613,8 +613,9 @@ class DiscreteGeometry(Geometry[TensorType]):
         variable: Variable | None = None,
         dim: int | None = None,
         discretization_points: TensorType | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(variable=variable, dim=dim, shape=shape, backend=backend)
         self.discretization_of: Geometry | None = None
         self.discretization_points = discretization_points

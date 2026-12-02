@@ -16,7 +16,7 @@ from qewton.geometries.product import ProductGeometry
 from qewton.geometries.discrete.sampled_geometry import SampledGeometry
 from qewton.geometries.discrete.product_mesh_geometry import ProductMeshGeometry
 from qewton.graphs.nodes import NodeState, OutputPort
-from qewton.backends import DEFAULT_DL_BACKEND, TensorType, ComputingBackend
+from qewton.backends import TensorType, ComputingBackend
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.axes import AxesDim, FeatureAxes, GeometryAxes  # BatchAxes
 from qewton.config.variables import Variable
@@ -102,7 +102,8 @@ class PointSampler(DataNode[TensorType]):
             output port.
         name: The name of the node.
         state: The state of the node.
-        backend: The backend used for computations.
+        backend: The backend used for computations; that of the geometry
+            (the default), others raise `ValueError`.
 
     Raises:
         ValueError: If `compute_normals` is set for a geometry that is not a
@@ -142,12 +143,15 @@ class PointSampler(DataNode[TensorType]):
         normal_name: str | Variable = "normals",
         name: str = "PointSampler",
         state: NodeState = NodeState.FIXED,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ) -> None:
-        assert backend == geometry.backend, (
-            f"Sampler and geometry should use the same backend, found {backend} "
-            + f"and {geometry.backend}"
-        )
+        if backend is None:
+            backend = geometry.backend
+        if backend is not geometry.backend:
+            raise ValueError(
+                f"A sampler uses the backend of its geometry ({geometry.backend.__name__}), "
+                f"not {backend.__name__}."
+            )
         self.geometry = geometry
         self.compute_normals = compute_normals
         self.normal_name = normal_name

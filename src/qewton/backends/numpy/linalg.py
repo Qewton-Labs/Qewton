@@ -16,7 +16,7 @@ class NumpyLinAlgBackend(LinAlgBackend[np.ndarray]):
         return U[:, :q], S[:q], V[:, :q]
 
     @staticmethod
-    def norm(x: np.ndarray, order="fro", axis=None, keepdims=False) -> np.ndarray:
+    def norm(x: np.ndarray, order=None, axis=None, keepdims=False) -> np.ndarray:
         return np.linalg.norm(x, ord=order, axis=axis, keepdims=keepdims)
 
     @staticmethod

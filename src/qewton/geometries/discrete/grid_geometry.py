@@ -7,10 +7,10 @@ import numpy as np
 from qewton.config.variables import Variable
 from qewton.geometries.base import Geometry, DiscreteGeometry, Structure
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Bool
 from qewton.geometries.discrete.product_mesh_geometry import product_of
+from qewton.backends.selection import backend_or_in_use
 
 
 def _grid_cells(shape: tuple[int, ...]) -> np.ndarray:
@@ -60,7 +60,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         discretization_of (Geometry | None, optional): The geometry this
             grid is a discretization of. Defaults to None.
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
 
     Attributes:
         structure (Structure): :attr:`~qewton.geometries.base.Structure.GRID`
@@ -83,8 +83,9 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         point_grid: TensorType,
         point_filter: TensorType | None = None,
         discretization_of: Geometry | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert (
             len(point_grid.shape) - 1 == variable.dim
         ), f"The point grid should have as many axis as the dimension \
@@ -110,7 +111,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
 
         if point_filter is None:
             self.point_filter = self.backend.math.ones(
-                shape=point_grid.shape[:-1] + (1,), dtype=self.backend.dtypes[Bool]
+                shape=point_grid.shape[:-1] + (1,), dtype=Bool
             )
         else:
             self.point_filter = self.backend.build_tensor(point_filter, dtype=Bool)
@@ -216,7 +217,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         cls,
         variable: Variable,
         resolution: int,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ) -> GridGeometry:
         """Builds an equidistant grid in the unit cube fitting the provided
         variable.
@@ -226,11 +227,12 @@ class GridGeometry(DiscreteGeometry[TensorType]):
             resolution (int): How many points should be used in each
                 direction.
             backend (type[ComputingBackend[TensorType]], optional):
-                Defaults to DEFAULT_DL_BACKEND.
+                Defaults to the backend in use.
 
         Returns:
             GridGeometry: The grid geometry.
         """
+        backend = backend_or_in_use(backend)
         axis = backend.math.linspace(0, 1, resolution)
         axis_list = [axis] * variable.dim
         grid = backend.math.stack(backend.math.meshgrid(*axis_list), axis=-1)
@@ -322,7 +324,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         points_device = self._device_of(points)
         points = self._transfer(points, self.device)
         point_check = self.backend.math.zeros(
-            (len(points), 1), dtype=self.backend.dtypes[Bool], device=self.device
+            (len(points), 1), dtype=Bool, device=self.device
         )
         for i, p in enumerate(points):
             point_check[i] = p in self.discretization_points

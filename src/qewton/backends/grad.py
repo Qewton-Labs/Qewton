@@ -3,7 +3,7 @@ from typing import Any
 from qewton.backends.base import Backend, TensorType
 
 
-class GradBackend(Backend[TensorType]):
+class GradBackend(Backend[TensorType], protocol=True):
     """A Backend that implements all differential operators."""
 
     @staticmethod

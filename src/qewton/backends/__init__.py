@@ -1,5 +1,6 @@
 from .base import Backend, TensorType, DeepLearningBackend, ComputingBackend
 from .numpy.base import NumPyBackend
+from .selection import backend_in_use, backend_or_in_use, set_backend, use_backend
 
 # internal hierarchy: if torch exists, we set it as the default backend,
 # otherwise if tensorflow exists, we set it as the default backend.
@@ -31,6 +32,8 @@ if not _backend_found:
 
 if not _backend_found:
     DEFAULT_DL_BACKEND = DeepLearningBackend
+
+set_backend(DEFAULT_DL_BACKEND)
 
 
 def _concrete_backends(cls=ComputingBackend):

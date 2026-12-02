@@ -1,8 +1,7 @@
-import inspect
 import math
 import pytest
 
-from qewton.backends.base import ComputingBackend, DeepLearningBackend
+from qewton.backends.base import DeepLearningBackend
 from qewton.geometries.continuous.domain_operations.cut import CutGeometry
 from qewton.geometries.continuous.domains_2d.parallelogram import Parallelogram
 from qewton.geometries.continuous.domains_2d.circle import Circle
@@ -10,18 +9,11 @@ from qewton.geometries.continuous.domains_3d.box import Box
 from qewton.geometries.continuous.domains_3d.sphere import Sphere
 from qewton.config.variables import Variable
 from qewton.config.devices import cpu, cuda, cuda_available
+from backend_registry import BACKENDS
 
 
-def all_subclasses(cls):
-    result = []
-    for sub_cls in cls.__subclasses__():
-        if not inspect.isabstract(sub_cls) and hasattr(sub_cls, "math"):
-            result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(ComputingBackend)
 Y = Variable("y", 2)
 X = Variable("x", 3)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]

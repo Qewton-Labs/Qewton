@@ -3,6 +3,7 @@ from typing import Callable
 import inspect
 
 from qewton.graphs.nodes import InputPort, Node, NodeState, OutputPort, Port
+from qewton.backends.selection import backend_or_in_use, use_backend
 from qewton.graphs.graphs import Graph
 from qewton.backends import Backend, TensorType
 from qewton.optim.base import EvaluationPhase
@@ -190,6 +191,24 @@ class GraphNode(Node[TensorType]):
         return self._graph
 
     @property
+    def traceable(self) -> bool:
+        """Whether every node of the inner graph is traceable."""
+        return all(node.traceable for node in self._inner_nodes())
+
+    @property
+    def replayable(self) -> bool:
+        """Whether every node of the inner graph is replayable."""
+        return all(node.replayable for node in self._inner_nodes())
+
+    @property
+    def stateful(self) -> bool:
+        """Whether a node of the inner graph is stateful."""
+        return any(node.stateful for node in self._inner_nodes())
+
+    def _inner_nodes(self) -> list[Node]:
+        return [] if self._graph is None else list(self._graph.nodes)
+
+    @property
     def hyperparameters(self) -> list[HyperParameter]:
         """
         Collects and returns all hyperparameters from the nodes within the encapsulated
@@ -335,7 +354,8 @@ class GraphNode(Node[TensorType]):
         # for zooming into the graph and modifying stuff
 
     def _build_graph_from_function(self, function, backend):
-        graph, input_ports, output_ports = Graph.from_function(function)
+        with use_backend(backend):
+            graph, input_ports, output_ports = Graph.from_function(function)
         outer_input_ports, outer_output_ports = Node._build_ports(function, self)
 
         # Outputs that are integers are automatically mapped to the
@@ -391,16 +411,18 @@ class FromFunctionNode(GraphNode):
     Args:
         function (Callable): The function to analyze for building the graph.
         name (str, optional): The name of this node. Defaults to "FromFunctionNode".
-        backend (type[Backend[TensorType]], optional): The backend type for tensor
-            operations. Defaults to Backend.
+        backend (type[Backend[TensorType]], optional): The backend of this node
+            and of every node created while `function` is traced. Defaults to
+            the backend in use.
     """
 
     def __init__(
         self,
         function: Callable,
         name="FromFunctionNode",
-        backend: type[Backend[TensorType]] = Backend,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         graph, input_ports_dict, output_ports_dict = self._build_graph_from_function(
             function, backend=backend
         )
@@ -417,11 +439,13 @@ class TrackedNode(FromFunctionNode):
 
     Args:
         name (str, optional): The name of this node. Defaults to "TrackedNode".
-        backend (type[Backend[TensorType]], optional): The backend type for tensor
-            operations. Defaults to Backend.
+        backend (type[Backend[TensorType]], optional): The backend of this node
+            and of every node created while `forward` is traced. Defaults to
+            the backend in use.
     """
 
-    def __init__(self, name="TrackedNode", backend: type[Backend[TensorType]] = Backend):
+    def __init__(self, name="TrackedNode", backend: type[Backend[TensorType]] | None = None):
+        backend = backend_or_in_use(backend)
         super().__init__(self.forward, name=name, backend=backend)
 
     def unfreeze(self):

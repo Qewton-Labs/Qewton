@@ -1,8 +1,6 @@
-import inspect
 import pytest
 
 from qewton.config.saving.callables import save, load
-from qewton.backends.base import ComputingBackend
 from qewton.geometries.continuous.domain_operations.cut import CutGeometry
 from qewton.geometries.continuous.domain_operations.intersection import (
     IntersectionGeometry,
@@ -18,18 +16,11 @@ from qewton.geometries.continuous.domains_3d.box import Box
 from qewton.geometries.continuous.domains_3d.sphere import Sphere
 from qewton.geometries.continuous.domains_3d.cylinder import Cylinder
 from qewton.config.variables import Variable
+from backend_registry import BACKENDS
 
 
-def all_subclasses(cls):
-    result = []
-    for sub_cls in cls.__subclasses__():
-        if not inspect.isabstract(sub_cls) and hasattr(sub_cls, "math"):
-            result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(ComputingBackend)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

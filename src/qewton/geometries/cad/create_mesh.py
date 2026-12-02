@@ -4,16 +4,14 @@ import gmsh
 from qewton.config.variables import Variable
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
-
-
+from qewton.backends.selection import backend_or_in_use
 def create_mesh_geometry(
     variable: Variable,
     input_file: str | Path,
     output_file: str | Path,
     dim: int = 3,
     mesh_size: float | None = None,
-    backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+    backend: type[ComputingBackend[TensorType]] | None = None,
 ):
     """Mesh a CAD geometry using Gmsh.
 
@@ -26,6 +24,7 @@ def create_mesh_geometry(
 
     TODO: Keep markers from the CAD geometry in the mesh
     """
+    backend = backend_or_in_use(backend)
     gmsh.initialize()
     gmsh.model.add("model")
 

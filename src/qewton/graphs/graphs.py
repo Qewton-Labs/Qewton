@@ -27,6 +27,7 @@ from qewton.graphs.nodes import (
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
+from qewton.graphs.plan import Plan, Step, value_at
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -95,11 +96,11 @@ class Graph(Serializable):
         # The matching of the configurations, with one place per node at a path
         # of GraphNodes, (path, node). The places whose `relate` waits for more
         # structure. Per place of a port, (path, port): its value in the last
-        # run. The evaluation steps in order; None until planned.
+        # run. The plan of the evaluation steps; None until planned.
         self._matching = Matching()
         self._waiting: list[tuple] = []
         self._values: dict[tuple, Any] = {}
-        self._steps: list | None = None
+        self._steps: Plan | None = None
 
     #: Rebuilt from the structure when needed, never saved.
     _TRANSIENT = ("_matching", "_waiting", "_values", "_steps")
@@ -216,10 +217,7 @@ class Graph(Serializable):
             ValueError: If the node of `port` is not part of this graph, or
                 occurs at several places and `within` is not given.
         """
-        place = self._source(self._path_of(port.node, within), port)
-        if place in self._values:
-            return self._values[place]
-        return getattr(place[1], "default", None)
+        return value_at(self._values, self._source(self._path_of(port.node, within), port))
 
     # endregion
     # region: Matching
@@ -509,14 +507,17 @@ class Graph(Serializable):
 
         Uses Kahn's algorithm. Edges from outside of the graph do not
         count towards a node's in-degree, since their data is already
-        available when the graph starts.
+        available when the graph starts. Independent nodes keep the order
+        in which they were created, so every build of a graph runs (and
+        initializes) its nodes in the same order.
 
         Raises:
             ValueError: If a cycle is detected in the graph.
         """
-        in_degree = {node: 0 for node in self.nodes}
-        outgoing_connections = {node: [] for node in self.nodes}
-        for node in self.nodes:
+        nodes = sorted(self.nodes, key=lambda node: node.node_id)
+        in_degree = {node: 0 for node in nodes}
+        outgoing_connections = {node: [] for node in nodes}
+        for node in nodes:
             for edge in self.incoming_edges[node]:
                 if not edge.connects_to_outside:  # don't count incoming, they are ready
                     in_degree[node] += 1
@@ -973,6 +974,13 @@ class Graph(Serializable):
         if self._steps is None:
             self._plan()
 
+    @property
+    def plan(self) -> Plan:
+        """The evaluation steps of this graph in order, planned if needed
+        (see :class:`~qewton.graphs.plan.Plan`)."""
+        self._ensure_plan()
+        return self._steps
+
     def _plan(self) -> None:
         """Match all configurations from the declarations and list the
         evaluation steps.
@@ -983,23 +991,24 @@ class Graph(Serializable):
         value (see :meth:`_source`).
         """
         self._rebuild(refine=True)
-        self._steps = []
-        self._list_steps(())
+        self._steps = Plan(self._list_steps(()))
 
-    def _list_steps(self, path: tuple) -> None:
+    def _list_steps(self, path: tuple) -> list[Step]:
         from qewton.graphs.control_nodes.graph_node import GraphNode
 
         structure = self._structure(path)
         if not structure.graph_was_sorted:
             structure.sort()
         owner = path[0] if path else None
+        steps = []
         for node in structure.sorted_nodes:
             if isinstance(node, GraphNode):
-                self._list_steps(path + (node,))
+                steps.extend(self._list_steps(path + (node,)))
                 continue
             sources = tuple(self._source(path, port) for port in node.input_ports)
             outputs = tuple((path, port) for port in node.output_ports)
-            self._steps.append((node, sources, outputs, owner or node))
+            steps.append(Step(node, sources, outputs, owner or node))
+        return steps
 
     def _execute(self, mode, owners=None, on_node_done=None, discretization=None) -> None:
         """Evaluate the listed steps, only those of `owners` if given; call
@@ -1007,23 +1016,13 @@ class Graph(Serializable):
         `discretization`, the mesh distance the samplers run with (None when
         they sample as usual)."""
         self._discretization = discretization
-        values = self._values
-        steps = [step for step in self._steps if owners is None or step[3] in owners]
-        last_step = {id(step[3]): index for index, step in enumerate(steps)}
-        for index, (node, sources, outputs, owner) in enumerate(steps):
-            node.set_mode(mode)
-            result = node(
-                *[
-                    values[s] if s in values else getattr(s[1], "default", None)
-                    for s in sources
-                ]
-            )
-            if len(outputs) == 1:
-                values[outputs[0]] = result
-            elif outputs:
-                values.update(zip(outputs, result))
-            if on_node_done is not None and last_step[id(owner)] == index:
-                on_node_done(owner)
+        plan = self._steps if owners is None else self._steps.of(owners)
+
+        def node_done(owner: Node, values: dict) -> None:
+            self._values = dict(values)  # the owner's values for value_of
+            on_node_done(owner)
+
+        self._values = plan.evaluate(self._values, mode, node_done if on_node_done else None)
 
     def evaluate(
         self,
@@ -1044,9 +1043,9 @@ class Graph(Serializable):
             list: The value of each of `outputs` after the run.
         """
         self._ensure_plan()
-        for port, value in inputs.items():
-            self._values[((), port)] = value
-        self._execute(mode)
+        given = dict(self._values)
+        given.update({((), port): value for port, value in inputs.items()})
+        self._values = self._steps.evaluate(given, mode)
         return [self._values.get(self._source((), port)) for port in outputs]
 
     # endregion

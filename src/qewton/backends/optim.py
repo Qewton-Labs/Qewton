@@ -1,7 +1,7 @@
 from qewton.backends.base import Backend, TensorType
 
 
-class OptimBackend(Backend[TensorType]):
+class OptimBackend(Backend[TensorType], protocol=True):
     @staticmethod
     def setup_optimizer():
         raise NotImplementedError

@@ -1,11 +1,12 @@
 from enum import Enum
 
-from qewton.backends import TensorType, Backend, DEFAULT_DL_BACKEND
+from qewton.backends import TensorType, Backend
 
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.nodes import Node, OutputPort
 from qewton.constraints.weight_functions import ConstraintWeightFunction
+from qewton.backends.selection import backend_or_in_use
 
 
 class ConstraintObjective(Enum):
@@ -38,7 +39,7 @@ class Constraint(Node):
             be evaluated. Defaults to EvaluationPhase.ALWAYS.
         name (str, optional): A name for this constraint. Defaults to "Constraint".
         backend (type[Backend[TensorType]], optional): What backend to use.
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -48,9 +49,10 @@ class Constraint(Node):
         objective: ConstraintObjective = ConstraintObjective.MINIMIZE,
         evaluated_in_mode: EvaluationPhase = EvaluationPhase.ALWAYS,
         name="Constraint",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         **kwargs,
     ):
+        backend = backend_or_in_use(backend)
         self.weight: HyperParameter = HyperParameter.from_value(weight, "Weight")
         self.activation_condition: ConstraintWeightFunction | None = activation_condition
         self.objective: ConstraintObjective = objective

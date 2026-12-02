@@ -7,8 +7,8 @@ from qewton.geometries.continuous.base import (
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry, Mesh
 from qewton.config.variables import Variable
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
+from qewton.backends.selection import backend_or_in_use
 
 
 class Circle(ContinuousGeometry[TensorType]):
@@ -20,8 +20,7 @@ class Circle(ContinuousGeometry[TensorType]):
             The center of the circle.
         radius (float): The radius of the circle.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -29,8 +28,9 @@ class Circle(ContinuousGeometry[TensorType]):
         variable: Variable,
         center: list[float] | tuple[float, float],
         radius: float,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert variable.dim == 2
         assert len(center) == 2
         self.center = backend.build_tensor(center)

@@ -1,7 +1,7 @@
 from typing import Annotated, Literal, Generic
 
 from qewton.algorithms.building_blocks.parameters import ParameterNode
-from qewton.backends import DEFAULT_DL_BACKEND, TensorType, DeepLearningBackend
+from qewton.backends import TensorType, DeepLearningBackend
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.axes import (
     EllipsisDim,
@@ -23,6 +23,7 @@ from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.control_nodes.graph_node import GraphNode
+from qewton.backends.selection import backend_or_in_use
 
 # region: Convolutions
 
@@ -42,9 +43,10 @@ class FunctionalConv(Node[TensorType]):
         groups: int = 1,
         name: str = "FunctionalConvolution",
         state: NodeState = NodeState.FIXED,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
-        self.backend: type[DeepLearningBackend[TensorType]] = backend
+        backend = backend_or_in_use(backend)
+        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
         self.dim = dim
         self.conv_fn = self._pick_conv_fn()
         self.stride = stride if isinstance(stride, tuple) else (stride,) * dim
@@ -173,7 +175,7 @@ class Conv(GraphNode, Generic[TensorType]):
             applied separately to each group. The output is the concatenation of all
             the groups. Defaults to 1.
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -187,9 +189,10 @@ class Conv(GraphNode, Generic[TensorType]):
         dilation: int | tuple[int, ...] = 1,
         groups: int = 1,
         name: str = "Convolution",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         if isinstance(kernel_size, int) or isinstance(kernel_size, HyperParameter):
             kernel_size = (kernel_size,)
 
@@ -248,9 +251,10 @@ class Conv1D(Conv[TensorType]):
         padding: int | tuple[int] = 0,
         dilation: int | tuple[int] = 1,
         groups: int = 1,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         super().__init__(
             in_channels,
             out_channels,
@@ -279,9 +283,10 @@ class Conv2D(Conv[TensorType]):
         padding: int | tuple[int, int] = 0,
         dilation: int | tuple[int, int] = 1,
         groups: int = 1,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         if isinstance(kernel_size, int) or isinstance(kernel_size, HyperParameter):
             kernel_size = (kernel_size, kernel_size)
         super().__init__(
@@ -314,9 +319,10 @@ class Conv3D(Conv[TensorType]):
         padding: int | tuple[int, int, int] = 0,
         dilation: int | tuple[int, int, int] = 1,
         groups: int = 1,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         if isinstance(kernel_size, int) or isinstance(kernel_size, HyperParameter):
             kernel_size = (kernel_size, kernel_size, kernel_size)
         super().__init__(
@@ -358,7 +364,7 @@ class DoubleConv(GraphNode, Generic[TensorType]):
             applied separately to each group. The output is the concatenation of all
             the groups. Defaults to 1.
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -373,9 +379,10 @@ class DoubleConv(GraphNode, Generic[TensorType]):
         dilation: int | HyperParameter | tuple[int, ...] = 1,
         groups: int = 1,
         name="DoubleConv",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.in_channels = HyperParameter.from_value(in_channels, "InChannels")
         self.out_channels = HyperParameter.from_value(out_channels, "OutChannels")
         self.kernel_size = HyperParameter.from_value(kernel_size, "Kernel")
@@ -511,7 +518,7 @@ class Flattened1dConv(GraphNode[TensorType]):
             a larger kernel changes the length of the flattened axis.
         bias (bool, optional): If the convolution has a bias. Defaults to False.
         backend (type[DeepLearningBackend[TensorType]], optional): The backend used for
-            the computations. Defaults to DEFAULT_DL_BACKEND.
+            the computations. Defaults to the backend in use.
         name (str, optional): Name of the node. Defaults to "flattened_1d_conv".
 
     Note:
@@ -531,9 +538,10 @@ class Flattened1dConv(GraphNode[TensorType]):
         out_channels: int | HyperParameter,
         kernel_size: int,
         bias: bool = False,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
         name: str = "flattened_1d_conv",
     ) -> None:
+        backend = backend_or_in_use(backend)
         if kernel_size != 1:
             raise ValueError(f"Only kernel_size=1 is supported, got {kernel_size}.")
 
@@ -584,7 +592,7 @@ class Flattened1dConv(GraphNode[TensorType]):
         The parameters are set up again with these values on the next setup of the graph.
         """
         bound = in_channels**-0.5
-        dtype = backend.dtypes[Float32]
+        dtype = Float32
         shapes = [(self.conv.kernel, (out_channels, in_channels, 1))]
         if bias:
             shapes.append((self.conv.bias, (out_channels,)))
@@ -626,9 +634,10 @@ class PoolingNode(Node[TensorType]):
         kernel_size: tuple[int, ...],
         name: str | None = None,
         state: NodeState = NodeState.FIXED,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
-        self.backend: type[DeepLearningBackend[TensorType]] = backend
+        backend = backend_or_in_use(backend)
+        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
         self.kernel_size = kernel_size
         self._declare_axes()
         super().__init__(name, state, backend)
@@ -702,8 +711,9 @@ class MaxPool1D(PoolingNode[TensorType]):
         padding: int | tuple[int, ...] = 0,
         dilation: int | tuple[int, ...] = 1,
         name: str | None = "MaxPooling",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         kernel_size = self._pack_tuple(kernel_size)
         if stride is None:
             stride = kernel_size
@@ -800,8 +810,9 @@ class AvgPool1D(PoolingNode[TensorType]):
         padding: int | tuple[int, ...] = 0,
         count_include_pad: bool = True,
         name: str | None = "AvgPooling",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         kernel_size = self._pack_tuple(kernel_size)
         if stride is None:
             stride = kernel_size
@@ -917,7 +928,7 @@ class Interpolate(Node[TensorType]):
             corners. Defaults to False.
         name (str, optional): Name of the node. Defaults to "InterpolateNode".
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -931,8 +942,9 @@ class Interpolate(Node[TensorType]):
         ] = "nearest",
         align_corners: bool | None = None,
         name: str = "InterpolateNode",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.size = (size,) if isinstance(size, int) else size
         self.scale_factor = (
             (scale_factor,) if isinstance(scale_factor, int) else scale_factor
@@ -1018,8 +1030,15 @@ class FunctionalBatchNorm(Node[TensorType]):
             Defaults to 1e-5.
         name (str, optional): Name of the node. Defaults to "BatchNorm1D".
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
+
+    stateful = True
+
+    @property
+    def replayable(self) -> bool:
+        """In training, a run updates the running statistics."""
+        return not self.training
 
     def __init__(
         self,
@@ -1027,8 +1046,9 @@ class FunctionalBatchNorm(Node[TensorType]):
         momentum: float = 0.1,
         eps: float = 1e-5,
         name: str = "FunctionalBatchNorm",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.eps = eps
         self.momentum = momentum
         self.training = True
@@ -1116,7 +1136,7 @@ class BatchNorm(GraphNode, Generic[TensorType]):
             Defaults to 1e-5.
         name (str, optional): Name of the node. Defaults to "BatchNorm".
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -1128,8 +1148,9 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         momentum: float = 0.1,
         eps: float = 1e-5,
         name: str = "BatchNorm",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.num_features = HyperParameter.from_value(num_features, "BatchNorm Feat.")
         self.dim = dim
         self.weight = weight
@@ -1156,8 +1177,9 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         self.set_state(NodeState.UNINITIALIZED)
         return super().reset()
 
-    def _build_graph(self, backend: type[DeepLearningBackend] = DEFAULT_DL_BACKEND):
+    def _build_graph(self, backend: type[DeepLearningBackend] | None = None):
         # Build all the nodes and the graph:
+        backend = backend_or_in_use(backend)
         graph = Graph()
         self.functional_batch_norm = FunctionalBatchNorm(
             dim=self.dim,  # type: ignore
@@ -1228,7 +1250,7 @@ class BatchNorm1D(BatchNorm[TensorType]):
             Defaults to 1e-5.
         name (str, optional): Name of the node. Defaults to "BatchNorm1D".
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -1239,8 +1261,9 @@ class BatchNorm1D(BatchNorm[TensorType]):
         momentum: float = 0.1,
         eps: float = 1e-5,
         name: str = "BatchNorm1D",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         super().__init__(
             num_features=num_features,
             dim=1,
@@ -1266,7 +1289,7 @@ class BatchNorm2D(BatchNorm[TensorType]):
             Defaults to 1e-5.
         name (str, optional): Name of the node. Defaults to "BatchNorm2D".
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -1277,8 +1300,9 @@ class BatchNorm2D(BatchNorm[TensorType]):
         momentum: float = 0.1,
         eps: float = 1e-5,
         name: str = "BatchNorm2D",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         super().__init__(
             num_features=num_features,
             dim=2,
@@ -1304,7 +1328,7 @@ class BatchNorm3D(BatchNorm[TensorType]):
             Defaults to 1e-5.
         name (str, optional): Name of the node. Defaults to "BatchNorm3D".
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -1315,8 +1339,9 @@ class BatchNorm3D(BatchNorm[TensorType]):
         momentum: float = 0.1,
         eps: float = 1e-5,
         name: str = "BatchNorm3D",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         super().__init__(
             num_features=num_features,
             dim=3,

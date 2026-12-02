@@ -6,6 +6,8 @@ from qewton.backends.torch.device import get_torch_device
 from qewton.config.devices import Device, cpu
 
 
+from qewton.backends.torch.dtypes import DTYPES
+
 class TorchRandomBackend(RandomBackend[torch.Tensor]):
 
     @staticmethod
@@ -22,6 +24,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a normal (Gaussian) distribution."""
+        dtype = DTYPES.native(dtype)
         return torch.normal(
             mean=mean,
             std=std,
@@ -35,6 +38,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         shape: Any, dtype: Any = None, device: Device | str = cpu
     ) -> torch.Tensor:
         """Samples from a standard normal distribution (mean=0, std=1)."""
+        dtype = DTYPES.native(dtype)
         return torch.randn(shape, device=get_torch_device(device), dtype=dtype)
 
     @staticmethod
@@ -46,6 +50,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a uniform distribution over [low, high)."""
+        dtype = DTYPES.native(dtype)
         return low + (high - low) * torch.rand(
             shape, device=get_torch_device(device), dtype=dtype
         )
@@ -59,6 +64,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a discrete uniform distribution over [low, high)."""
+        dtype = DTYPES.native(dtype)
         if high is None:
             high = low
             low = 0
@@ -119,6 +125,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         shape: Any, scale: float = 1.0, dtype: Any = None, device: Device | str = cpu
     ) -> torch.Tensor:
         """Samples from an exponential distribution."""
+        dtype = DTYPES.native(dtype)
         return torch.empty(
             shape, device=get_torch_device(device), dtype=dtype
         ).exponential_(1.0 / scale)
@@ -132,7 +139,9 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a multivariate normal distribution."""
+        dtype = DTYPES.native(dtype)
         torch_device = get_torch_device(device)
+        dtype = torch.float32 if dtype is None else dtype
         mean_t = torch.as_tensor(mean, device=torch_device, dtype=dtype)
         cov_t = torch.as_tensor(cov, device=torch_device, dtype=dtype)
         dist = torch.distributions.MultivariateNormal(mean_t, cov_t)
@@ -143,11 +152,10 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         return dist.sample(torch.Size(shape))
 
     @staticmethod
-    def shuffle(x: Any, axis: int = 0) -> None:
-        """Modify a sequence in-place by shuffling its contents."""
+    def shuffle(x: Any, axis: int = 0) -> torch.Tensor:
+        """`x` with its entries along `axis` in random order."""
         indices = torch.randperm(x.size(axis), device=x.device)
-        shuffled = x.index_select(axis, indices)
-        x.copy_(shuffled)
+        return x.index_select(axis, indices)
 
     @staticmethod
     def binomial(
@@ -158,14 +166,13 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a binomial distribution."""
+        dtype = DTYPES.native(dtype)
         torch_device = get_torch_device(device)
         n_t = torch.as_tensor(n, device=torch_device)
         p_t = torch.as_tensor(p, device=torch_device)
         dist = torch.distributions.Binomial(total_count=n_t, probs=p_t)
         res = dist.sample(torch.Size(shape) if shape is not None else ())
-        if dtype is not None:
-            res = res.to(dtype)
-        return res
+        return res.to(torch.int64 if dtype is None else dtype)
 
     @staticmethod
     def poisson(
@@ -175,12 +182,11 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a Poisson distribution."""
+        dtype = DTYPES.native(dtype)
         torch_device = get_torch_device(device)
         rate = torch.full(shape if shape is not None else (), lam, device=torch_device)
         res = torch.poisson(rate)
-        if dtype is not None:
-            res = res.to(dtype)
-        return res
+        return res.to(torch.int64 if dtype is None else dtype)
 
     @staticmethod
     def gamma(
@@ -191,6 +197,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a Gamma distribution."""
+        dtype = DTYPES.native(dtype)
         torch_device = get_torch_device(device)
         dist = torch.distributions.Gamma(
             concentration=torch.as_tensor(shape_param, device=torch_device),
@@ -210,6 +217,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a Beta distribution."""
+        dtype = DTYPES.native(dtype)
         torch_device = get_torch_device(device)
         dist = torch.distributions.Beta(
             torch.as_tensor(a, device=torch_device),
@@ -229,6 +237,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a log-normal distribution."""
+        dtype = DTYPES.native(dtype)
         torch_device = get_torch_device(device)
         return torch.empty(
             shape if shape is not None else (), device=torch_device, dtype=dtype
@@ -243,6 +252,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         """Samples from a Gumbel distribution."""
+        dtype = DTYPES.native(dtype)
         torch_device = get_torch_device(device)
         dist = torch.distributions.Gumbel(
             torch.as_tensor(loc, device=torch_device),

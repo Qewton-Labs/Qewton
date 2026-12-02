@@ -2,6 +2,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 import time
+
+from qewton.backends import resolve_backend
 import os
 
 from qewton.optim.trainer.optimizers.optimizers import Optimizer
@@ -113,9 +115,7 @@ class TrainerState:
         for phase_name, phase_loss in data_dict.items():
             new_dict[phase_name] = {}
             for key, loss in phase_loss.items():
-                new_dict[phase_name][key] = loss
-                if hasattr(loss, "detach"):
-                    new_dict[phase_name][key] = loss.detach().cpu().item()  # type: ignore
+                new_dict[phase_name][key] = _as_float(loss)
         return new_dict
 
     def clear_data_dict(self):
@@ -254,3 +254,10 @@ class OptimizationPhase:
     def cleanup(self):
         """Perform backend-specific cleanup after the optimization phase ends."""
         return self.cleanup_fn
+
+
+def _as_float(loss):
+    """A loss as Python float (None stays None)."""
+    if loss is None or isinstance(loss, (int, float)):
+        return loss
+    return float(resolve_backend(loss).to_numpy(loss))

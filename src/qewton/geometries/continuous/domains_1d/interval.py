@@ -10,7 +10,7 @@ from qewton.geometries.discrete.mesh_geometry import MeshGeometry, Mesh
 from qewton.config.variables import Variable
 from qewton.config.devices import Device, cpu
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
+from qewton.backends.selection import backend_or_in_use
 
 
 class Interval(ContinuousGeometry[TensorType]):
@@ -22,8 +22,7 @@ class Interval(ContinuousGeometry[TensorType]):
         lower_bound (float): The lower bound of the interval.
         upper_bound (float): The upper bound of the interval.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -31,8 +30,9 @@ class Interval(ContinuousGeometry[TensorType]):
         variable: Variable,
         lower_bound: float,
         upper_bound: float,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert variable.dim == 1
         self.lower_bound = lower_bound
         self.upper_bound = upper_bound

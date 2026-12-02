@@ -4,11 +4,12 @@ from typing import Generic
 
 from qewton.algorithms.building_blocks.activation_functions import GELU
 from qewton.algorithms.building_blocks.conv import Flattened1dConv
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import SequentialGraph
 from qewton.graphs.nodes import Node, NodeState
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 class ChannelMLP(GraphNode, Generic[TensorType]):
@@ -36,7 +37,7 @@ class ChannelMLP(GraphNode, Generic[TensorType]):
             between the layers. Defaults to GELU.
         name (str, optional): Name of the node. Defaults to "channel_mlp".
         backend (type[Backend[TensorType]], optional): The backend used for the
-            computations. Defaults to DEFAULT_DL_BACKEND.
+            computations. Defaults to the backend in use.
 
     Raises:
         ValueError: If a number of channels or layers is not positive.
@@ -51,8 +52,9 @@ class ChannelMLP(GraphNode, Generic[TensorType]):
         n_layers: int | HyperParameter = 2,
         non_linearity: type[Node] | HyperParameter = GELU,
         name: str = "channel_mlp",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         out_channels = in_channels if out_channels is None else out_channels
         hidden_channels = in_channels if hidden_channels is None else hidden_channels
 

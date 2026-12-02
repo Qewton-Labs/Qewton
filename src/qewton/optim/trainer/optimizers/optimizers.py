@@ -1,7 +1,7 @@
 from typing import Any
 
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.backends.base import DeepLearningBackend
+from qewton.backends.selection import backend_or_in_use
 
 
 class Optimizer:
@@ -14,15 +14,14 @@ class Optimizer:
 
     requires_closure = False
 
-    def __init__(self, backend: DeepLearningBackend = DEFAULT_DL_BACKEND) -> None:
+    def __init__(self, backend: DeepLearningBackend | None = None) -> None:
         """
         Initializes the Optimizer with a specified backend.
         Args:
             backend (Backend, optional): The deep learning backend to use.
-                                         Defaults to DEFAULT_DL_BACKEND.
+                                         Defaults to the backend in use.
         """
-        self.backend = backend
-
+        self.backend = backend_or_in_use(backend)
     def build_optimizer(self):
         """
         Abstract method to build and return an optimizer instance specific to the backend.

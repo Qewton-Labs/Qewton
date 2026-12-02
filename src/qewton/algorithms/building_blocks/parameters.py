@@ -1,13 +1,13 @@
 from __future__ import annotations
 from typing import Any, Annotated
 
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.backends.base import DeepLearningBackend, TensorType
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.parameters.trainable_parameters import TrainableParameters
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.axes import AxesDim, EllipsisAxes, FeatureAxes
 from qewton.graphs.nodes import Node, NodeState
+from qewton.backends.selection import backend_or_in_use
 
 
 class ParameterNode(Node[TensorType]):
@@ -17,8 +17,9 @@ class ParameterNode(Node[TensorType]):
         shape: tuple[int | HyperParameter, ...],
         initial_value=None,
         name: str = "ParameterNode",
-        backend: type[DeepLearningBackend] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.shape = tuple(
             HyperParameter.from_value(s, f"shape_{i}") for i, s in enumerate(shape)
         )
@@ -30,11 +31,14 @@ class ParameterNode(Node[TensorType]):
 
     def build(self) -> None:
         if self.initial_value is not None:
-            if not hasattr(self.initial_value, "shape"):
-                raise ValueError(f"initial_value must have a 'shape' attribute,\
-                        got {type(self.initial_value)}")
+            if not isinstance(self.initial_value, self.backend.default_dtype):
+                raise ValueError(
+                    f"The initial value of {self.name} must be a tensor of "
+                    f"{self.backend.__name__}, got {type(self.initial_value).__name__}; "
+                    f"build it with backend.build_tensor."
+                )
             self._trainable_parameter = self.backend.param.initialize(
-                self.initial_value.shape, self.initial_value
+                self.backend.math.shape(self.initial_value), self.initial_value
             )
         else:
             int_shape = tuple(hp.value for hp in self.shape)

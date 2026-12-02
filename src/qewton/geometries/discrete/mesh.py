@@ -3,10 +3,10 @@ from typing import Generic
 import math
 
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Int32, Float32
 from qewton.config.saving.saving import Serializable
+from qewton.backends.selection import backend_or_in_use
 
 
 class Mesh(Serializable, Generic[TensorType]):
@@ -30,7 +30,7 @@ class Mesh(Serializable, Generic[TensorType]):
             a key and maps it to a tuple of (marker integer, entity dimension).
             Defaults to None.
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -41,7 +41,7 @@ class Mesh(Serializable, Generic[TensorType]):
         faces: list[list[int]] | None | TensorType = None,
         face_markers: list[int] | None | TensorType = None,
         marker_labels: dict[str, tuple[int, int]] | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         device: Device | str = cpu,
     ) -> None:
         # Only matters when vertices/cells are plain lists/arrays, not
@@ -52,7 +52,8 @@ class Mesh(Serializable, Generic[TensorType]):
         # already-moved origin/corners), so this must not silently override
         # that. `device` is still needed below, for the boundary-facet
         # bookkeeping this constructor builds fresh either way.
-        self.backend = backend
+        backend = backend_or_in_use(backend)
+        self.backend = backend_or_in_use(backend)
         self.vertices = backend.build_tensor(vertices, dtype=Float32, device=device)
         self.cells = backend.build_tensor(cells, dtype=Int32, device=device)
         self.cell_markers = (
@@ -217,7 +218,7 @@ class Mesh(Serializable, Generic[TensorType]):
         file_path,
         marker_key: str | None = None,
         default_cell_tags: int = -1,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         prune_z: bool = False,
     ) -> Mesh:
         """Load a mesh from the disk. The mesh should already be a "volume" mesh.
@@ -230,7 +231,7 @@ class Mesh(Serializable, Generic[TensorType]):
             default_cell_tags (int, optional): A default cell tag for all cells that
                 dont have any markers. Defaults to -1.
             backend (type[ComputingBackend[TensorType]], optional):
-                Defaults to DEFAULT_DL_BACKEND.
+                Defaults to the backend in use.
             prune_z (bool, optional): If True, the z-coordinate of the
                 vertices will be pruned if the mesh is 3D. Defaults to False.
 
@@ -241,6 +242,7 @@ class Mesh(Serializable, Generic[TensorType]):
         Returns:
             Mesh: The mesh object containing the mesh from the file.
         """
+        backend = backend_or_in_use(backend)
         try:
             from qewton.geometries.discrete.load_meshes_helper import (
                 load_file_with_meshio,
@@ -301,13 +303,13 @@ class Mesh(Serializable, Generic[TensorType]):
         # Map faces to new vertex ordering, on the device of the mesh data:
         inverse_map = self.backend.move_to_same_device(
             self.backend.math.full(
-                self.vertices.shape[0], -1, dtype=self.backend.dtypes[Int32]
+                self.vertices.shape[0], -1, dtype=Int32
             ),
             self.vertices,
         )
         inverse_map[boundary_indices] = self.backend.move_to_same_device(
             self.backend.math.arange(
-                len(boundary_indices), dtype=self.backend.dtypes[Int32]
+                len(boundary_indices), dtype=Int32
             ),
             self.vertices,
         )
@@ -371,10 +373,10 @@ class Mesh(Serializable, Generic[TensorType]):
         remaining_vertices = self.vertices[remaining_indices]
 
         inverse_map = self.backend.math.full(
-            self.vertices.shape[0], -1, dtype=self.backend.dtypes[Int32]
+            self.vertices.shape[0], -1, dtype=Int32
         )
         inverse_map[remaining_indices] = self.backend.math.arange(
-            len(remaining_indices), dtype=self.backend.dtypes[Int32]
+            len(remaining_indices), dtype=Int32
         )
         new_cells = inverse_map[new_cells]
 

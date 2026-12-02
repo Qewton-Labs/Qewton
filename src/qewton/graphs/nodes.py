@@ -24,7 +24,7 @@ import warnings
 from qewton.config.data_configurations import DataConfiguration, DynamicDataConfiguration
 from qewton.config.dtypes import element_dtype_in
 from qewton.config.variables import Variable
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.trainable_parameters import (
@@ -34,6 +34,7 @@ from qewton.optim.parameters.trainable_parameters import (
 from qewton.config.saving.saving import Serializable, Serializer
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
+from qewton.backends.selection import backend_or_in_use
 
 # region: Ports
 
@@ -284,6 +285,15 @@ class Node(ABC, Serializable, Generic[TensorType]):
             this node. Empty by default.
         memory_consumption (int): The memory consumption of this node in bytes.
             0 by default.
+        traceable (bool): Whether :meth:`forward` may run inside a compiled
+            function (`jax.jit`, `tf.function`): no Python decisions on values,
+            no conversion of values to Python or NumPy, no other library.
+            True by default.
+        replayable (bool): Whether :meth:`forward` may run again on the same
+            inputs, giving the same result and having no effect (derivatives
+            replay the steps between a variable and a value). True by default.
+        stateful (bool): Whether running changes a state of the node (e.g.
+            statistics or a position in the data). False by default.
 
     Notes:
         Subclasses must implement :meth:`forward`. They may override
@@ -296,18 +306,22 @@ class Node(ABC, Serializable, Generic[TensorType]):
     _node_id_counter = 0
     _tracking_phase: bool = False
 
+    traceable: bool = True
+    replayable: bool = True
+    stateful: bool = False
+
     def __init__(
         self,
         name: str | None = None,
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
         super().__init__()
         _ = kwargs
         self._name = name
         self._state = state
-        self.backend = backend
+        self.backend = backend_or_in_use(backend)
         self.mode: EvaluationPhase = EvaluationPhase.ALWAYS
 
         self._input_ports, self._output_ports = self._build_ports(self.forward, self)

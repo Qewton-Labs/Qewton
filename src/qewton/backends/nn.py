@@ -4,7 +4,7 @@ from typing import Any, Literal
 from qewton.backends.base import Backend, TensorType
 
 
-class NNBackend(Backend[TensorType]):
+class NNBackend(Backend[TensorType], protocol=True):
     """A Backend that implements all neural network related operations, such as
     activations, layers, etc.
     """
