@@ -1,22 +1,50 @@
 """Boundary, initial and global conditions: their kinds, and whether there are enough.
 
-Kinds. A boundary condition is DIRICHLET if its unknown terms only contain values,
-NEUMANN if they only contain spatial derivatives, and ROBIN if both occur. A condition
-on the second set of a declared `Periodic` is PERIODIC. Conditions on a time slice, or
-the history of a delay equation, are INITIAL; conditions without a set are GLOBAL.
+Every condition is about one unknown, its principal unknown (see `traces`): the one
+with the derivatives of highest order. ν∂ₙu − p n = h is about u, k(T)∂ₙT = q about T,
+and (1 + c²)∂ₙμ = 0 about μ, with c in a coefficient.
 
-Counts. An unknown with spatial order 2 needs as many boundary conditions as it has
-components, on every part of the boundary of its domain. A condition on the whole
-boundary counts for each part, and a periodic condition counts for both of its parts.
-An unknown with time order k needs initial data for the orders 0 .. k - 1. Missing or
-surplus conditions are reported as warnings, not errors: a problem may leave them out
+Kinds. Whether a trace is essential or natural depends on the function space of the
+unknown (`FunctionSpace.is_essential`): for u in Hᵏ the traces of order below k are
+essential, for H(div) the normal trace, for H(curl) the tangential one, and for L2
+none. A boundary condition is DIRICHLET (essential) if the occurrences of its
+principal unknown are all essential traces, NEUMANN (natural) if they are all natural
+and ROBIN if both occur; other unknowns in it are coupling data. For a second-order
+equation this is "values against derivatives"; for the biharmonic equation ∂ₙu = 0 is
+essential and Δu = 0 natural; a pressure in L2 is always natural, so a traction
+condition is NEUMANN. A condition on the second set of a declared `Periodic` is
+PERIODIC. Conditions on a time slice, or the history of a delay equation, are INITIAL;
+conditions without a set are GLOBAL. Inequalities get a kind by the same rule.
+
+Counts, per unknown. On every part of the boundary of its domain, an unknown needs as
+many conditions as its space has essential trace components (`FunctionSpace.
+conditions`): k per component for Hᵏ, one for H(div), d - 1 for H(curl), none for L2
+or for an unknown with first derivatives only (transport, see `transport_notes`). A
+condition counts for its principal unknown with its number of components, where n×u
+fixes d - 1 of d. A condition on the whole boundary counts for each part, and a
+periodic condition for both of its parts. A complementarity states one condition per
+component, and an inequality that is one of its sides is part of it: u ≥ 0, ∂ₙu ≥ 0,
+u ⊥ ∂ₙu is one Signorini condition. Any other inequality, such as a friction bound,
+is a condition of its own.
+
+An interface needs, for each unknown on both sides, as many value conditions and as
+many flux conditions as the unknown needs on a boundary; the unknowns on one side only
+need, together, that many conditions of any kind (u2 = u1 is about both).
+
+An unknown needs initial data for the orders 0 .. k - 1, where k is its time order in
+the equation it is paired with (`pairing`); so the displacement in Biot's equations,
+whose time derivative only appears in the flow equation, needs none. Initial data of
+any other order is surplus.
+
+Missing or surplus conditions are warnings, not errors: a problem may leave them out
 on purpose, as the Stokes fixture does.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from qewton.config.variables import Variable
@@ -24,12 +52,16 @@ from qewton.equations.diagnostics import Diagnostic, info, warning
 from qewton.equations.analysis.classification.equations import PdeType
 from qewton.equations.analysis.classification.facts import Fact
 from qewton.equations.analysis.classification.rows import Region, Row
-from qewton.equations.analysis.structure.coupling import CouplingGraph
-from qewton.equations.analysis.structure.structure import (
-    derivative_orders,
-    split_constraint,
+from qewton.equations.analysis.classification.spaces import FunctionSpace
+from qewton.equations.analysis.classification.traces import (
+    ConditionTraces,
+    TraceKind,
+    condition_traces,
+    occurrences,
 )
 from qewton.equations.expr.leaves import FunctionSymbol
+from qewton.equations.expr.monomials import Monomial, expand, to_expr
+from qewton.equations.geometry.coordinates import coordinate_factors
 from qewton.equations.geometry.sets import (
     Boundary,
     Interface,
@@ -41,6 +73,7 @@ from qewton.equations.geometry.sets import (
     interface_of,
     spatial_domain,
 )
+from qewton.equations.model.constraints import Relation
 from qewton.equations.model.problem import Problem
 
 
@@ -55,80 +88,237 @@ class ConditionKind(Enum):
     GLOBAL = "global"
 
 
+def spatial_dim(symbol: FunctionSymbol, time: Variable | None) -> int:
+    """The number of spatial coordinates `symbol` depends on."""
+    if symbol.inputs is None:
+        return 0
+    return sum(a.dim for a in coordinate_factors(symbol.inputs) if a != time)
+
+
+@dataclass(frozen=True)
+class ConditionData:
+    """What the classification knows about one condition that is not a bulk equation.
+
+    `traces` are its terms and principal unknown, `kind` its kind and `components`
+    the number of scalar conditions it states for its principal unknown. `contact`
+    holds, for an equality a · b = 0 whose factors are the non-negative sides of two
+    inequalities on the same set ((u·n - g) σₙ = 0 next to u·n ≤ g and σₙ ≤ 0), the
+    sides a and b: it is a complementarity written out, not an equality condition.
+    """
+
+    row: Row
+    traces: ConditionTraces
+    kind: ConditionKind
+    components: int
+    contact: tuple[tuple[Monomial, ...], ...] = ()
+
+    @property
+    def unknown(self) -> FunctionSymbol | None:
+        return self.traces.unknown
+
+    @property
+    def equality(self) -> bool:
+        """Whether it is an equality condition, which the weak form may use."""
+        return self.row.constraint.rel is Relation.EQ and not self.contact
+
+
+class Context:
+    """The data the condition passes share: rows, spaces, sizes and the time."""
+
+    def __init__(
+        self,
+        problem: Problem,
+        rows: tuple[Row, ...],
+        spaces: Mapping[FunctionSymbol, FunctionSpace],
+        sizes: Mapping[FunctionSymbol, int],
+    ) -> None:
+        self.problem = problem
+        self.rows = rows
+        self.spaces = spaces
+        self.sizes = sizes
+        self.time = problem.time
+        self.unknowns = frozenset(sizes)
+
+    def space(self, symbol: FunctionSymbol) -> FunctionSpace:
+        return self.spaces.get(symbol, FunctionSpace.H1)
+
+    def bulk_order(self, symbol: FunctionSymbol) -> int:
+        return max(
+            (
+                r.space_order(symbol, self.time)
+                for r in self.rows
+                if r.region is Region.BULK and symbol in r.orders
+            ),
+            default=0,
+        )
+
+    def transport(self, symbol: FunctionSymbol) -> bool:
+        """Whether `symbol` has first derivatives only in a space with traces, as in
+        a transport equation: it needs data only where the flow enters, which is
+        not counted (see `transport_notes`)."""
+        space = self.space(symbol)
+        return space.kind == "H" and space.order > 0 and self.bulk_order(symbol) < 2
+
+    def need(self, symbol: FunctionSymbol) -> int:
+        """Boundary conditions per point; none for transport-like unknowns."""
+        if self.transport(symbol):
+            return 0
+        return self.space(symbol).conditions(
+            self.sizes[symbol], spatial_dim(symbol, self.time)
+        )
+
+
 def _is_periodic(row: Row, problem: Problem) -> bool:
     sets = factors(row.constraint.on)
     return any(p.second in sets for p in problem.periodic)
 
 
-def _boundary_kind(row: Row, unknowns: frozenset, time: Variable | None) -> ConditionKind:
-    values = derivatives = False
-    for term in split_constraint(row.constraint, unknowns).operator:
-        found = derivative_orders(term.expr)  # type: ignore
-        order = max(
-            (
-                o
-                for s, orders in found.items()
-                if s in unknowns
-                for axis, o in orders.items()
-                if axis != time
-            ),
-            default=0,
-        )
-        derivatives, values = derivatives or order > 0, values or order == 0
-    if values and derivatives:
+def _trace_kind(traces: ConditionTraces, context: Context) -> ConditionKind:
+    """DIRICHLET, NEUMANN or ROBIN, from the traces of the principal unknown."""
+    if traces.unknown is None:
+        return ConditionKind.DIRICHLET
+    space = context.space(traces.unknown)
+    essential = {space.is_essential(o.order, o.kind) for o in traces.of(traces.unknown)}
+    if essential == {True, False}:
         return ConditionKind.ROBIN
-    return ConditionKind.NEUMANN if derivatives else ConditionKind.DIRICHLET
+    return ConditionKind.DIRICHLET if True in essential else ConditionKind.NEUMANN
 
 
-def _interface_kind(
-    row: Row, unknowns: frozenset, time: Variable | None
-) -> ConditionKind:
-    """INTERFACE_VALUE if the unknown terms hold values only, else INTERFACE_FLUX."""
-    if _boundary_kind(row, unknowns, time) is ConditionKind.DIRICHLET:
-        return ConditionKind.INTERFACE_VALUE
-    return ConditionKind.INTERFACE_FLUX
+def _components(row: Row, traces: ConditionTraces, context: Context) -> int:
+    """The scalar conditions stated: n×u and tangential(u, n) have d components but
+    fix d - 1; u·τ fixes the one it has."""
+    if traces.unknown is None or traces.kind is not TraceKind.TANGENTIAL:
+        return row.components
+    dim = spatial_dim(traces.unknown, context.time)
+    if dim < 2 or row.components % dim:
+        return row.components
+    return row.components // dim * (dim - 1)
+
+
+_BY_REGION = {
+    Region.GLOBAL: (ConditionKind.GLOBAL, "it holds without a set"),
+    Region.INITIAL: (ConditionKind.INITIAL, "it fixes the unknown at the start time"),
+}
+
+
+def _kind_and_reason(
+    row: Row, traces: ConditionTraces, context: Context
+) -> tuple[ConditionKind, str]:
+    if row.region in _BY_REGION:
+        return _BY_REGION[row.region]
+    kind = _trace_kind(traces, context)
+    if row.region is Region.INTERFACE:
+        return _interface_kind(kind)
+    return _boundary_kind(row, traces, kind, context)
+
+
+def _interface_kind(kind: ConditionKind) -> tuple[ConditionKind, str]:
+    if kind is ConditionKind.DIRICHLET:
+        return ConditionKind.INTERFACE_VALUE, (
+            "it relates essential traces of the unknown across the interface"
+        )
+    return ConditionKind.INTERFACE_FLUX, (
+        "it relates natural traces of the unknown across the interface"
+    )
+
+
+def _boundary_kind(
+    row: Row, traces: ConditionTraces, kind: ConditionKind, context: Context
+) -> tuple[ConditionKind, str]:
+    if _is_periodic(row, context.problem):
+        return ConditionKind.PERIODIC, "its set is declared periodic"
+    if traces.unknown is None:
+        return kind, "it has no unknown"
+    space = context.space(traces.unknown)
+    name = traces.unknown.variable.name
+    return kind, f"it states {_word(kind)} traces of {name} in {space.value}"
+
+
+def _word(kind: ConditionKind) -> str:
+    return {
+        ConditionKind.DIRICHLET: "essential",
+        ConditionKind.NEUMANN: "natural",
+        ConditionKind.ROBIN: "essential and natural",
+    }[kind]
+
+
+def condition_data(context: Context) -> tuple[ConditionData, ...]:
+    """The kind, traces and size of each constraint that is not a bulk equation."""
+    rank = {s: context.space(s).rank for s in context.unknowns}
+    found = []
+    for row in context.rows:
+        if row.region is Region.BULK:
+            continue
+        traces = condition_traces(row.constraint, context.unknowns, context.time, rank)
+        kind, _ = _kind_and_reason(row, traces, context)
+        found.append(ConditionData(row, traces, kind, _components(row, traces, context)))
+    return _with_contacts(found)
+
+
+def _with_contacts(found: list[ConditionData]) -> tuple[ConditionData, ...]:
+    """Mark the equalities that are complementarities written out (see `contact`)."""
+    result = []
+    for item in found:
+        constraint = item.row.constraint
+        if constraint.rel is Relation.EQ and constraint.on is not None:
+            bounds = [
+                _nonnegative(other)[0]
+                for other in found
+                if other.row.constraint.rel in (Relation.LE, Relation.GE)
+                and other.row.constraint.on == constraint.on
+            ]
+            pair = _product_of(item, bounds)
+            if pair:
+                item = replace(item, contact=pair)
+        result.append(item)
+    return tuple(result)
+
+
+def _product_of(
+    item: ConditionData, bounds: list[tuple[Monomial, ...]]
+) -> tuple[tuple[Monomial, ...], ...]:
+    """The two `bounds` whose product the equality states, or ()."""
+    keep = frozenset(item.row.orders)
+    constraint = item.row.constraint
+    try:
+        stated = expand(constraint.lhs - constraint.rhs, keep)
+    except ValueError:
+        return ()
+    for i, first in enumerate(bounds):
+        for second in bounds[i + 1 :]:
+            try:
+                product = expand(to_expr(first) * to_expr(second), keep)
+            except ValueError:
+                continue
+            if _proportional(stated, product):
+                return (first, second)
+    return ()
 
 
 def condition_kinds(
-    rows: tuple[Row, ...], problem: Problem, unknowns: frozenset
+    data: tuple[ConditionData, ...], context: Context
 ) -> tuple[Fact, ...]:
-    """One fact per constraint that is not a bulk equation."""
+    """One fact per constraint that is not a bulk equation: its kind."""
     facts = []
-    for row in rows:
-        if row.region is Region.BULK:
-            continue
-        if row.region is Region.GLOBAL:
-            kind, why = ConditionKind.GLOBAL, "it holds without a set"
-        elif row.region is Region.INITIAL:
-            kind, why = ConditionKind.INITIAL, "it fixes the unknown at the start time"
-        elif row.region is Region.INTERFACE:
-            kind = _interface_kind(row, unknowns, problem.time)
-            what = "values" if kind is ConditionKind.INTERFACE_VALUE else "derivatives"
-            why = f"it relates the {what} of the unknown across the interface"
-        elif _is_periodic(row, problem):
-            kind, why = ConditionKind.PERIODIC, "its set is declared periodic"
-        else:
-            kind = _boundary_kind(row, unknowns, problem.time)
-            why = f"the unknown terms contain {kind.value} data"
-        facts.append(Fact("condition", row.constraint, kind, why, (row.index,)))
+    for item in data:
+        kind, why = _kind_and_reason(item.row, item.traces, context)
+        constraint = item.row.constraint
+        facts.append(Fact("condition", constraint, kind, why, (item.row.index,)))
     return tuple(facts)
 
 
-def _unknown_components(graph: CouplingGraph) -> Counter:
-    return Counter(u.symbol for u in graph.unknowns)
-
-
-def _needed(rows: tuple[Row, ...], problem: Problem) -> dict:
-    """The unknowns with second spatial order per domain of the bulk equations."""
-    needed: dict[SetNode, set[FunctionSymbol]] = {}
-    for row in rows:
+def _domains(context: Context) -> dict[SetNode, list[FunctionSymbol]]:
+    """The unknowns of the bulk equations on each domain, in task order."""
+    found: dict[SetNode, list[FunctionSymbol]] = {}
+    for row in context.rows:
         if row.region is not Region.BULK:
             continue
-        domain = base_domain(spatial_domain(row.constraint.on, problem.time))
-        for symbol in row.orders:
-            if row.space_order(symbol, problem.time) >= 2:
-                needed.setdefault(domain, set()).add(symbol)  # type: ignore
-    return needed
+        domain = base_domain(spatial_domain(row.constraint.on, context.time))
+        if domain is None:
+            continue
+        symbols = found.setdefault(domain, [])
+        symbols.extend(s for s in row.orders if s not in symbols)
+    return found
 
 
 def _covers(part: Part | None, on: SetNode | None, problem: Problem) -> bool:
@@ -139,106 +329,294 @@ def _covers(part: Part | None, on: SetNode | None, problem: Problem) -> bool:
     return any(p.first == part and p.second in sets for p in problem.periodic)
 
 
+def _nonnegative(item: ConditionData) -> list[tuple[Monomial, ...]]:
+    """The expressions an inequality or a complementarity states to be
+    non-negative (up to sign); the factors of a complementarity written out."""
+    if item.contact:
+        return list(item.contact)
+    constraint = item.row.constraint
+    keep = frozenset(item.row.orders)
+    if constraint.rel is Relation.COMPLEMENTARITY:
+        return [expand(constraint.lhs, keep), expand(constraint.rhs, keep)]
+    difference = constraint.lhs - constraint.rhs
+    return [expand(difference, keep)]
+
+
+def _proportional(first: tuple[Monomial, ...], second: tuple[Monomial, ...]) -> bool:
+    """Whether two sums of monomials are multiples of each other."""
+    if not first or len(first) != len(second):
+        return False
+    by_key = {m.key: m.coef for m in second}
+    if set(by_key) != {m.key for m in first}:
+        return False
+    ratios = {round(m.coef / by_key[m.key], 12) for m in first}
+    return len(ratios) == 1
+
+
+def _given(items: Iterable[ConditionData]) -> int:
+    """The conditions stated: equalities and complementarities with their components;
+    an inequality too, unless it is a side of a complementarity, as u ≥ 0 is of
+    u ⊥ ∂ₙu (it states part of the same Signorini condition)."""
+    items = list(items)
+    pairs = [
+        i for i in items if i.row.constraint.rel is Relation.COMPLEMENTARITY or i.contact
+    ]
+    stated = [side for pair in pairs for side in _nonnegative(pair)]
+    total = 0
+    for item in items:
+        rel = item.row.constraint.rel
+        if rel in (Relation.LE, Relation.GE):
+            (bound,) = _nonnegative(item)
+            if any(_proportional(bound, side) for side in stated):
+                continue
+        total += item.components
+    return total
+
+
 def _count(
-    rule: str, subject: object, used: list[Row], need: int
-) -> tuple[Fact, Diagnostic | None]:
-    """A count fact for the conditions `used`, and a warning if there are not `need`."""
-    have = sum(r.components for r in used)
-    why = f"{have} given, {need} needed"
-    fact = Fact(rule, subject, (have, need), why, tuple(r.index for r in used))
-    return fact, (None if have == need else warning(f"On {subject}: {why}.", subject))
+    rule: str,
+    subject: object,
+    per_unknown: list[tuple[str, list[ConditionData], int]],
+) -> tuple[Fact, list[Diagnostic]]:
+    """One count fact for `subject` with the totals, and a warning for each unknown
+    whose conditions (`used`) are not the `need` it has.
+
+    `per_unknown` holds (name, used, need) for each unknown counted on `subject`.
+    """
+    counted = [(name, _given(used), need, used) for name, used, need in per_unknown]
+    have = sum(c[1] for c in counted)
+    need = sum(c[2] for c in counted)
+    if len(counted) == 1:
+        why = f"{have} given, {need} needed for {counted[0][0]}"
+    else:
+        detail = ", ".join(f"{name} {h} of {n}" for name, h, n, _ in counted)
+        why = f"{have} given, {need} needed: {detail}"
+    indices = tuple(sorted({i.row.index for c in counted for i in c[3]}))
+    notes = [
+        warning(f"On {subject}: {h} given, {n} needed for {name}.", subject)
+        for name, h, n, _ in counted
+        if h != n
+    ]
+    return Fact(rule, subject, (have, need), why, indices), notes
 
 
 def boundary_counts(
-    rows: tuple[Row, ...], problem: Problem, graph: CouplingGraph
+    data: tuple[ConditionData, ...], context: Context
 ) -> tuple[tuple[Fact, ...], tuple[Diagnostic, ...]]:
-    """Compare the boundary conditions given with the ones the equations need."""
-    components = _unknown_components(graph)
-    results: list[tuple[Fact, Diagnostic | None]] = []
+    """Compare the boundary conditions given for each unknown with those it needs."""
+    facts: list[Fact] = []
     notes: list[Diagnostic] = []
-    given = [r for r in rows if r.region is Region.BOUNDARY]
-    for domain, symbols in _needed(rows, problem).items():
+    for domain, symbols in _domains(context).items():
         boundary = Boundary(domain)
-        on_boundary = [r for r in given if boundary_of(r.constraint.on) == boundary]
-        if not on_boundary:
+        here = [
+            i
+            for i in data
+            if i.row.region is Region.BOUNDARY
+            and boundary_of(i.row.constraint.on) == boundary
+        ]
+        counted = [
+            s
+            for s in symbols
+            if not context.transport(s)
+            and (context.need(s) or any(i.unknown == s for i in here))
+        ]
+        if counted and not here:
             notes.append(warning(f"No boundary conditions on {boundary}.", boundary))
-            continue
-        need = sum(components[s] for s in symbols)
-        wholes = [p.parts for p in problem.partitions if p.whole == boundary]
-        for part in wholes[0] if wholes else (None,):
-            used = [r for r in on_boundary if _covers(part, r.constraint.on, problem)]
-            results.append(_count("boundary_count", part or boundary, used, need))
-    notes.extend(n for _, n in results if n is not None)
-    return tuple(f for f, _ in results), tuple(notes)
+        elif counted:
+            for fact, found in _part_counts(boundary, counted, here, context):
+                facts.append(fact)
+                notes.extend(found)
+    return tuple(facts), tuple(notes)
 
 
-def _interface_need(rows: tuple[Row, ...], interface: Interface, problem: Problem):
-    """The unknowns with second spatial order in the equations on either subdomain."""
-    sides = {interface.first, interface.second}
-    return {
-        symbol
-        for row in rows
-        if row.region is Region.BULK
-        and spatial_domain(row.constraint.on, problem.time) in sides
-        for symbol in row.orders
-        if row.space_order(symbol, problem.time) >= 2
-    }
+def _part_counts(
+    boundary: Boundary,
+    counted: list[FunctionSymbol],
+    here: list[ConditionData],
+    context: Context,
+) -> list[tuple[Fact, list[Diagnostic]]]:
+    """A count for each part of `boundary` (or the whole), over the unknowns."""
+    problem = context.problem
+    wholes = [p.parts for p in problem.partitions if p.whole == boundary]
+    results = []
+    for part in wholes[0] if wholes else (None,):
+        covering = [i for i in here if _covers(part, i.row.constraint.on, problem)]
+        per_unknown = [
+            (
+                str(symbol.variable.name),
+                [i for i in covering if i.unknown == symbol],
+                context.need(symbol),
+            )
+            for symbol in counted
+        ]
+        results.append(_count("boundary_count", part or boundary, per_unknown))
+    return results
+
+
+def _sides(interface: Interface, context: Context) -> tuple[set, set]:
+    sides = []
+    for side in (interface.first, interface.second):
+        sides.append(
+            {
+                s
+                for r in context.rows
+                if r.region is Region.BULK
+                and spatial_domain(r.constraint.on, context.time) == side
+                for s in r.orders
+            }
+        )
+    return sides[0], sides[1]
 
 
 def interface_counts(
-    rows: tuple[Row, ...],
-    problem: Problem,
-    graph: CouplingGraph,
-    kinds: Mapping[int, ConditionKind],
+    data: tuple[ConditionData, ...], context: Context
 ) -> tuple[tuple[Fact, ...], tuple[Diagnostic, ...]]:
-    """Each declared interface needs as many value as flux conditions as there are
-    components of its second-order unknowns: the unknown and its flux are continuous.
-
-    `kinds` maps the index of each condition to its kind."""
-    components = _unknown_components(graph)
-    results = []
-    for interface in problem.interfaces:
-        need = sum(components[s] for s in _interface_need(rows, interface, problem))
-        if not need:
-            continue
-        on_it = [r for r in rows if interface_of(r.constraint.on) == interface]
-        for kind in (ConditionKind.INTERFACE_VALUE, ConditionKind.INTERFACE_FLUX):
-            used = [r for r in on_it if kinds.get(r.index) is kind]
-            subject = f"{interface}, {kind.value}"
-            results.append(_count("interface_count", subject, used, need))
-    notes = tuple(n for _, n in results if n is not None)
+    """Value and flux conditions for unknowns on both sides of each interface, and
+    conditions of any kind for unknowns on one side."""
+    results = [
+        found
+        for interface in context.problem.interfaces
+        for found in _interface_counts(interface, data, context)
+    ]
+    notes = tuple(n for _, found in results for n in found)
     return tuple(f for f, _ in results), notes
 
 
-def _required_time_orders(rows: tuple[Row, ...], time: Variable | None) -> dict:
-    """The highest time order of each unknown in the bulk equations."""
+def _interface_counts(
+    interface: Interface, data: tuple[ConditionData, ...], context: Context
+) -> list[tuple[Fact, list[Diagnostic]]]:
+    first, second = _sides(interface, context)
+    needing = [s for s in context.sizes if context.need(s)]
+    shared = [s for s in needing if s in first and s in second]
+    single = [s for s in needing if (s in first) != (s in second)]
+    on_it = [i for i in data if interface_of(i.row.constraint.on) == interface]
+    results = []
+    if shared:
+        for kind in (ConditionKind.INTERFACE_VALUE, ConditionKind.INTERFACE_FLUX):
+            per_unknown = [
+                (
+                    str(s.variable.name),
+                    [i for i in on_it if i.kind is kind and i.unknown == s],
+                    context.need(s),
+                )
+                for s in shared
+            ]
+            subject = f"{interface}, {kind.value}"
+            results.append(_count("interface_count", subject, per_unknown))
+    if single:
+        # A condition that relates unknowns of the two sides (u2 = u1) is about
+        # both, so the one-sided unknowns are counted together.
+        pooled = (
+            ", ".join(str(s.variable.name) for s in single),
+            [i for i in on_it if i.unknown in single],
+            sum(context.need(s) for s in single),
+        )
+        results.append(_count("interface_count", f"{interface}, conditions", [pooled]))
+    return results
+
+
+def _time_orders(
+    context: Context, partner: Mapping[int, FunctionSymbol]
+) -> dict[FunctionSymbol, int]:
+    """The time order of each unknown in the equations it is paired with; for an
+    unknown without a partner, its highest time order in any bulk equation."""
     orders: dict[FunctionSymbol, int] = {}
-    for row in rows:
-        if row.region is Region.BULK:
-            for symbol in row.orders:
-                orders[symbol] = max(orders.get(symbol, 0), row.time_order(symbol, time))
+    paired = set(partner.values())
+    for row in context.rows:
+        if row.region is not Region.BULK:
+            continue
+        for symbol in row.orders:
+            own = partner.get(row.index) == symbol or symbol not in paired
+            order = row.time_order(symbol, context.time) if own else 0
+            orders[symbol] = max(orders.get(symbol, 0), order)
     return orders
 
 
+def _initial_unknown(row: Row, time: Variable | None) -> FunctionSymbol | None:
+    """The unknown an initial condition is about: the one of highest time order."""
+    if not row.orders:
+        return None
+    return max(row.orders, key=lambda s: row.time_order(s, time))
+
+
+def _initial_data(context: Context) -> dict[tuple[FunctionSymbol, int], list[Row]]:
+    """The initial conditions given for each unknown and time order."""
+    given: dict[tuple[FunctionSymbol, int], list[Row]] = {}
+    for row in context.rows:
+        if row.region is Region.INITIAL:
+            symbol = _initial_unknown(row, context.time)
+            if symbol is not None:
+                order = row.time_order(symbol, context.time)
+                given.setdefault((symbol, order), []).append(row)
+    return given
+
+
+def _initial_count(
+    symbol: FunctionSymbol, order: int, rows: list[Row], need: int
+) -> tuple[Fact, Diagnostic | None]:
+    have = sum(r.components for r in rows)
+    subject = f"{symbol.variable.name}, order {order}"
+    why = f"{have} given, {need} needed"
+    fact = Fact("initial_count", subject, (have, need), why, tuple(r.index for r in rows))
+    return fact, (None if have == need else warning(f"On {subject}: {why}.", subject))
+
+
 def initial_counts(
-    rows: tuple[Row, ...], problem: Problem, graph: CouplingGraph
+    context: Context, partner: Mapping[int, FunctionSymbol]
 ) -> tuple[tuple[Fact, ...], tuple[Diagnostic, ...]]:
-    """Compare the initial data given per time order with the data the equations need."""
-    components = _unknown_components(graph)
+    """Compare the initial data given per unknown and time order with what is needed:
+    the orders below the unknown's time order, and none of the others."""
+    tops = _time_orders(context, partner)
+    given = _initial_data(context)
     results = []
-    for symbol, top in _required_time_orders(rows, problem.time).items():
-        for order in range(top):
-            used = [
-                r
-                for r in rows
-                if r.region is Region.INITIAL
-                and symbol in r.orders
-                and r.time_order(symbol, problem.time) == order
-            ]
-            subject = f"{symbol.variable.name}, order {order}"
-            results.append(_count("initial_count", subject, used, components[symbol]))
+    for symbol, size in context.sizes.items():
+        top = tops.get(symbol, 0)
+        orders = sorted(set(range(top)) | {o for s, o in given if s == symbol})
+        for order in orders:
+            need = size if order < top else 0
+            rows = given.get((symbol, order), [])
+            results.append(_initial_count(symbol, order, rows, need))
     notes = tuple(n for _, n in results if n is not None)
     return tuple(f for f, _ in results), notes
+
+
+def _fixes_value(row: Row, symbol: FunctionSymbol, context: Context) -> bool:
+    """Whether `symbol` occurs undifferentiated (in space) in the row."""
+    found = occurrences(row.constraint.lhs, frozenset({symbol}), context.time)
+    found += occurrences(row.constraint.rhs, frozenset({symbol}), context.time)
+    return any(o.order == 0 for o in found)
+
+
+def constant_notes(
+    data: tuple[ConditionData, ...], context: Context
+) -> tuple[Diagnostic, ...]:
+    """A note for each unknown that only appears differentiated, with no condition
+    that fixes its value: a pure Neumann problem, or the pressure of a flow with
+    velocity conditions everywhere. It is determined at most up to a constant."""
+    periodic = {i.row.index for i in data if i.kind is ConditionKind.PERIODIC}
+    notes = []
+    for symbol in context.sizes:
+        bulk = [r for r in context.rows if r.region is Region.BULK and symbol in r.orders]
+        if not bulk or any(r.time_order(symbol, context.time) for r in bulk):
+            continue
+        fixing = [
+            r
+            for r in context.rows
+            if symbol in r.orders
+            and r.index not in periodic
+            and r.region is not Region.INITIAL
+            and _fixes_value(r, symbol, context)
+        ]
+        if not fixing:
+            notes.append(
+                info(
+                    f"{symbol.variable.name} only appears differentiated and no "
+                    "condition fixes its value: it is determined at most up to a "
+                    "constant.",
+                    symbol,
+                )
+            )
+    return tuple(notes)
 
 
 def transport_notes(
@@ -255,3 +633,16 @@ def transport_notes(
             ),
         )
     return (warning("Transport equation without inflow boundary data or periodicity."),)
+
+
+def essential_traces(items: Iterable[ConditionData], symbol: FunctionSymbol) -> Counter:
+    """How many components of each (order, kind) of trace of `symbol` the essential
+    equality conditions among `items` fix."""
+    fixed: Counter = Counter()
+    for item in items:
+        if not item.equality or item.kind is not ConditionKind.DIRICHLET:
+            continue
+        if item.unknown != symbol or item.traces.kind is None:
+            continue
+        fixed[(item.traces.order, item.traces.kind)] += item.components
+    return fixed

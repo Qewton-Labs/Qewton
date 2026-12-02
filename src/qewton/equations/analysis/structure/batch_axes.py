@@ -13,79 +13,91 @@ from qewton.equations.model.problem import Problem
 BatchAxes = Mapping[FunctionSymbol | SetNode, Variable]
 
 
-def _constraint_seeds(
+def _constraint_axes(
     problem: Problem,
     constraint: Constraint,
-    unknowns: frozenset[FunctionSymbol],
-    varying_functions: dict[FunctionSymbol, Variable],
-    varying_sets: dict[SetNode, Variable],
-) -> tuple[set[FunctionSymbol], dict[Variable, set[FunctionSymbol]]]:
-    symbols = set(constraint.symbols())
-    involved = symbols & unknowns
-    seeds: dict[Variable, set[FunctionSymbol]] = {}
-    for symbol in symbols & varying_functions.keys():
-        seeds.setdefault(varying_functions[symbol], set()).update(involved)
+    varying: tuple[dict[FunctionSymbol, Variable], dict[SetNode, Variable]],
+) -> set[Variable]:
+    """The axes of the varying functions in `constraint` and of the varying sets its
+    evaluation sets derive from."""
+    functions, sets = varying
+    axes = {functions[s] for s in constraint.symbols() if s in functions}
     for evaluated_on in constraint.sets():
-        for varying_set, axis in varying_sets.items():
+        for varying_set, axis in sets.items():
             if depends_on(evaluated_on, varying_set, problem.partitions):
-                seeds.setdefault(axis, set()).update(involved)
-    return involved, seeds
+                axes.add(axis)
+    return axes
 
 
-def _connected(
+def _reached(
     starts: set[FunctionSymbol],
-    adjacency: dict[FunctionSymbol, set[FunctionSymbol]],
+    edges: dict[FunctionSymbol, set[FunctionSymbol]],
 ) -> set[FunctionSymbol]:
     visited = set(starts)
     pending = list(starts)
     while pending:
         symbol = pending.pop()
-        for neighbor in adjacency[symbol] - visited:
+        for neighbor in edges[symbol] - visited:
             visited.add(neighbor)
             pending.append(neighbor)
     return visited
+
+
+def _varying(
+    batch_axes: BatchAxes,
+) -> tuple[dict[FunctionSymbol, Variable], dict[SetNode, Variable]]:
+    """The varying functions and the varying sets, each with its axis."""
+    functions = {s: a for s, a in batch_axes.items() if isinstance(s, FunctionSymbol)}
+    sets = {s: a for s, a in batch_axes.items() if isinstance(s, SetNode)}
+    return functions, sets  # type: ignore[return-value]
 
 
 def _influence(
     problem: Problem,
     unknowns: frozenset[FunctionSymbol],
     batch_axes: BatchAxes,
+    owners: Mapping[int, FunctionSymbol],
 ) -> tuple[
     dict[FunctionSymbol, set[FunctionSymbol]], dict[Variable, set[FunctionSymbol]]
 ]:
-    varying_functions = {
-        symbol: axis
-        for symbol, axis in batch_axes.items()
-        if isinstance(symbol, FunctionSymbol)
-    }
-    varying_sets = {
-        node: axis for node, axis in batch_axes.items() if isinstance(node, SetNode)
-    }
-    adjacency = {symbol: set() for symbol in unknowns}
+    """The dependence edges between unknowns (from s to every unknown whose
+    constraint uses s), and the unknowns each axis starts at."""
+    varying = _varying(batch_axes)
+    edges: dict[FunctionSymbol, set[FunctionSymbol]] = {s: set() for s in unknowns}
     seeds: dict[Variable, set[FunctionSymbol]] = {}
-    for constraint in problem.constraints:
-        involved, constraint_axes = _constraint_seeds(
-            problem, constraint, unknowns, varying_functions, varying_sets
-        )
+    for index, constraint in enumerate(problem.constraints):
+        involved = set(constraint.symbols()) & unknowns
+        owner = owners.get(index)
+        # The owner is reached even if it does not occur, as the pressure of
+        # div u = 0.
+        targets = {owner} if owner in unknowns else involved
         for symbol in involved:
-            adjacency[symbol].update(involved - {symbol})
-        for axis, sources in constraint_axes.items():
-            seeds.setdefault(axis, set()).update(sources)
-    return adjacency, seeds
+            edges[symbol].update(targets - {symbol})
+        for axis in _constraint_axes(problem, constraint, varying):
+            seeds.setdefault(axis, set()).update(targets)
+    return edges, seeds
 
 
 def build_inherited_batch_axes(
-    problem: Problem, unknowns: Sequence[FunctionSymbol], batch_axes: BatchAxes
+    problem: Problem,
+    unknowns: Sequence[FunctionSymbol],
+    batch_axes: BatchAxes,
+    owners: Mapping[int, FunctionSymbol] | None = None,
 ) -> dict[FunctionSymbol, tuple[Variable, ...]]:
-    """Axes inherited by unknowns coupled to varying functions or sets.
+    """Axes inherited by unknowns that depend on varying functions or sets.
 
-    `problem` is the normalized problem and `batch_axes` the parameter axis of each
-    varying function or set (`Task.batch_axes`).
+    `problem` is the normalized problem, `batch_axes` the parameter axis of each
+    varying function or set (`Task.batch_axes`), and `owners` the unknown each
+    constraint determines, by index: the partner of a bulk equation, the principal
+    unknown of a condition (see `AnalysisContext`).
 
-    Unknowns share a batch axis if they occur in the same constraint. Varying
-    functions seed the constraints in which they occur. A varying set seeds
-    constraints whose evaluation set is derived from it, including sibling parts of
-    a declared partition. Seeds then propagate through the unknown/constraint graph.
+    A varying function seeds the owner of each constraint it occurs in. A varying set
+    seeds the owners of the constraints whose evaluation set is derived from it,
+    including sibling parts of a declared partition. An axis then passes from an
+    unknown to the owners of the constraints that use it: a varying conductivity in a
+    heat equation reaches the temperature, and the flow only if the temperature enters
+    the flow equations. A constraint without an owner passes its axes to all its
+    unknowns, and so does every constraint when `owners` is not given.
 
     Returns only inherited axes; a varying function keeps its own axis in
     ``task.batch_axes``. Axes are ordered by name for reproducible reports.
@@ -93,12 +105,12 @@ def build_inherited_batch_axes(
     if not unknowns:
         return {}
     unknown_set = frozenset(unknowns)
-    adjacency, seeds = _influence(problem, unknown_set, batch_axes)
+    edges, seeds = _influence(problem, unknown_set, batch_axes, owners or {})
     inherited: dict[FunctionSymbol, set[Variable]] = {
         symbol: set() for symbol in unknowns
     }
     for axis, starts in seeds.items():
-        for symbol in _connected(starts, adjacency):
+        for symbol in _reached(starts, edges):
             inherited[symbol].add(axis)
     return {
         symbol: tuple(sorted(axes, key=lambda axis: str(axis.name)))

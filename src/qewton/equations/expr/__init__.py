@@ -14,6 +14,7 @@ Building an operator node checks its shape and coordinates at once.
 
 from qewton.equations.expr.api import (
     cos,
+    cross,
     curl,
     d,
     div,
@@ -21,6 +22,7 @@ from qewton.equations.expr.api import (
     dt,
     exp,
     grad,
+    identity,
     inner,
     integral,
     jump,
@@ -28,11 +30,23 @@ from qewton.equations.expr.api import (
     mean,
     shift,
     sin,
+    sym,
+    tangential,
+    tr,
     trace,
+    transpose,
 )
 from qewton.equations.expr.apply import Apply
 from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol, Normal, as_expr
+from qewton.equations.expr.leaves import (
+    Const,
+    Coord,
+    FrameVector,
+    FunctionSymbol,
+    Normal,
+    Tangent,
+    as_expr,
+)
 from qewton.equations.expr.ops import (
     OPS,
     OperatorRegistry,
@@ -53,7 +67,9 @@ __all__ = [
     "FunctionSymbol",
     "Index",
     "Integral",
+    "FrameVector",
     "Normal",
+    "Tangent",
     "Restrict",
     "Shift",
     "as_expr",
@@ -67,6 +83,7 @@ __all__ = [
     "AxisError",
     # building expressions
     "cos",
+    "cross",
     "curl",
     "d",
     "div",
@@ -74,6 +91,7 @@ __all__ = [
     "dt",
     "exp",
     "grad",
+    "identity",
     "inner",
     "integral",
     "jump",
@@ -81,5 +99,9 @@ __all__ = [
     "mean",
     "shift",
     "sin",
+    "sym",
+    "tangential",
+    "tr",
     "trace",
+    "transpose",
 ]

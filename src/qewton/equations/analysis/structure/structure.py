@@ -206,6 +206,7 @@ class BatchPlacement:
     symbol: FunctionSymbol
     part: Literal["operator", "source"]
     affine: bool
+    inequality: bool = False
 
 
 def _differentiates(expr: Expr, symbol: FunctionSymbol) -> bool:
@@ -232,11 +233,15 @@ def _affine_in(expr: Expr, symbol: FunctionSymbol) -> bool:
 
 
 def build_batch_placement(
-    splits: Sequence[Split], varying: Sequence[FunctionSymbol]
+    splits: Sequence[Split],
+    varying: Sequence[FunctionSymbol],
+    inequalities: Iterable[int] = (),
 ) -> tuple[BatchPlacement, ...]:
     """Locate the `varying` functions in the operator/source split of each constraint.
 
-    `splits` holds one split per normalized constraint. One result is returned per
+    `splits` holds one split per normalized constraint, and `inequalities` the
+    indices of the constraints that are inequalities or complementarities; a
+    placement in one of them is marked `inequality`. One result is returned per
     (constraint, varying function, part). A symbol can occur in both parts or in
     several terms of one part. In that case `affine` is true only if all its terms in
     that part separate from the rest of the expression.
@@ -246,6 +251,7 @@ def build_batch_placement(
     its declared input axes is not separable. Thus `div(nu * grad(u, x), x)` is affine
     in `nu` when `nu` is spatially constant, but not when `nu` depends on `x`.
     """
+    unequal = set(inequalities)
     results = []
     for index, constraint_split in enumerate(splits):
         for symbol in varying:
@@ -261,6 +267,7 @@ def build_batch_placement(
                             symbol,
                             name,  # type: ignore
                             all(_affine_in(expr, symbol) for expr in uses),
+                            index in unequal,
                         )
                     )
     return tuple(results)

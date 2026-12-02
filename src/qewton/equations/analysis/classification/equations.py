@@ -3,10 +3,13 @@
 The type is read from the highest derivative orders of the unknowns in an equation:
 t for the time axis and s for all other axes. The sign of the leading terms is not
 checked, so -u_t - lap u = 0 is called parabolic although it is ill-posed forward in
-time. The rules are:
+time. The rules are, for an even space order s = 2m ≥ 2:
 
-    t = 0:  s = 0 algebraic, s = 1 first-order stationary, s = 2 elliptic
-    t > 0:  s = 0 ODE, (t, s) = (1, 2) parabolic, (2, 2) wave, (1, 1) transport
+    t = 0:  s = 0 algebraic, s = 1 first-order stationary, s = 2m elliptic
+            (Poisson, the biharmonic and polyharmonic equations)
+    t > 0:  s = 0 ODE, (1, 1) transport, (1, 2m) parabolic (heat, Cahn-Hilliard,
+            Swift-Hohenberg), (2, 2) wave, (2, 2m ≥ 4) and (1, odd s ≥ 3) dispersive
+            (beams and plates in time, KdV)
 
 Anything else is UNCLASSIFIED. Without a time variable every axis counts as space.
 """
@@ -31,6 +34,7 @@ class PdeType(Enum):
     PARABOLIC = "parabolic"
     HYPERBOLIC_WAVE = "hyperbolic (wave)"
     HYPERBOLIC_TRANSPORT = "hyperbolic (transport)"
+    DISPERSIVE = "dispersive"
     FIRST_ORDER_STATIONARY = "first-order stationary"
     SADDLE_POINT = "saddle point"
     UNCLASSIFIED = "unclassified"
@@ -39,8 +43,6 @@ class PdeType(Enum):
 _BY_ORDERS = {
     (0, 0): PdeType.ALGEBRAIC,
     (0, 1): PdeType.FIRST_ORDER_STATIONARY,
-    (0, 2): PdeType.ELLIPTIC,
-    (1, 2): PdeType.PARABOLIC,
     (2, 2): PdeType.HYPERBOLIC_WAVE,
     (1, 1): PdeType.HYPERBOLIC_TRANSPORT,
 }
@@ -49,6 +51,7 @@ _BY_ORDERS = {
 _PRIORITY = (
     PdeType.HYPERBOLIC_WAVE,
     PdeType.HYPERBOLIC_TRANSPORT,
+    PdeType.DISPERSIVE,
     PdeType.PARABOLIC,
     PdeType.ELLIPTIC,
     PdeType.ODE,
@@ -60,9 +63,16 @@ _PRIORITY = (
 
 def pde_type(t: int, s: int) -> PdeType:
     """The type for time order `t` and space order `s`."""
-    if t > 0 and s == 0:
-        return PdeType.ODE
-    return _BY_ORDERS.get((t, s), PdeType.UNCLASSIFIED)
+    if (t, s) in _BY_ORDERS:
+        return _BY_ORDERS[(t, s)]
+    even = s >= 2 and s % 2 == 0
+    rules = (
+        (t > 0 and s == 0, PdeType.ODE),
+        (t == 0 and even, PdeType.ELLIPTIC),
+        (t == 1 and even, PdeType.PARABOLIC),
+        ((t == 2 and even) or (t == 1 and s >= 3), PdeType.DISPERSIVE),
+    )
+    return next((kind for applies, kind in rules if applies), PdeType.UNCLASSIFIED)
 
 
 def equation_types(rows: tuple[Row, ...], time: Variable | None) -> tuple[Fact, ...]:
@@ -80,12 +90,14 @@ def equation_types(rows: tuple[Row, ...], time: Variable | None) -> tuple[Fact, 
 
 
 def relations(rows: tuple[Row, ...]) -> tuple[Fact, ...]:
-    """One fact per bulk constraint that is an inequality or a complementarity."""
+    """One fact per constraint that is an inequality or a complementarity, in the
+    domain (an obstacle), on a boundary (contact) or without a set."""
     facts = []
     for row in rows:
         relation = row.constraint.rel
-        if row.region is Region.BULK and relation is not Relation.EQ:
-            note = f"the relation is '{relation.value}': a variational inequality"
+        if relation is not Relation.EQ:
+            where = "" if row.region is Region.BULK else f" ({row.region.value})"
+            note = f"the relation is '{relation.value}'{where}: a variational inequality"
             facts.append(Fact("relation", row.constraint, relation, note, (row.index,)))
     return tuple(facts)
 

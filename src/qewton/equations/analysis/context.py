@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
+from math import prod
 
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic, by_severity, errors
@@ -29,7 +30,9 @@ from qewton.equations.analysis.classification.classify import (
     Classification,
     build_classification,
 )
-from qewton.equations.analysis.classification.rows import Row, build_rows
+from qewton.equations.analysis.classification.pairing import pair
+from qewton.equations.analysis.classification.rows import Region, Row, build_rows
+from qewton.equations.analysis.classification.traces import condition_traces
 from qewton.equations.analysis.prepare.infer import Inference, infer_shapes
 from qewton.equations.analysis.prepare.normalization import Normalized, normalize
 from qewton.equations.analysis.prepare.signatures import Signatures, build_signatures
@@ -51,7 +54,7 @@ from qewton.equations.analysis.suggestions.base import Suggestion, suggest
 from qewton.equations.analysis.training import TrainingMode, build_training_modes
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.ops import Linearity
-from qewton.equations.model.constraints import Constraint
+from qewton.equations.model.constraints import Constraint, Relation
 from qewton.equations.model.problem import Problem
 from qewton.equations.model.task import Role, Task
 
@@ -137,13 +140,18 @@ class AnalysisContext:
     def inherited_batch_axes(self) -> dict[FunctionSymbol, tuple[Variable, ...]]:
         """The batch axes each unknown inherits from varying data it couples to."""
         return build_inherited_batch_axes(
-            self.problem, self.task.unknowns, self.task.batch_axes
+            self.problem, self.task.unknowns, self.task.batch_axes, self._owners
         )
 
     @cached_property
     def batch_placement(self) -> tuple[BatchPlacement, ...]:
         """Where each varying function enters the operator and source parts."""
-        return build_batch_placement(self.splits, self.task.with_role(Role.VARYING))
+        unequal = [
+            i for i, c in enumerate(self.problem.constraints) if c.rel is not Relation.EQ
+        ]
+        return build_batch_placement(
+            self.splits, self.task.with_role(Role.VARYING), unequal
+        )
 
     @cached_property
     def batching(self) -> Batching:
@@ -163,10 +171,39 @@ class AnalysisContext:
         return build_rows(self.problem, self.task.unknowns, self.inference.shapes)
 
     @cached_property
+    def _sizes(self) -> dict[FunctionSymbol, int]:
+        """The number of scalar components of each unknown, in task order."""
+        shapes = self.inference.shapes
+        return {u: prod(shapes[u]) for u in self.task.unknowns}
+
+    @cached_property
+    def pairing(self) -> dict[int, FunctionSymbol]:
+        """The unknown each bulk equation determines, by constraint index."""
+        bulk = [r for r in self.rows if r.region is Region.BULK]
+        return pair(bulk, self.task.unknowns, self._sizes, self.problem.time)
+
+    @cached_property
+    def _owners(self) -> dict[int, FunctionSymbol]:
+        """The unknown each constraint is about: the partner of a bulk equation, the
+        principal unknown of a condition (see `traces`)."""
+        unknowns = frozenset(self.task.unknowns)
+        found = dict(self.pairing)
+        for row in self.rows:
+            if row.region is Region.BULK or not row.orders:
+                continue
+            try:
+                traces = condition_traces(row.constraint, unknowns, self.problem.time)
+            except ValueError:
+                continue
+            if traces.unknown is not None:
+                found[row.index] = traces.unknown
+        return found
+
+    @cached_property
     def classification(self) -> Classification:
         """Equation and block types, condition kinds and counts, function spaces."""
         return build_classification(
-            self.problem, self.task.unknowns, self.rows, self.coupling
+            self.problem, self.rows, self.coupling, self._sizes, self.pairing
         )
 
     @cached_property

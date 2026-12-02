@@ -65,6 +65,11 @@ class WaveTimeStepping(BlockTypeRule):
     method = "FEM or DG in space with a symplectic or Newmark time stepper"
 
 
+class DispersiveTimeStepping(BlockTypeRule):
+    kind = PdeType.DISPERSIVE
+    method = "implicit, energy-conserving time stepping (Crank-Nicolson, Newmark)"
+
+
 class InfSupStablePair(BlockTypeRule):
     kind = PdeType.SADDLE_POINT
     method = "inf-sup stable pairs (Taylor-Hood); block preconditioner"
@@ -80,6 +85,28 @@ class PointwiseSolve(BlockTypeRule):
     kind = PdeType.ALGEBRAIC
     method = "a pointwise solve; boundary conditions do not apply"
     why = "algebraic block: no derivatives"
+
+
+class HigherOrderElements(Rule):
+    """Unknowns that need second derivatives in the weak form (H2 and up)."""
+
+    category = Category.DISCRETIZATION
+    method = (
+        "C1 elements (Argyris, Hermite), C0 interior penalty, or a mixed splitting "
+        "into second-order equations"
+    )
+
+    def check(self, ctx: AnalysisContext) -> Iterator[Suggestion]:
+        facts = [
+            f
+            for f in ctx.classification.spaces
+            if getattr(f.value, "kind", None) == "H" and f.value.order >= 2  # type: ignore
+        ]
+        if facts:
+            names = ", ".join(sorted(str(f.subject.variable.name) for f in facts))  # type: ignore
+            yield self.suggestion(
+                f"{names} need second derivatives (H2 or higher)", facts
+            )
 
 
 # Solvers: what the structure of the equations asks of the solver.
@@ -146,6 +173,14 @@ class SingleFactorization(BatchModeRule):
     mode = BatchMode.SOURCE_ONLY
     method = "factor the operator once, solve with many right-hand sides"
     reason = "it only enters the source part"
+
+
+class WarmStartedActiveSet(BatchModeRule):
+    mode = BatchMode.INEQUALITY
+    method = (
+        "solve the instances in order, warm-starting each active set from its neighbour"
+    )
+    reason = "it enters an inequality, so the active set changes with it"
 
 
 class ReducedBasis(BatchModeRule):

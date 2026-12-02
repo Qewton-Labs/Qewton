@@ -54,7 +54,12 @@ def test_block_types(name, expected):
 def test_pde_type_table():
     assert pde_type(0, 0) is PdeType.ALGEBRAIC
     assert pde_type(3, 0) is PdeType.ODE
-    assert pde_type(0, 4) is PdeType.UNCLASSIFIED
+    assert pde_type(0, 2) is PdeType.ELLIPTIC
+    assert pde_type(0, 4) is PdeType.ELLIPTIC  # biharmonic
+    assert pde_type(1, 4) is PdeType.PARABOLIC  # Cahn-Hilliard
+    assert pde_type(2, 4) is PdeType.DISPERSIVE  # beam
+    assert pde_type(1, 3) is PdeType.DISPERSIVE  # KdV
+    assert pde_type(0, 3) is PdeType.UNCLASSIFIED
 
 
 def test_stokes_equations_and_multiplier():

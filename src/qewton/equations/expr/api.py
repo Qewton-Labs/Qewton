@@ -11,7 +11,7 @@ from __future__ import annotations
 from qewton.config.variables import Variable
 from qewton.equations.geometry.sets import Interface, SetNode
 from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import as_expr
+from qewton.equations.expr.leaves import Const, Normal, as_expr
 from qewton.equations.expr.wrappers import Integral, Restrict, Shift
 from qewton.equations.expr.ops import OPS
 
@@ -34,6 +34,37 @@ def dot(first: object, second: object) -> Expr:
 
 def inner(first: object, second: object) -> Expr:
     return OPS.inner(first, second)
+
+
+def cross(first: object, second: object) -> Expr:
+    return OPS.cross(first, second)
+
+
+def tangential(value: object, where: SetNode | Normal) -> Expr:
+    """The tangential part v - (v·n) n of a vector on a boundary or interface `where`,
+    in any dimension; e.g. the tangential traction tangential(σ·n, Γ)."""
+    normal = where if isinstance(where, Normal) else Normal(where)
+    return OPS.tangential(value, normal)
+
+
+def transpose(value: object) -> Expr:
+    return OPS.transpose(value)
+
+
+def tr(value: object) -> Expr:
+    """The trace of a square matrix (for the trace on an interface, see `trace`)."""
+    return OPS.tr(value)
+
+
+def sym(value: object) -> Expr:
+    """The symmetric part (A + Aᵀ)/2 of a matrix, e.g. the strain sym(grad(u, x))."""
+    value = as_expr(value)
+    return 0.5 * (value + transpose(value))
+
+
+def identity(n: int) -> Const:
+    """The n × n identity matrix as a constant."""
+    return Const(tuple(tuple(1.0 if i == j else 0.0 for j in range(n)) for i in range(n)))
 
 
 def d(value: object, axis: Variable) -> Expr:

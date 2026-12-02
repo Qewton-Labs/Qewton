@@ -28,7 +28,7 @@ from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.wrappers import Integral, Restrict
 from qewton.equations.geometry.coordinates import coordinate_factors
-from qewton.equations.geometry.sets import Product, SetNode, is_subset
+from qewton.equations.geometry.sets import Product, SetNode, factors, is_subset
 from qewton.equations.model.problem import Problem
 from qewton.equations.model.task import Role, Task
 
@@ -106,6 +106,14 @@ def _narrowed(where: SetNode | None, on: SetNode) -> SetNode:
     return Product((on,) + rest) if rest else on
 
 
+def _integrated(where: SetNode | None, over: SetNode) -> SetNode:
+    """The set an integrand over `over` is evaluated on, in a constraint on `where`."""
+    if where is None:
+        return over
+    rest = tuple(f for f in factors(where) if not f.axes & over.axes)
+    return Product((over,) + rest) if rest else over
+
+
 def _occurrences(expr: Expr, where: SetNode | None):
     """Yield (function, set it is evaluated on) for every function in `expr`.
 
@@ -116,7 +124,10 @@ def _occurrences(expr: Expr, where: SetNode | None):
     elif isinstance(expr, Restrict):
         yield from _occurrences(expr.expr, _narrowed(where, expr.on))
     elif isinstance(expr, Integral):
-        yield from _occurrences(expr.expr, expr.over)
+        # The integrand varies over the integration set and, through the other
+        # coordinates, over the set the constraint holds on: K(x, y) in the
+        # integral over y of a constraint on x is evaluated on x times y.
+        yield from _occurrences(expr.expr, _integrated(where, expr.over))
     else:
         for child in expr.children():
             yield from _occurrences(child, where)

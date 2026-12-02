@@ -18,7 +18,13 @@ from qewton.equations.model.constraints import (
 from qewton.equations.expr.ops import OPS, Operator
 from qewton.equations.expr.apply import Apply
 from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol, Normal
+from qewton.equations.expr.leaves import (
+    Const,
+    Coord,
+    FrameVector,
+    FunctionSymbol,
+    Normal,
+)
 from qewton.equations.expr.wrappers import Index, Integral, Restrict, Shift
 from qewton.equations.geometry.sets import (
     Boundary,
@@ -170,8 +176,9 @@ def _leaf(expr: Expr | Variable) -> str:
         return _component(expr)
     if isinstance(expr, Const):
         return _const(expr.value)
-    if isinstance(expr, Normal):
-        return f"n_{{{_set(expr.of)}}}"
+    if isinstance(expr, FrameVector):
+        letter = "n" if isinstance(expr, Normal) else "τ"
+        return f"{letter}_{{{_set(expr.of)}}}"
     raise TypeError(f"Nothing to print for {type(expr).__name__}.")
 
 

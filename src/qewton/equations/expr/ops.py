@@ -270,6 +270,63 @@ class InnerProduct(BinaryOperator):
                 solver.back(operand, shape)
 
 
+class CrossProduct(BinaryOperator):
+    """cross(a, b): two 3-vectors give a 3-vector."""
+
+    linearity = OpLinearity.MULTILINEAR
+
+    def result_shape(self, shapes, axes):
+        if shapes != ((3,), (3,)):
+            first, second = shapes
+            raise ShapeError(f"cross needs two 3-vectors, got {first} and {second}.")
+        return (3,)
+
+    def require_operands(self, operands, solver):
+        for operand in operands:
+            solver.back(operand, (3,))
+
+
+class TangentialPart(BinaryOperator):
+    """tangential(v, n): the part v - (v·n) n of a vector across the unit normal n."""
+
+    linearity = OpLinearity.MULTILINEAR
+
+    def result_shape(self, shapes, axes):
+        vector, normal = shapes
+        if len(normal) != 1 or vector != normal:
+            raise ShapeError(
+                f"tangential needs a vector of the normal's shape {normal}, got {vector}."
+            )
+        return vector
+
+    def infer_operands(self, operands, axes, target, solver):
+        solver.back(operands[0], target)
+
+
+class Transpose(Operator):
+    """transpose(A): the two axes of a matrix swapped."""
+
+    def result_shape(self, shapes, axes):
+        if len(shapes[0]) != 2:
+            raise ShapeError(f"transpose needs a matrix, got shape {shapes[0]}.")
+        return shapes[0][::-1]
+
+    def infer_operands(self, operands, axes, target, solver):
+        if len(target) != 2:
+            raise ShapeError(f"a transpose is a matrix, got {target}.")
+        solver.back(operands[0], target[::-1])
+
+
+class MatrixTrace(Operator):
+    """tr(A): the sum of the diagonal of a square matrix."""
+
+    def result_shape(self, shapes, axes):
+        shape = shapes[0]
+        if len(shape) != 2 or shape[0] != shape[1]:
+            raise ShapeError(f"tr needs a square matrix, got shape {shape}.")
+        return ()
+
+
 class ScalarFunction(Operator):
     """sin(u), exp(u), u**v: scalar arguments and a scalar result."""
 
@@ -378,6 +435,10 @@ class OperatorRegistry(Mapping[str, Operator]):
     mul = Product()
     dot = Contraction()
     inner = InnerProduct()
+    cross = CrossProduct()
+    tangential = TangentialPart()
+    transpose = Transpose()
+    tr = MatrixTrace()
     pow = ScalarFunction(2)
     exp = ScalarFunction()
     sin = ScalarFunction()

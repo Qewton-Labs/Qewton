@@ -46,11 +46,12 @@ qewton/equations/
     │   └── sets.py              # SetNode hierarchy (built_from), Partition, and every query about sets: is_subset, factors, boundary_of, sliced_axes, depends_on, ...
     ├── expr/
     │   ├── base.py              # Expr: structure, shape, free_axes, linearity and shape-inference hooks, each defined per node class
-    │   ├── leaves.py            # FunctionSymbol, Coord, Const, Normal, as_expr
+    │   ├── leaves.py            # FunctionSymbol, Coord, Const, Normal, Tangent (2D), as_expr
     │   ├── wrappers.py          # Restrict, Integral, Shift, Index
     │   ├── apply.py             # Apply: an operator from the registry applied to its arguments
-    │   ├── ops.py               # Operator classes (Gradient, Sum, ...) and the registry OPS (grad, div, dt, ...); ShapeError, AxisError
-    │   └── api.py               # user-facing helpers: grad, div, curl, lap, d, dt, dot, inner, sin, cos, exp (Eq goes in constraints.py)
+    │   ├── ops.py               # Operator classes (Gradient, Sum, ...) and the registry OPS (grad, div, dt, cross, transpose, tr, ...); ShapeError, AxisError
+    │   ├── monomials.py         # expand: an expression as a sum of monomials coef · scalar factors · core, to compare terms however they are written
+    │   └── api.py               # user-facing helpers: grad, div, curl, lap, d, dt, dot, inner, cross, transpose, tr, sym, identity, tangential, sin, cos, exp (Eq goes in constraints.py)
     ├── model/
     │   ├── constraints.py       # Relation, Constraint (sides, nodes, symbols, sets), PendingConstraint, Eq/Le/Ge/Complementary
     │   ├── problem.py           # Problem; checks the axes of each constraint
@@ -76,24 +77,24 @@ qewton/equations/
     │   ├── problem_overview.py  # overview(problem): coordinates, sets, functions
     │   ├── classification/      # what kind of problem it is (M4)
     │   │   ├── rows.py          # constraints with region, orders, component counts
+    │   │   ├── pairing.py       # the unknown each bulk equation determines (weighted assignment); used by counts, batch axes and the weak form
+    │   │   ├── traces.py        # which traces (order; full, normal, tangential) a condition fixes, its principal unknown, when a test trace vanishes
     │   │   ├── equations.py     # PDE type per equation, block types, saddle points
-    │   │   ├── conditions.py    # BC kinds, condition counts, transport note
-    │   │   ├── spaces.py        # first-guess function spaces
+    │   │   ├── conditions.py    # BC kinds (from the space), counts per unknown, transport and constant notes
+    │   │   ├── spaces.py        # FunctionSpace (L2, Hᵏ, H(div), H(curl)) and the first-guess space of each unknown
     │   │   ├── facts.py         # Fact(rule, subject, value, why, constraints)
     │   │   └── classify.py      # Classification, build_classification
     │   └── suggestions/             # method suggestions with rationale (M6): base.py (Rule, Suggestion, suggest), rules.py (built-in rules)
     ├── compile/
     │   ├── forms.py             # Measure, FormTerm, Residual, WeakProblem (M8)
     │   ├── by_parts.py          # integration-by-parts rules per operator (M8)
-    │   ├── pairing.py           # equations ↔ test functions (M8)
     │   ├── boundary.py          # boundary terms: essential, natural, Robin (M8)
     │   ├── compiler.py          # weak_form(task): strong form → WeakProblem (M8)
-    │   ├── ufl_export.py        # WeakProblem → UFL (FEniCS / Firedrake)
-    │   ├── samplers.py          # SetNode → point sampler (interior, boundary parts, slices)
-    │   ├── losses.py            # constraints / weak forms → PINN, VPINN, Deep Ritz losses
-    │   └── tensorize.py         # Problem + Task → heterogeneous graph tensors
-    ├── report.py                # human-readable summary (M6)
-    ├── fixtures.py              # canonical problems: Poisson, heat, wave, advection, Stokes, obstacle
+    │   ├── ufl_export.py        # (planned, M9) WeakProblem → UFL (FEniCS / Firedrake)
+    │   ├── samplers.py          # (planned, M10) SetNode → point sampler (interior, boundary parts, slices)
+    │   ├── losses.py            # (planned, M10) constraints / weak forms → PINN, VPINN, Deep Ritz losses
+    │   └── tensorize.py         # (planned, M11) Problem + Task → heterogeneous graph tensors
+    ├── fixtures.py              # canonical problems: Poisson (also Neumann, periodic), heat, delay, wave, advection, Stokes, obstacle, transmission
 src/qewton/equations/tests/      # all tests live under the equations folder
 src/qewton/equations/notebooks/  # notebooks; import everything as `import qewton.equations as eq`
     └── test_<pass>.py           # golden tests per pass
@@ -405,13 +406,13 @@ As built so far (`analysis/structure/structure.py`): `derivative_orders(expr)`, 
 
 Also built: `decoupled_axes(task)`, which reports declared unknown input axes with no unknown derivative or nonlocal integral/shift coupling. These are candidate pointwise directions. `expr.linearity(unknowns)` (`none`/`linear`/`affine`/`nonlinear`, from `Operator.linearity`) and `split(task)`, which returns an operator part and a source part per constraint of the normalized problem. Terms are signed and tagged. A constraint is `linear` when no operator term is nonlinear (a linear operator plus a source). `batch_placement(task)` reports each varying function in the operator/source parts and whether it is affine there: the parameter must occur linearly and not be differentiated along one of its declared input axes. Thus `div(nu * grad(u, x), x)` is affine in spatially constant `nu`, but not in `nu(x)`. Varying sets affect geometry and do not appear in this expression-level report.
 
-- **Inherited batch axes.** `inherited_batch_axes(task)` propagates a varying function or set axis across constraints sharing unknowns. Set dependencies include products, boundaries, and sibling parts of a partition; sets used by restrictions and integrals are considered too. `Signature.inherited_batch` displays the result separately from a symbol's own varying axis.
+- **Inherited batch axes.** `inherited_batch_axes(task)` propagates a varying function or set axis along the dependence of the unknowns: an axis seeds the unknown each constraint it occurs in determines (its partner, or the principal unknown of a condition), and passes on to the unknowns whose constraints use that one. A conductivity in a heat equation reaches the flow only if the temperature enters the flow equations. Set dependencies include products, boundaries, and sibling parts of a partition; sets used by restrictions and integrals are considered too. `Signature.inherited_batch` displays the result separately from a symbol's own varying axis.
 
 - **Derivative orders.** For each (constraint, unknown) pair, the maximum order per axis, accumulated through differential operators while walking the tree.
 - **Operator/source split.** Expand top-level sums. Terms that depend on unknowns form the operator part; the rest form the source part.
 - **Linearity.** Classify each term as linear, affine or nonlinear in the unknowns, using `Operator.linearity` (`expr.linearity(unknowns)`).
 - **Batch placement.** Record whether each batched symbol appears in the operator part or only in the source part, and whether it enters affinely (term = θ(μ) · term′, where term′ does not depend on μ). A symbol with no spatial axes can be pulled out of `div`, `grad` and `lap`. That rule is what makes `div(nu * grad(u, x), x)` affine, so the structure pass must state it explicitly.
-- **Coupling graph.** `analysis/structure/coupling.py` builds a bipartite graph between scalar equation components and scalar unknown components. Edges mean an unknown occurs in a constraint. Since expressions do not yet select vector components, vector equations are conservatively connected to every component of each occurring unknown. A deterministic augmenting-path maximum matching reports unmatched rows and columns; it is a structural count/coupling check, not a well-posedness proof. Matched equation/unknown pairs induce a directed dependency graph whose strongly connected components are returned in topological order. Unmatched nodes are not included in blocks. This avoids adding a graph dependency. The Stokes fixture omits boundary conditions and exists to demonstrate the velocity-pressure saddle-point block.
+- **Coupling graph.** `analysis/structure/coupling.py` builds a bipartite graph between scalar equation components and scalar unknown components. Edges mean an unknown occurs in a constraint. Since expressions do not yet select vector components, vector equations are conservatively connected to every component of each occurring unknown. A deterministic augmenting-path maximum matching reports unmatched rows and columns; it is a structural count/coupling check, not a well-posedness proof. Matched equation/unknown pairs induce a directed dependency graph whose strongly connected components are returned in topological order. Unmatched nodes are not included in blocks. A condition on an interface couples the unknowns it relates both ways, so two subdomains joined by interface conditions form one block. This avoids adding a graph dependency. The Stokes fixture omits boundary conditions and exists to demonstrate the velocity-pressure saddle-point block.
 - **Coupling diagram.** `coupling_diagram(task)` (data in `printing/diagram.py`) extends the graph with data functions (fixed/varying), the sets each equation is posed on and each unknown is defined on, and the coordinates the sets live in; `plot_coupling(task)` draws it in five columns (equations, unknowns, data, sets, coordinates).
 - **Decoupled axes.** `decoupled_axes(task)` reports coordinates declared on unknowns with no unknown derivative, integral coupling, or shift along them. These are candidate pointwise directions (including quasi-static time); batch parallelism is reported separately in M5.
 
@@ -427,16 +428,17 @@ Built (M4): `classify(task)` returns a `Classification` of `Fact`s, each with it
 - Subdomains and interfaces: a `Part` of a domain carries bulk equations, and `Interface(first, second)` is their common boundary (normal from first to second). A problem declares its interfaces with `Problem(interfaces=...)`. Write one-sided traces and jumps with `trace(u, gamma, side)` and `jump(u, gamma)`. Each declared interface needs as many value conditions (INTERFACE_VALUE) and flux conditions (INTERFACE_FLUX) as the second-order unknowns on its two sides have components, else a warning. Not checked: that the parts really touch, that the partition covers the domain with equations, and that the flux uses the matching coefficient.
 - Function spaces are the first guess described below, from the strong form. The weak form (M8) replaces them.
 
-- **PDE type** (heuristics, to be extended):
-  - order 2 in space, no time derivative: elliptic candidate
-  - order 1 in time, order 2 in space: parabolic
-  - order 2 in time, order 2 in space: hyperbolic (wave type)
-  - order 1 in time, order 1 in space, no second-order terms: hyperbolic (transport)
-  - order 0: algebraic / pointwise
+- **PDE type** (heuristics, to be extended), for time order t and even space order s = 2m:
+  - t = 0: elliptic (Poisson, biharmonic, polyharmonic); s = 1 first-order stationary
+  - t = 1: parabolic (heat, Cahn–Hilliard, Swift–Hohenberg); s = 1 hyperbolic (transport)
+  - t = 2, s = 2: hyperbolic (wave); t = 2 with s ≥ 4 and t = 1 with odd s ≥ 3: dispersive (beams, plates in time, KdV)
+  - s = 0: algebraic / pointwise, or ODE with t > 0
   - a coupled system with a zero diagonal block: saddle point
-- **BC kinds.** `Restrict(u)` is essential (Dirichlet). `Restrict` of a derivative is natural (Neumann). Both in one condition is Robin.
-- **Counts.** For a second-order elliptic problem, every boundary point gets one condition per scalar component of the unknown (Dirichlet on a d-vector is d conditions), so the parts of the `Partition` must be covered per component. For order k in time, k initial conditions are needed. Hyperbolic problems need inflow information, which is flagged.
-- **Function spaces** per unknown, from the weak form (§7.1), not from which operators appear. Integration by parts decides: p in ∇p·v only needs L², so Stokes has u ∈ H¹ and p ∈ L². The operator-based rule below is only a first guess: grad gives H¹, div only gives H(div), curl gives H(curl), none gives L².
+- **Traces and the principal unknown** (`traces.py`). A trace of u has an order and a kind: FULL (u, ∇u, Δu), NORMAL (u·n, ∂ₙu) or TANGENTIAL (n×u), read from the path to u. A condition is about its principal unknown, the one with the highest-order trace; among equal orders the one that stands alone in more monomials (d₁∂ₙc₁ makes ∂ₙ((d₁ + a c₂)c₁) = 0 a condition on c₁).
+- **BC kinds**, from the function space of the principal unknown (`FunctionSpace.is_essential`): for Hᵏ the traces of order < k are essential, for H(div) the normal trace, for H(curl) the tangential one, for L2 none. A condition whose terms (as written) are all essential is Dirichlet, all natural Neumann, both Robin; other unknowns in it are coupling data. So ∂ₙu is essential for the biharmonic, a pressure in L2 never is (a traction is Neumann), and ∂ₙ(c³ − ε²Δc) = 0 is natural (one flux, lower-order traces inside it).
+- **Counts**, per unknown and boundary part: as many conditions as the space has essential trace components (`FunctionSpace.conditions`: k per component for Hᵏ, one for H(div), d − 1 for H(curl), none for L2 or transport). A condition counts for its principal unknown with its components, n×u as d − 1. A complementarity is one condition, and an inequality that is one of its sides (or a product equality a·b = 0 of two such sides) belongs to it. Interfaces: value and flux conditions for unknowns on both sides, any kind for one-sided unknowns together. Initial data: orders below the time order of the unknown in its paired equation, so a quasi-static displacement in Biot needs none; other orders are surplus. One fact per part with the totals, a warning per unknown that does not match.
+- **Constants.** An unknown that only appears differentiated, in no time derivative and in no condition that fixes its value, gets a note that it is determined at most up to a constant (pure Neumann problems, the pressure of an enclosed flow).
+- **Function spaces** per unknown, from the weak form (§7.1), not from which operators appear. Integration by parts decides: p in ∇p·v only needs L², so Stokes has u ∈ H¹ and p ∈ L². The operator-based rule below is only a first guess: grad gives H¹, div only gives H(div), curl gives H(curl), none gives L², j ≥ 2 remaining derivatives give Hʲ. First-order systems take the dual mixed form: a scalar that only enters as ∇p next to a divergence of another unknown is in L² (mixed Darcy: u ∈ H(div), p ∈ L²).
 
 ### 6.6 suggest
 
@@ -472,9 +474,9 @@ The strong-form `Problem` stays the single source of truth. Everything in this s
 
 **As built (M8).** `weak_form(task) -> WeakProblem` in `compile/`. Differences from the sketch below:
 - No `TestFunction` node: a test function is a plain `FunctionSymbol` `v_<name>` (shape of the unknown, spatial inputs only), kept in `WeakProblem.tests`. The types `Measure`, `FormTerm(sign, integrand, measure)` and `Residual` are in `compile/forms.py`; there is no `Integral` node for the form.
-- Pairing (`pairing.py`) is a bipartite matching on component counts, preferring unknowns that appear in the equation; equations on subdomains of one domain with the same unknowns share a partner.
-- Integration by parts (`by_parts.py`) uses a rule per operator (`div`, `grad` with scalar operand) and cuts until every unknown is within the order of its first-guess space (`classify`). A scalar factor without unknowns moves onto the test function first; a constant one is pulled back out.
-- Boundary terms (`boundary.py`) are handled per region (partition part, periodic part, or the whole boundary): periodic parts cancel, Dirichlet on the paired unknown drops the term, Neumann and Robin substitute the flux when the condition contains it with one common sign ratio, anything else stays raw with a warning.
+- Pairing (`analysis/classification/pairing.py`) is a weighted assignment on component counts: an unknown that appears beats one that does not, its evolution equation (with ∂ₜ of it) beats the others, then higher spatial order, then, for a multiplier, the domain it lives on. It is solved exactly (Hungarian method), so it does not depend on names. Equations on subdomains of one domain with the same unknowns share a partner.
+- Integration by parts (`by_parts.py`) uses a rule per operator (`div`, `grad` with scalar operand, `d` along a spatial coordinate, `curl` of a 3-vector, whose interior term keeps its sign) and cuts until every unknown is within the order of its first-guess space (`classify`). The operand of a derivative is cut whole (it is the flux, data and coupling terms included). A scalar factor moves onto the test function first; a constant one is pulled back out; a factor with unknowns (M(c), c in c Δu) only if the result stays within the spaces. Each rule says which trace of the test function its boundary integral needs: full (div, ∂ᵢ), normal (∇p), tangential (curl).
+- Boundary terms (`boundary.py`) are handled per region (partition part, periodic part, or the whole boundary): periodic parts cancel; a piece is dropped where the essential equality conditions make the test trace it needs vanish (`traces.vanishes`: u = 0 alone keeps `∮ Δu ∂ₙv`, ∂ₙu = 0 drops it; u·n = 0 drops `∮ p v·n` but not the viscous piece; n×u = 0 drops the curl piece). The rest is written as monomials (`expr/monomials.py`) and grouped by test function; a natural or Robin equality replaces the monomials that are k times some of its own, for one scalar k, by −k times its other terms (as written). So coefficients inside or outside the derivative, conditions on Γ × I, a traction with its pressure part and fluxes split into several terms all match; when k holds a coefficient (∂ₙu = h for the flux ν∂ₙu) a note says so. A flux `p n` may also match a condition on p, tested with `v·n`. Where u·n = 0 makes the test function tangential (slip wall, roller), a piece `∮ F·v` is matched as `∮ tangential(F)·v`, and in 2D as `∮ (F·τ)(v·τ)`; the pressure part of a traction drops out (n·τ = 0), so a slip condition written with `tangential(σn, Γ)` or `(σn)·τ` states the rest. Inequality conditions are never used as equalities. What no condition states stays raw with a warning.
 - `essential`, `periodic` and `constraints` (initial, global) stay next to the form. The final spaces are read from the derivatives left in the form.
 - Not compiled yet, reported as errors: inequalities, interface conditions (and so integration by parts on subdomains), equations in time only. Not done: the energy functional `J`, the symmetry check, a mixed formulation, an explicit pairing override.
 
@@ -616,9 +618,9 @@ Suggestions
 
 | # | Content | Done when |
 |---|---|---|
-| M1 | Geometry, expressions, constraints, pretty printer | Poisson and heat fixtures build and print |
-| M2 | Task (roles, batch axes), validate, normalize, infer; signature report (the axis pre-pass was dropped; signatures use `evaluated_on`) | golden tests for signatures and shapes pass |
-| M3 | structure: orders, split, linearity, batch placement, coupling graph, inherited batches, decoupled axes | Stokes graph shows the saddle-point block; signatures propagate batch axes; pointwise directions are detected |
+| M1 ✅ | Geometry, expressions, constraints, pretty printer | Poisson and heat fixtures build and print |
+| M2 ✅ | Task (roles, batch axes), validate, normalize, infer; signature report (the axis pre-pass was dropped; signatures use `evaluated_on`) | golden tests for signatures and shapes pass |
+| M3 ✅ | structure: orders, split, linearity, batch placement, coupling graph, inherited batches, decoupled axes | Stokes graph shows the saddle-point block; signatures propagate batch axes; pointwise directions are detected |
 | M4 ✅ | classify: PDE type, BC kinds and counts, function spaces | wave, advection, Stokes and obstacle fixtures classified correctly |
 | M5 ✅ | Batched reporting (parameter axes; batch placement is in M3) | worked example (Section 8) reports the batch correctly |
 | M6 ✅ | suggest and report with rationale | every suggestion lists its evidence |
@@ -635,7 +637,7 @@ Suggestions
 ## 10. Open questions
 
 **Decided after review:**
-- Time lifting uses a syntactic pre-pass (§6.0), not inferred signatures.
+- Time lifting uses `Expr.free_axes` directly, not inferred signatures; the planned axis pre-pass was dropped (§6.0).
 - No set union is needed for the axis checks. Signatures use unions of axis sets. Closure is not needed in M1–M6.
 - Coordinates are plain `Variable`s. Their equality is `Variable`'s name-based rule, so inside one problem `x` means the same x everywhere. The kind comes from `Problem(time=...)` and the Task.
 - The symbolic package is parallel to the numeric code. M1–M6 reuse nothing.
@@ -659,7 +661,7 @@ The questions below are still open.
 - Time is declared on the problem (`Problem(time=t)`), not inferred and not a role. Mathematically t is just another independent variable. The analysis treats it specially because it is the evolution direction: classification (time versus space derivative order), initial conditions (slices in time), time lifting, and time stepping all depend on it. Steady problems have `time=None`.
 - The package exports its user-facing names, so notebooks use `import qewton.equations as eq`. Notebooks live in `equations/notebooks/`.
 - Integration-by-parts policy: primal by default, but when should the compiler offer a mixed formulation (flux as an extra unknown in H(div)) or DG (for transport)?
-- Natural BCs written as ∂ₙu although the operator's flux is ν∂ₙu: fix automatically by multiplying with the coefficient, or always ask?
+- Resolved: natural BCs written as ∂ₙu although the operator's flux is ν∂ₙu are multiplied by the coefficient automatically, with an info note.
 - Trained models depend on the vocabulary ids. How should new operators be handled without retraining: a reserved "unknown op" id, or op embeddings computed from features such as order and linearity?
 - Which function encoder for data functions: values at fixed sensor points, Fourier coefficients, or a small neural field?
 
@@ -671,7 +673,6 @@ The questions below are still open.
 - **Coupled functions and roles:** a function coupled to a varying one is not marked varying in its `role`, only through `inherited_batch`.
 - **Coupling diagram:** data functions are not linked to sets or coordinates in the picture (a fixed `f(x)` may depend on x). Edges that skip a column pass behind nodes; curved edges or dropping equation-to-set edges are options if it gets too busy.
 - **Deferred analysis features:** symbolic periods, batch lifting, distributed and state-dependent delays, partition coverage, mesh-versus-set checks.
-- **Fixtures to add:** wave, advection, obstacle.
 
 ---
 

@@ -51,11 +51,11 @@ Classification
   blocks:
     u: elliptic  (dominant type of equations 1)
   conditions:
-    u|_{Gamma_D} − g = 0 on Gamma_D: Dirichlet  (the unknown terms contain Dirichlet data)
-    dot((nu·∇_x u)|_{Gamma_N}, n_{∂Omega}) − h = 0 on Gamma_N: Neumann  (the unknown terms contain Neumann data)
+    u|_{Gamma_D} − g = 0 on Gamma_D: Dirichlet  (it states essential traces of u in H1)
+    dot((nu·∇_x u)|_{Gamma_N}, n_{∂Omega}) − h = 0 on Gamma_N: Neumann  (it states natural traces of u in H1)
   counts:
-    Gamma_D: (1, 1)  (1 given, 1 needed)
-    Gamma_N: (1, 1)  (1 given, 1 needed)
+    Gamma_D: (1, 1)  (1 given, 1 needed for u)
+    Gamma_N: (1, 1)  (1 given, 1 needed for u)
   function spaces:
     u: H1  (derivatives left after moving half the equation order to the test function)
 Suggestions

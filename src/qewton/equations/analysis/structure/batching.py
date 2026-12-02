@@ -25,7 +25,12 @@ from qewton.equations.model.task import Task
 
 
 class BatchMode(Enum):
+    """How a parameter enters: only the source, the operator (affinely or not), an
+    inequality (an obstacle or a bound, which moves the active set), the geometry,
+    or nothing."""
+
     SOURCE_ONLY = "source only"
+    INEQUALITY = "inequality"
     OPERATOR_AFFINE = "operator, affine"
     OPERATOR_NONLINEAR = "operator, not separable"
     GEOMETRY = "geometry"
@@ -84,6 +89,8 @@ def _function_mode(placements: tuple[BatchPlacement, ...]) -> BatchMode:
     operator = [p for p in placements if p.part == "operator"]
     if not placements:
         return BatchMode.UNUSED
+    if any(p.inequality for p in placements):
+        return BatchMode.INEQUALITY
     if not operator:
         return BatchMode.SOURCE_ONLY
     if all(p.affine for p in operator):

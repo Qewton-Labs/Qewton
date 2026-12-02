@@ -17,14 +17,18 @@ of the facts: those are for display.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from qewton.equations.diagnostics import Diagnostic
 from qewton.equations.analysis.classification.conditions import (
+    ConditionData,
     ConditionKind,
+    Context,
     boundary_counts,
+    condition_data,
     condition_kinds,
+    constant_notes,
     initial_counts,
     interface_counts,
     transport_notes,
@@ -48,10 +52,11 @@ class Classification:
     """The classification of a task, as facts grouped by what they are about.
 
     `equations` holds the PDE type of each bulk equation and `relations` the relation
-    of each bulk inequality or complementarity. `blocks` holds the type of each
-    coupled block, `conditions` the kind of each condition that is not a bulk
-    equation, `counts` the given and needed condition counts, and `spaces` a first
-    guess of the function space of each unknown.
+    of each inequality or complementarity. `blocks` holds the type of each coupled
+    block, `conditions` the kind of each condition that is not a bulk equation,
+    `counts` the given and needed condition counts, and `spaces` a first guess of the
+    function space of each unknown. `condition_data` holds the traces and the
+    principal unknown of every condition, for the compilers.
     """
 
     equations: tuple[Fact, ...]
@@ -61,6 +66,7 @@ class Classification:
     counts: tuple[Fact, ...]
     spaces: tuple[Fact, ...]
     diagnostics: tuple[Diagnostic, ...]
+    condition_data: tuple[ConditionData, ...] = ()
 
     @property
     def pde_types(self) -> frozenset[PdeType]:
@@ -99,30 +105,49 @@ class Classification:
 
 def build_classification(
     problem: Problem,
-    unknowns: Iterable[FunctionSymbol],
     rows: tuple[Row, ...],
     graph: CouplingGraph,
+    sizes: Mapping[FunctionSymbol, int],
+    partner: Mapping[int, FunctionSymbol],
 ) -> Classification:
     """Classify the equations, conditions and unknowns of a normalized problem.
 
-    `rows` are the rows of `problem` (see `build_rows`) and `graph` its coupling graph.
+    `rows` are the rows of `problem` (see `build_rows`), `graph` its coupling graph,
+    `sizes` the number of components of each unknown and `partner` the unknown each
+    bulk equation is paired with (see `pairing`).
     """
     equations = equation_types(rows, problem.time)
-    boundary_facts, boundary_notes = boundary_counts(rows, problem, graph)
-    initial_facts, initial_notes = initial_counts(rows, problem, graph)
-    conditions = condition_kinds(rows, problem, frozenset(unknowns))
-    interface_facts, interface_notes = interface_counts(
-        rows, problem, graph, by_constraint(conditions)
-    )
+    spaces = function_spaces(rows, problem.time)
+    space_of = {f.subject: f.value for f in spaces}
+    context = Context(problem, rows, space_of, sizes)  # type: ignore[arg-type]
+    data = condition_data(context)
+    counts, notes = _counts(data, context, partner)
     return Classification(
         equations=equations,
         relations=relations(rows),
         blocks=block_types(rows, graph, by_constraint(equations)),
-        conditions=conditions,
-        counts=boundary_facts + interface_facts + initial_facts,
-        spaces=function_spaces(rows, problem.time),
-        diagnostics=boundary_notes
-        + interface_notes
-        + initial_notes
-        + transport_notes(equations, rows, problem),
+        conditions=condition_kinds(data, context),
+        counts=counts,
+        spaces=spaces,
+        diagnostics=notes
+        + transport_notes(equations, rows, problem)
+        + constant_notes(data, context),
+        condition_data=data,
+    )
+
+
+def _counts(
+    data: tuple[ConditionData, ...],
+    context: Context,
+    partner: Mapping[int, FunctionSymbol],
+) -> tuple[tuple[Fact, ...], tuple[Diagnostic, ...]]:
+    """The boundary, interface and initial counts, and their warnings."""
+    found = (
+        boundary_counts(data, context),
+        interface_counts(data, context),
+        initial_counts(context, partner),
+    )
+    return (
+        tuple(f for facts, _ in found for f in facts),
+        tuple(n for _, notes in found for n in notes),
     )

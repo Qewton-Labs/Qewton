@@ -12,7 +12,7 @@ from qewton.equations.analysis.prepare.infer import constraint_shape
 from qewton.equations.analysis.structure.structure import Orders, constraint_orders
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.expr.wrappers import Restrict
+from qewton.equations.expr.wrappers import Integral, Restrict
 from qewton.equations.geometry.sets import (
     Interface,
     SetNode,
@@ -54,16 +54,49 @@ def _set_region(parts: tuple[SetNode, ...]) -> Region | None:
     return next((r for r, test in tests if any(test(p) for p in parts)), None)
 
 
-def _region(constraint: Constraint, time: Variable | None, unknowns: frozenset) -> Region:
+def _only_integrated(expr: Expr, unknowns: frozenset) -> bool:
+    """Whether every unknown in `expr` sits inside an integral."""
+    if isinstance(expr, Integral):
+        return True
+    if isinstance(expr, FunctionSymbol):
+        return expr not in unknowns
+    return all(_only_integrated(c, unknowns) for c in expr.children())
+
+
+def _time_factor(on: SetNode | None, time: Variable | None) -> SetNode | None:
+    """The factor of a set that carries the time coordinate."""
+    if time is None:
+        return None
+    return next((f for f in factors(on) if time in f.axes), None)
+
+
+def _region(
+    constraint: Constraint,
+    time: Variable | None,
+    unknowns: frozenset,
+    evolution: frozenset,
+) -> Region:
+    """Where the constraint acts; `evolution` holds the time sets of the equations."""
     on = constraint.on
     if on is None:
         return Region.GLOBAL
     shown = _set_region(factors(on))
     if shown is not None:
         return shown
-    # The history of a delay equation: a time interval where u itself is prescribed.
-    history = time is not None and on.axes == frozenset({time})
-    if history and all(_only_restricted(s, on, unknowns) for s in constraint.sides):
+    sides = constraint.sides
+    if any(s.contains(unknowns) for s in sides) and all(
+        _only_integrated(s, unknowns) for s in sides
+    ):
+        # A functional of the unknowns, such as a total mass, at each time.
+        return Region.GLOBAL
+    # The history of a delay equation: u itself prescribed on a time set before the
+    # interval the equations hold on, alone or times a spatial domain.
+    held = _time_factor(on, time)
+    if (
+        held is not None
+        and held not in evolution
+        and all(_only_restricted(s, on, unknowns) for s in sides)
+    ):
         return Region.INITIAL
     return Region.BULK
 
@@ -98,10 +131,17 @@ def build_rows(
     is the number of scalar equations its constraint stands for.
     """
     unknowns = frozenset(unknowns)
+    time = problem.time
+    evolution = frozenset(
+        _time_factor(c.on, time)
+        for c in problem.constraints
+        if not all(_only_restricted(s, c.on, unknowns) for s in c.sides)  # type: ignore
+        and _time_factor(c.on, time) is not None
+    )
     result = []
     for index, constraint in enumerate(problem.constraints):
         orders = {s: o for s, o in constraint_orders(constraint).items() if s in unknowns}
         count = prod(constraint_shape(constraint, shapes))
-        region = _region(constraint, problem.time, unknowns)
+        region = _region(constraint, time, unknowns, evolution)
         result.append(Row(index, constraint, region, orders, count))
     return tuple(result)

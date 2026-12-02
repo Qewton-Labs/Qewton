@@ -8,6 +8,7 @@ from math import prod
 
 from qewton.equations.analysis.prepare.infer import constraint_shape
 from qewton.equations.expr.leaves import FunctionSymbol
+from qewton.equations.geometry.sets import interface_of
 from qewton.equations.model.constraints import Constraint
 from qewton.equations.model.problem import Problem
 
@@ -228,6 +229,22 @@ def _incidence(
     return incidence, tuple(edges)
 
 
+def _interface_links(
+    constraints: tuple[Constraint, ...],
+    unknowns: tuple[UnknownNode, ...],
+    unknown_set: frozenset[FunctionSymbol],
+) -> list[tuple[UnknownNode, ...]]:
+    """The unknown components related by each condition on an interface."""
+    links = []
+    for constraint in constraints:
+        if interface_of(constraint.on) is None:
+            continue
+        symbols = _symbols(constraint, unknown_set)
+        if len(symbols) > 1:
+            links.append(tuple(node for node in unknowns if node.symbol in symbols))
+    return links
+
+
 def _maximum_matching(
     equations: tuple[EquationNode, ...],
     incidence: dict[EquationNode, tuple[UnknownNode, ...]],
@@ -277,9 +294,15 @@ def _blocks(
     matching: tuple[tuple[EquationNode, UnknownNode], ...],
     incidence: dict[EquationNode, tuple[UnknownNode, ...]],
     matched_unknowns: set[UnknownNode],
+    links: list[tuple[UnknownNode, ...]],
 ) -> tuple[CouplingBlock, ...]:
     equation_for = {unknown: equation for equation, unknown in matching}
     adjacency = _matched_adjacency(matching, incidence, matched_unknowns)
+    # An interface condition couples the unknowns it relates both ways.
+    for linked in links:
+        members = [node for node in linked if node in matched_unknowns]
+        for node in members:
+            adjacency[node].update(m for m in members if m != node)
     ordered = tuple(node for node in unknowns if node in matched_unknowns)
     return _strong_components(ordered, adjacency, equation_for)
 
@@ -297,7 +320,9 @@ def build_coupling_graph(
     Matching uses a deterministic augmenting-path algorithm. For the block ordering,
     each matched equation is paired with its matched unknown; an incidence to another
     matched unknown becomes a directed edge between the two unknowns. Unmatched rows
-    and columns are reported separately and are excluded from blocks.
+    and columns are reported separately and are excluded from blocks. A condition on
+    an interface couples the unknowns it relates in both directions, so the unknowns
+    of two subdomains joined by interface conditions form one block.
     """
     equation_nodes, unknown_nodes = _nodes(problem.constraints, unknowns, shapes)
     incidence, edges = _incidence(
@@ -316,7 +341,13 @@ def build_coupling_graph(
         unknown_nodes,
         edges,
         matching,
-        _blocks(unknown_nodes, matching, incidence, matched_unknowns),
+        _blocks(
+            unknown_nodes,
+            matching,
+            incidence,
+            matched_unknowns,
+            _interface_links(problem.constraints, unknown_nodes, frozenset(unknowns)),
+        ),
         unmatched_equations,
         unmatched_unknowns,
     )

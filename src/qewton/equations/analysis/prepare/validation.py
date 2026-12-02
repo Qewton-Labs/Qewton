@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
+from qewton.config.variables import Variable
+
 from qewton.equations.expr.apply import Apply
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import Const
@@ -33,6 +35,7 @@ from qewton.equations.expr.ops import OPS, ShapeError
 from qewton.equations.geometry.sets import (
     Interface,
     Product,
+    SetNode,
     factors,
     set_free_axes,
     sliced_axes,
@@ -65,7 +68,11 @@ def _nodes(problem: Problem) -> Iterator[tuple[Constraint, Expr]]:
 
 
 def _partitions(problem: Problem) -> Found:
-    held_on = {constraint.on for constraint in problem.constraints}
+    held_on = {f for constraint in problem.constraints for f in factors(constraint.on)}
+    # A periodic condition, held on one side, constrains the other side too.
+    for declaration in problem.periodic:
+        if {declaration.first, declaration.second} & held_on:
+            held_on |= {declaration.first, declaration.second}
     for partition in problem.partitions:
         if not partition.parts:
             yield error("A partition needs at least one part.", partition)
@@ -106,7 +113,7 @@ def _periodic(problem: Problem) -> Found:
         shifts = [
             node
             for constraint, node in _nodes(problem)
-            if constraint.on in sides
+            if sides & set(factors(constraint.on))
             and isinstance(node, Shift)
             and node.axis.whole == axis
         ]
@@ -178,9 +185,19 @@ def _delays(problem: Problem) -> Found:
     if not delays:
         return
     held_on = {c.on for c in problem.constraints if c.on is not None}
-    intervals = {s for s in held_on if time in set_free_axes(s)}
     slices = {s for s in held_on if time in sliced_axes(s)}
-    if len(intervals) < 2:
+    # The history is given on a time set other than the ones the delay equations
+    # hold on (I for an equation on I or Omega x I, H for its history on H or
+    # Omega x H).
+    equations = {_time_factor(c.on, time) for c, _ in delays}
+    history = {
+        factor
+        for s in held_on
+        if (factor := _time_factor(s, time)) is not None
+        and time in set_free_axes(factor)
+        and factor not in equations
+    }
+    if not history:
         yield warning(
             "A delay equation needs history on an interval before the start, as "
             "its own constraint.",
@@ -192,6 +209,10 @@ def _delays(problem: Problem) -> Found:
             "has to be given on an interval.",
             s,
         )
+
+
+def _time_factor(on: SetNode | None, time: Variable) -> SetNode | None:
+    return next((f for f in factors(on) if time in f.axes), None)
 
 
 def _is_advance(shift: Shift) -> bool:

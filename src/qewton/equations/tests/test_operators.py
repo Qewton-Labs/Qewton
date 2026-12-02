@@ -3,8 +3,10 @@ import pytest
 from qewton.config.variables import Variable
 from qewton.equations.expr.apply import Apply
 from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol
+from qewton.equations.expr.api import identity, sym, tr
 from qewton.equations.expr.ops import (
     OPS,
+    OpLinearity,
     OperatorRegistry,
     ScalarFunction,
     ShapeError,
@@ -234,3 +236,50 @@ class TestCoordinateOperands:
         assert isinstance(product, Variable)
         assert product.dim == 3
         assert x + t == x * t
+
+
+class TestTensorOperators:
+    """transpose, tr, cross and the helpers sym and identity built on them."""
+
+    m = FunctionSymbol(Variable("m", dim=(2, 3)), x)
+    a = FunctionSymbol(Variable("a", dim=3), y3)
+    s = FunctionSymbol(Variable("s", dim=1), x)
+
+    def test_registered(self):
+        assert all(name in OPS for name in ("transpose", "tr", "cross"))
+
+    def test_transpose_swaps_the_axes(self):
+        assert OPS.transpose(self.m).shape == (3, 2)
+
+    def test_transpose_needs_a_matrix(self):
+        with pytest.raises(ShapeError):
+            _ = OPS.transpose(OPS.grad(self.s, x)).shape
+
+    def test_trace_of_a_square_matrix_is_a_scalar(self):
+        assert OPS.tr(OPS.grad(OPS.grad(self.s, x), x)).shape == ()
+
+    def test_trace_needs_a_square_matrix(self):
+        with pytest.raises(ShapeError):
+            _ = OPS.tr(self.m).shape
+
+    def test_cross_of_3_vectors(self):
+        assert OPS.cross(self.a, self.a).shape == (3,)
+
+    def test_cross_rejects_2_vectors(self):
+        with pytest.raises(ShapeError):
+            _ = OPS.cross(OPS.grad(self.s, x), OPS.grad(self.s, x)).shape
+
+    def test_linearity(self):
+        assert OPS.transpose.linearity is OpLinearity.LINEAR
+        assert OPS.tr.linearity is OpLinearity.LINEAR
+        assert OPS.cross.linearity is OpLinearity.MULTILINEAR
+
+    def test_sym_and_identity_build_a_strain_stress(self):
+        w = FunctionSymbol(Variable("w", dim=3), y3)
+        strain = sym(OPS.grad(w, y3))
+        stress = 2 * strain + tr(strain) * identity(3)
+        assert stress.shape == (3, 3)
+        assert OPS.div(stress, y3).shape == (3,)
+
+    def test_identity_is_a_constant(self):
+        assert identity(2) == Const(((1.0, 0.0), (0.0, 1.0)))

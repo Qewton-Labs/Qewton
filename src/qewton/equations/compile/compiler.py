@@ -15,15 +15,18 @@ from functools import reduce
 
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic, error, warning
-from qewton.equations.analysis.classification.conditions import ConditionKind
+from qewton.equations.analysis.classification.conditions import (
+    ConditionData,
+    ConditionKind,
+    spatial_dim,
+)
 from qewton.equations.analysis.classification.rows import Region, Row
-from qewton.equations.analysis.classification.spaces import FunctionSpace, highest_order
+from qewton.equations.analysis.classification.spaces import FunctionSpace
 from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.analysis.structure.structure import derivative_orders
 from qewton.equations.compile.boundary import BoundaryContext, Condition, boundary_terms
 from qewton.equations.compile.by_parts import Cutter, Pieces
 from qewton.equations.compile.forms import FormTerm, Measure, Residual, WeakProblem
-from qewton.equations.compile.pairing import pair
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.ops import Shape
 from qewton.equations.geometry.coordinates import coordinate_factors
@@ -62,16 +65,18 @@ class _Setup:
     tests: dict[FunctionSymbol, FunctionSymbol]
     cutter: Cutter
     conditions: tuple[Condition, ...]
+    partner: dict[int, FunctionSymbol]
 
 
 def _conditions(
-    table: tuple[Row, ...], kinds: dict[int, ConditionKind], time: Variable | None
+    data: tuple[ConditionData, ...], time: Variable | None
 ) -> tuple[Condition, ...]:
+    """The boundary conditions, each with the part of the boundary it holds on."""
     found = []
-    for row in table:
-        part = spatial_domain(row.constraint.on, time)
-        if row.region is Region.BOUNDARY and part is not None and row.index in kinds:
-            found.append(Condition(row, kinds[row.index], part))
+    for item in data:
+        part = spatial_domain(item.row.constraint.on, time)
+        if item.row.region is Region.BOUNDARY and part is not None:
+            found.append(Condition(item, part))
     return tuple(found)
 
 
@@ -132,9 +137,14 @@ def _equation(
             boundary,
             regions,
             owner,
+            test,
+            math.prod(setup.cutter.shapes[owner]),
+            spatial_dim(owner, setup.problem.time),
             setup.conditions,
             frozenset(setup.unknowns),
             periodic,
+            dict(setup.cutter.shapes),
+            setup.problem.time,
         )
         extra, more = boundary_terms(pieces.boundary, context)
         terms += extra
@@ -159,13 +169,8 @@ def _final_spaces(
     spaces = {}
     for symbol, order in orders.items():
         guess = first.get(symbol, FunctionSpace.H1)
-        if order >= 2:
-            spaces[symbol] = FunctionSpace.H2
-        elif order == 1:
-            keep = guess in (FunctionSpace.H_DIV, FunctionSpace.H_CURL)
-            spaces[symbol] = guess if keep else FunctionSpace.H1
-        else:
-            spaces[symbol] = FunctionSpace.L2
+        keep = order == 1 and guess in (FunctionSpace.H_DIV, FunctionSpace.H_CURL)
+        spaces[symbol] = guess if keep else FunctionSpace.sobolev(order)
     return spaces
 
 
@@ -200,10 +205,10 @@ def _setup(ctx: AnalysisContext) -> _Setup:
     tests = {u: _test_function(u, shapes[u], time) for u in unknowns}
     shapes.update({tests[u]: shapes[u] for u in unknowns})
     first = ctx.classification.space_of
-    allowed = {u: highest_order(first.get(u, FunctionSpace.H1)) for u in unknowns}
+    allowed = {u: first.get(u, FunctionSpace.H1).highest_order for u in unknowns}
     cutter = Cutter(allowed, shapes, time)
-    kinds = ctx.classification.condition_kind_of
-    return _Setup(problem, unknowns, tests, cutter, _conditions(ctx.rows, kinds, time))
+    conditions = _conditions(ctx.classification.condition_data, time)
+    return _Setup(problem, unknowns, tests, cutter, conditions, dict(ctx.pairing))
 
 
 def _residuals(
@@ -212,9 +217,7 @@ def _residuals(
     equations = [
         r for r in table if r.region is Region.BULK and r.constraint.rel is Relation.EQ
     ]
-    shapes = setup.cutter.shapes
-    sizes = {u: math.prod(shapes[u]) for u in setup.unknowns}
-    partner = pair(equations, setup.unknowns, sizes, setup.problem.time)
+    partner = setup.partner
     residuals: list[Residual] = []
     notes: list[Diagnostic] = []
     for row in equations:

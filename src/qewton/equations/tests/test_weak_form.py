@@ -198,15 +198,18 @@ class TestBoundaryTerms:
         weak = poisson_with(lambda flux, u, alpha, h: Eq(h, flux))
         assert "- ∫ inner(h, v_u) ds(Gamma_N)" in residual_text(weak, "v_u")
 
-    def test_condition_that_is_not_the_flux_keeps_the_raw_term(self):
+    def test_condition_on_the_bare_derivative_is_scaled_by_the_coefficient(self):
+        # ∂ₙu = h states the flux ν∂ₙu of -div(ν∇u) once multiplied by ν: the
+        # boundary term -∮ ν∂ₙu v becomes -∮ ν h v, and a note says so.
         def bare_derivative(flux, u, alpha, h):
             x = Variable("x", dim=2)
             normal = Normal(Boundary(Domain("Omega", ambient=x)))
             return Eq(dot(Restrict(grad(u.expr, x), u.on), normal), h)
 
         weak = poisson_with(bare_derivative)
-        assert Severity.WARNING in severities(weak)
-        assert "dot((nu·∇_x u)|_{Gamma_N}, n_{∂Omega})" in residual_text(weak, "v_u")
+        assert severities(weak) == [Severity.INFO]
+        assert "multiplied by nu" in weak.diagnostics[0].message
+        assert "- ∫ inner(nu·h, v_u) ds(Gamma_N)" in residual_text(weak, "v_u")
 
     def test_dirichlet_on_both_parts(self):
         weak = poisson_with(lambda flux, u, alpha, h: Eq(u, h))

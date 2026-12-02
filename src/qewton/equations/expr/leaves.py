@@ -1,4 +1,5 @@
-"""The leaves of the expression tree: functions, coordinates, constants and normals."""
+"""The leaves of the expression tree: functions, coordinates, constants, and the
+normals and tangents of boundaries."""
 
 from __future__ import annotations
 
@@ -151,15 +152,16 @@ class Const(Expr):
 
 
 @dataclass(frozen=True)
-class Normal(Expr):
-    """The outward unit normal of a boundary, or of an interface (first to second)."""
+class FrameVector(Expr):
+    """A unit vector field of a boundary or interface `of`: its normal or tangent."""
 
     of: SetNode
 
     def __post_init__(self):
         if not has_normal(self.of):
             raise ValueError(
-                "A normal only exists on a boundary, a part of one, or an interface."
+                f"A {type(self).__name__.lower()} only exists on a boundary, a part of "
+                "one, or an interface."
             )
 
     def sets(self) -> tuple[SetNode, ...]:
@@ -168,7 +170,10 @@ class Normal(Expr):
     def _shape(self, shapes: SymbolShapes) -> Shape | None:
         axes = self.of.axes
         if len(axes) != 1:
-            raise ShapeError(f"A normal needs a single coordinate, got {len(axes)}.")
+            raise ShapeError(
+                f"A {type(self).__name__.lower()} needs a single coordinate, "
+                f"got {len(axes)}."
+            )
         (axis,) = axes
         dim = axis.dim
         if isinstance(dim, tuple):
@@ -177,6 +182,30 @@ class Normal(Expr):
 
     def _free_axes(self) -> Axes:
         return set_free_axes(self.of)
+
+
+@dataclass(frozen=True)
+class Normal(FrameVector):
+    """The outward unit normal of a boundary, or of an interface (first to second)."""
+
+
+@dataclass(frozen=True)
+class Tangent(FrameVector):
+    """The unit tangent of the boundary of a two-dimensional domain: the normal turned
+    counterclockwise, τ = (-n₂, n₁), so that the domain lies to the left.
+
+    In three dimensions a boundary has no single tangent; write the tangential part
+    of a vector with `tangential(v, boundary)` instead.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.shape not in (None, (2,)):
+            raise ShapeError(
+                f"A tangent vector exists on the boundary of a two-dimensional domain "
+                f"only, not in {self.shape}; use tangential(v, boundary) for the "
+                "tangential part of a vector."
+            )
 
 
 def as_expr(value: object) -> Expr:

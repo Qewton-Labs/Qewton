@@ -1,0 +1,249 @@
+"""Traces: what a boundary condition fixes, and what a boundary integral is tested with.
+
+A trace of an unknown u on a boundary has an order (how often u is differentiated)
+and a kind:
+
+- FULL: all components, e.g. u, ∇u or Δu restricted to the boundary;
+- NORMAL: the part along the normal, e.g. u·n, or ∂ₙu = ∇u·n for a scalar u;
+- TANGENTIAL: the part across it: n×u, tangential(u, n) = u - (u·n) n in any
+  dimension, or u·τ with the tangent τ of a two-dimensional domain.
+
+The kind of an occurrence of u in a condition is read from the path to it: inside
+`dot` or `inner` with the normal it is NORMAL; inside `cross` with the normal, `dot`
+or `inner` with the tangent, or `tangential` it is TANGENTIAL; else FULL. The
+outermost of these decides: in (σn)·τ the ·n is the direction of the derivative, and
+the condition is on the tangential components. Whether a trace is essential or
+natural is a question for the function space of u (`FunctionSpace.is_essential`).
+
+A condition is a sum of terms, as it is written. The principal occurrences of a term
+are those of highest derivative order: in (1 + c²)·∂ₙμ that is μ, and c is a
+coefficient; in ∂ₙ(c³ − ε²Δc) it is the third-order trace, and the lower-order traces
+belong to the same flux. The principal unknown of a condition is the one with the
+highest principal order; it is the unknown the condition is about. Separate terms of
+it, as in ∂ₙu + k u, are separate traces: that condition is Robin.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from enum import Enum
+
+from qewton.config.variables import Variable
+from qewton.equations.expr.apply import Apply
+from qewton.equations.expr.base import Expr
+from qewton.equations.expr.leaves import FrameVector, FunctionSymbol, Normal, Tangent
+from qewton.equations.expr.monomials import expand
+from qewton.equations.expr.ops import OPS
+from qewton.equations.analysis.structure.structure import signed_terms
+from qewton.equations.geometry.coordinates import coordinate_factors
+from qewton.equations.model.constraints import Constraint
+
+
+class TraceKind(Enum):
+    FULL = "full"
+    NORMAL = "normal"
+    TANGENTIAL = "tangential"
+
+
+@dataclass(frozen=True)
+class Occurrence:
+    """One occurrence of an unknown: its spatial derivative order and trace kind."""
+
+    symbol: FunctionSymbol
+    order: int
+    kind: TraceKind
+
+
+def _frame_kind(op, args: tuple) -> TraceKind | None:
+    """The trace kind an operator with a normal or tangent argument selects: u·n is
+    normal; n×u, u·τ and tangential(u, n) are tangential; None for other nodes."""
+    if op is OPS.tangential:
+        return TraceKind.TANGENTIAL
+    if op not in (OPS.dot, OPS.inner, OPS.cross):
+        return None
+    if any(isinstance(a, Tangent) for a in args) or (
+        op is OPS.cross and any(isinstance(a, Normal) for a in args)
+    ):
+        return TraceKind.TANGENTIAL
+    if any(isinstance(a, Normal) for a in args):
+        return TraceKind.NORMAL
+    return None
+
+
+def _walk(
+    expr: Expr,
+    unknowns: frozenset[FunctionSymbol],
+    time: Variable | None,
+    order: int,
+    kind: TraceKind,
+) -> Iterator[Occurrence]:
+    if isinstance(expr, FunctionSymbol):
+        if expr in unknowns:
+            yield Occurrence(expr, order, kind)
+        return
+    if isinstance(expr, Apply):
+        args = expr.args[: expr.op.arity]
+        if expr.op.takes_axes:
+            spatial = sum(1 for a in coordinate_factors(expr.axes) if a != time)  # type: ignore
+            order += expr.op.order * min(spatial, 1)
+        elif (selected := _frame_kind(expr.op, args)) is not None:
+            # The outermost selection says which components are constrained: in
+            # tangential(∂ₙu, n) or (σn)·τ the inner ·n is the derivative direction.
+            inner = selected if kind is TraceKind.FULL else kind
+            for arg in args:
+                if not isinstance(arg, FrameVector):
+                    yield from _walk(arg, unknowns, time, order, inner)  # type: ignore
+            return
+        for arg in args:
+            yield from _walk(arg, unknowns, time, order, kind)  # type: ignore
+        return
+    for child in expr.children():
+        yield from _walk(child, unknowns, time, order, kind)
+
+
+def occurrences(
+    expr: Expr, unknowns: frozenset[FunctionSymbol], time: Variable | None
+) -> tuple[Occurrence, ...]:
+    """Every occurrence of an unknown in `expr`, with its order and trace kind."""
+    return tuple(_walk(expr, unknowns, time, 0, TraceKind.FULL))
+
+
+def principal(
+    term: Expr, unknowns: frozenset[FunctionSymbol], time: Variable | None
+) -> tuple[Occurrence, ...]:
+    """The occurrences of highest order in a term; the rest are coefficients."""
+    found = occurrences(term, unknowns, time)
+    if not found:
+        return ()
+    top = max(o.order for o in found)
+    return tuple(o for o in found if o.order == top)
+
+
+@dataclass(frozen=True)
+class ConditionTraces:
+    """The traces of one condition.
+
+    `terms` are the signed terms of `lhs - rhs`; `principal` holds the principal
+    occurrences of each term (empty for data), and `unknown` is the principal unknown
+    of the condition, or None if it has no unknown.
+    """
+
+    terms: tuple[tuple[Expr, int], ...]
+    principal: tuple[tuple[Occurrence, ...], ...]
+    unknown: FunctionSymbol | None
+
+    def of(self, symbol: FunctionSymbol) -> tuple[Occurrence, ...]:
+        """The principal occurrences of `symbol`, over all monomials."""
+        return tuple(o for found in self.principal for o in found if o.symbol == symbol)
+
+    @property
+    def kind(self) -> TraceKind | None:
+        """The trace kind of the principal unknown, if all its occurrences agree."""
+        if self.unknown is None:
+            return None
+        kinds = {o.kind for o in self.of(self.unknown)}
+        return kinds.pop() if len(kinds) == 1 else None
+
+    @property
+    def order(self) -> int:
+        """The highest order of the principal unknown."""
+        if self.unknown is None:
+            return 0
+        return max(o.order for o in self.of(self.unknown))
+
+
+def condition_traces(
+    constraint: Constraint,
+    unknowns: frozenset[FunctionSymbol],
+    time: Variable | None,
+    rank: Mapping[FunctionSymbol, int] | None = None,
+) -> ConditionTraces:
+    """The terms of a condition, their principal occurrences and its unknown.
+
+    The principal unknown has the highest principal order. Among unknowns of equal
+    order it is the one whose highest trace stands alone most often, in a monomial
+    whose coefficient holds no other unknown: d₁∂ₙc₁ in ∂ₙ((d₁ + a c₂) c₁) makes
+    that condition one on c₁, and D∂ₙρ in D∂ₙρ − χρ∂ₙc one on ρ. Remaining ties go
+    to the unknown with the highest `rank`, then to the first one found.
+    """
+    terms = tuple(signed_terms(constraint.lhs)) + tuple(signed_terms(constraint.rhs, -1))
+    found = tuple(principal(term, unknowns, time) for term, _ in terms)  # type: ignore
+    alone = _alone(constraint, unknowns, time)
+    best: tuple[int, int, int, int] | None = None
+    unknown = None
+    position = 0
+    for occurrences_ in found:
+        for occurrence in occurrences_:
+            symbol = occurrence.symbol
+            key = (
+                occurrence.order,
+                alone.get((symbol, occurrence.order), 0),
+                (rank or {}).get(symbol, 0),
+                -position,
+            )
+            position += 1
+            if best is None or key > best:
+                best, unknown = key, symbol
+    return ConditionTraces(terms, found, unknown)  # type: ignore
+
+
+def _alone(
+    constraint: Constraint, unknowns: frozenset[FunctionSymbol], time: Variable | None
+) -> Counter:
+    """How often each (unknown, order) is the only unknown of a monomial."""
+    counted: Counter = Counter()
+    try:
+        monomials = expand(constraint.lhs, unknowns) + expand(constraint.rhs, unknowns)
+    except ValueError:
+        return counted
+    for monomial in monomials:
+        if monomial.core is None:
+            continue
+        found = occurrences(monomial.core, unknowns, time)
+        symbols = {o.symbol for o in found}
+        if len(symbols) == 1:
+            (symbol,) = symbols
+            counted[(symbol, max(o.order for o in found))] += 1
+    return counted
+
+
+def _full(fixed: Mapping, order: int, components: int, dim: int) -> bool:
+    """Whether every trace of order `order` of a function with `components`
+    components vanishes: its value, and then each normal derivative in turn (the
+    tangential derivatives of a vanishing trace vanish too)."""
+    if order == 0:
+        total = sum(fixed.get((0, kind), 0) for kind in TraceKind)
+        return total >= components
+    here = fixed.get((order, TraceKind.FULL), 0) + fixed.get((order, TraceKind.NORMAL), 0)
+    return here >= components and _full(fixed, order - 1, components, dim)
+
+
+def vanishes(
+    fixed: Mapping[tuple[int, TraceKind], int],
+    order: int,
+    kind: TraceKind,
+    components: int,
+    dim: int,
+) -> bool:
+    """Whether the trace (`order`, `kind`) of a test function vanishes.
+
+    `fixed` counts the components of each (order, kind) of trace that essential
+    conditions fix for the unknown the test function belongs to, which has
+    `components` components on a domain of dimension `dim`. The normal trace of a
+    vector field is one component, the tangential one d - 1.
+    """
+    if _full(fixed, order, components, dim):
+        return True
+    vectors = max(1, components // max(dim, 1))
+    if kind is TraceKind.NORMAL:
+        if order == 0:
+            return fixed.get((0, TraceKind.NORMAL), 0) >= vectors
+        here = fixed.get((order, TraceKind.NORMAL), 0) + fixed.get(
+            (order, TraceKind.FULL), 0
+        )
+        return here >= components
+    if kind is TraceKind.TANGENTIAL and order == 0:
+        return fixed.get((0, TraceKind.TANGENTIAL), 0) >= vectors * (dim - 1)
+    return False
