@@ -5,15 +5,26 @@ from dolfinx.fem import Function, functionspace, Constant
 from ufl import TestFunction, TrialFunction
 from dolfinx import geometry
 
-from qewton.backends.fem.function_space import FunctionSpaceBackend
+from qewton.backends.fem.function_space import (
+    FunctionSpaceBackend,
+    FunctionSpaceType,
+)
 
 
 class FenicsXFunctionSpaceBackend(FunctionSpaceBackend):
     """A Backend that implements all operations related to FEniCSx function spaces."""
 
+    function_space_names = {
+        FunctionSpaceType.CG: "Lagrange",
+        FunctionSpaceType.DG: "Discontinuous Lagrange",
+        FunctionSpaceType.N1CURL: "N1curl",
+        FunctionSpaceType.RT: "RT",
+    }
+
     # region FunctionSpaces
-    @staticmethod
-    def create_function_space(mesh: Any, function_type: Any, order: int) -> Any:
+    @classmethod
+    def create_function_space(cls, mesh: Any, function_type: Any, order: int) -> Any:
+        function_type = cls.backend_function_space_name(function_type)
         return functionspace(mesh, (function_type, order))
 
     @staticmethod
