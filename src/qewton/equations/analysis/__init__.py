@@ -30,11 +30,7 @@ from qewton.equations.analysis.context import (
     training_modes,
 )
 from qewton.equations.analysis.prepare import *
-from qewton.equations.analysis.layouts import (
-    Discretization,
-    SampleLayout,
-    SampleLayouts,
-)
+from qewton.equations.analysis.layouts import SampleLayouts
 from qewton.equations.analysis.problem_overview import Overview, overview
 from qewton.equations.analysis.structure import *
 from qewton.equations.analysis.suggestions import *
@@ -55,8 +51,6 @@ __all__ = [
     "Overview",
     "overview",
     "TrainingMode",
-    "Discretization",
-    "SampleLayout",
     "SampleLayouts",
 ]
 __all__ += prepare.__all__

@@ -102,12 +102,10 @@ class TestReading:
         assert ctx.sample_layouts[f].discretization is Discretization.VALUES
         assert any("constant in each" in m for m in messages(ctx, Severity.INFO))
 
-    def test_shapes_that_read_as_nothing_are_errors(self):
-        ctx = context(inputs={f: np.zeros((5, 7, 3, 4))}, outputs=[u])
-        (message,) = messages(ctx, Severity.ERROR)
-        assert "shape (7, 3, 4)" in message and "x: (n_x1, n_x2) or (n_x)" in message
-        assert f not in ctx.sample_layouts and not ctx.ok
-        assert "Suggestions" not in ctx.report()
+    def test_shapes_that_read_as_nothing_are_refused(self):
+        with pytest.raises(TaskError, match=r"shape \(7, 3, 4\)") as found:
+            learn(inputs={f: np.zeros((5, 7, 3, 4))}, outputs=[u])
+        assert "x: (n_x1, n_x2) or (n_x)" in str(found.value)
 
     def test_samples_reading_both_as_values_and_as_points_are_errors(self):
         ctx = context(inputs=[f], outputs={u: [np.zeros(2), np.zeros((9, 2))]})
@@ -159,13 +157,13 @@ class TestGeometries:
 
 class TestLearn:
     def test_all_functions_have_one_number_of_samples(self):
-        with pytest.raises(TaskError, match="f: 4, u: 5"):
+        with pytest.raises(TaskError, match="f has 4, others u: 5"):
             learn(inputs={f: np.zeros((4, 3))}, outputs={u: np.zeros((5, 3, 2))})
 
     def test_inputs_can_be_placed_too(self):
         Omega = domain(unit_square(name="Omega"))
         task = learn(inputs={f: np.zeros((2, 4))}, outputs=[u], on={f: Omega})
-        assert task.mapping.on == {f: Omega} and u not in task.mapping.on
+        assert task.data[f].on == Omega and task.data[u].on is None
 
     def test_a_set_outside_the_inputs_is_refused(self):
         with pytest.raises(TaskError, match="not among the function's inputs"):
@@ -174,9 +172,9 @@ class TestLearn:
     def test_samples_are_read_once(self):
         data = np.zeros((3, 4))
         task = learn(inputs={f: data}, outputs=[u])
-        assert isinstance(task.mapping.samples[f], Samples)
-        assert task.mapping.samples[f].source is data
-        assert task.mapping.count == 3
+        assert isinstance(task.data[f].value, Samples)
+        assert task.data[f].samples.source is data
+        assert task.sample_count == 3
 
     def test_the_report_shows_the_data(self):
         ctx = context(

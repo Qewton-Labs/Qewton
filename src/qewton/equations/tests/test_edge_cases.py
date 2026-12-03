@@ -144,7 +144,7 @@ class TestTasks:
         Cloud = domain(cloud)
         problem = Problem((Eq(-lap(u, x), f).on(Cloud),))
         task = problem.task(unknown=[u], fixed={f: np.zeros(20)})
-        assert task.values[f].shape == (20,)
+        assert task.data[f].samples.shapes == {(20,)}
 
     def test_learning_mistakes_are_task_errors(self):
         with pytest.raises(TaskError, match="at least one output"):

@@ -1,4 +1,4 @@
-"""Shape inference for function symbols whose output shape is not declared.
+"""shapes: the output shape of every function of a problem, declared or inferred.
 
 A symbol made with `Variable("u")` has no `dim`, so its shape is unknown. Three steps
 fill it in, in this order:
@@ -21,13 +21,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import Const, FunctionSymbol
 from qewton.equations.expr.ops import Shape, ShapeError
 from qewton.equations.expr.wrappers import Index
 from qewton.equations.model.constraints import Constraint
-from qewton.equations.model.problem import Problem
+
+if TYPE_CHECKING:
+    from qewton.equations.model.problem import Problem
 
 Env = dict[FunctionSymbol, Shape]
 

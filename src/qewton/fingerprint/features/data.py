@@ -5,7 +5,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 
-from qewton.equations.analysis.layouts import SampleLayout, SampleLayouts
+from qewton.equations.analysis.layouts import SampleLayouts
+from qewton.equations.model.layout import SampleLayout
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
 from qewton.fingerprint.features.source import FingerprintSource, Needs
@@ -42,7 +43,9 @@ class DataLayoutFeatures(FeatureExtractor):
         layouts = source.ctx.sample_layouts
         every = list(layouts)
         yield self.feature(
-            "samples", mapping.count, _named(every, lambda l: str(len(l.samples)))
+            "samples",
+            source.task.sample_count,
+            _named(every, lambda l: str(len(l.samples))),
         )
         yield from self._storage(layouts)
         inputs, outputs = layouts.sides(mapping)

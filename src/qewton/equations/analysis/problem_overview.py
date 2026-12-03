@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from qewton.config.variables import Variable
-from qewton.equations.analysis.prepare.infer import infer_shapes
+from qewton.equations.model.shapes import infer_shapes
 from qewton.equations.expr.ops import Shape
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.geometry.coordinates import coordinate_factors

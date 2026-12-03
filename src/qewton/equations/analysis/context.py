@@ -41,7 +41,7 @@ from qewton.equations.analysis.classification.traces import (
     conditions_traces,
 )
 from qewton.equations.analysis.layouts import SampleLayouts, build_sample_layouts
-from qewton.equations.analysis.prepare.infer import Inference, infer_shapes
+from qewton.equations.model.shapes import Inference, infer_shapes
 from qewton.equations.analysis.prepare.normalization import Normalized, normalize
 from qewton.equations.analysis.prepare.signatures import Signatures, build_signatures
 from qewton.equations.analysis.prepare.validation import validate
@@ -70,9 +70,16 @@ from qewton.equations.model.task import Role, Task
 # One property per analysis result, so the count grows with the analysis.
 @dataclass(frozen=True, eq=False)
 class AnalysisContext:  # pylint: disable=too-many-public-methods
-    """Everything the analysis finds out about one task, computed on demand."""
+    """Everything the analysis finds out about one task, computed on demand.
+
+    It analyses a snapshot of the task taken when it is created: data set on the task
+    afterwards needs a new context."""
 
     task: Task
+
+    def __post_init__(self):
+        # The results describe the task as it is now, even if its data changes later.
+        object.__setattr__(self, "task", self.task.snapshot())
 
     @classmethod
     def of(cls, task: Task | AnalysisContext) -> AnalysisContext:
@@ -301,51 +308,53 @@ def _section(title: str, lines: list[str]) -> list[str]:
 # Shortcuts for a single result.
 
 
-def signatures(task: Task) -> Signatures:
+def signatures(task: Task | AnalysisContext) -> Signatures:
     """The signature of every function of the task's problem."""
-    return AnalysisContext(task).signatures
+    return AnalysisContext.of(task).signatures
 
 
-def coupling_graph(task: Task) -> CouplingGraph:
+def coupling_graph(task: Task | AnalysisContext) -> CouplingGraph:
     """The scalar coupling graph of the task's normalized problem."""
-    return AnalysisContext(task).coupling
+    return AnalysisContext.of(task).coupling
 
 
-def split(task: Task) -> tuple[Split, ...]:
+def split(task: Task | AnalysisContext) -> tuple[Split, ...]:
     """The operator/source split of every constraint of the normalized problem."""
-    return AnalysisContext(task).splits
+    return AnalysisContext.of(task).splits
 
 
-def decoupled_axes(task: Task) -> tuple[Variable, ...]:
+def decoupled_axes(task: Task | AnalysisContext) -> tuple[Variable, ...]:
     """Axes along which the unknowns have no differential or nonlocal coupling."""
-    return AnalysisContext(task).decoupled_axes
+    return AnalysisContext.of(task).decoupled_axes
 
 
-def inherited_batch_axes(task: Task) -> dict[FunctionSymbol, tuple[Variable, ...]]:
+def inherited_batch_axes(
+    task: Task | AnalysisContext,
+) -> dict[FunctionSymbol, tuple[Variable, ...]]:
     """Batch axes inherited by unknowns coupled to varying functions or sets."""
-    return AnalysisContext(task).inherited_batch_axes
+    return AnalysisContext.of(task).inherited_batch_axes
 
 
-def batch_placement(task: Task) -> tuple[BatchPlacement, ...]:
+def batch_placement(task: Task | AnalysisContext) -> tuple[BatchPlacement, ...]:
     """Where each varying function enters each normalized constraint."""
-    return AnalysisContext(task).batch_placement
+    return AnalysisContext.of(task).batch_placement
 
 
-def batching(task: Task) -> Batching:
+def batching(task: Task | AnalysisContext) -> Batching:
     """One entry per parameter axis of `task`, ordered by axis name."""
-    return AnalysisContext(task).batching
+    return AnalysisContext.of(task).batching
 
 
-def sample_layouts(task: Task) -> SampleLayouts:
+def sample_layouts(task: Task | AnalysisContext) -> SampleLayouts:
     """How the samples of each function of a learning task are laid out."""
-    return AnalysisContext(task).sample_layouts
+    return AnalysisContext.of(task).sample_layouts
 
 
-def training_modes(task: Task) -> dict[FunctionSymbol, TrainingMode]:
+def training_modes(task: Task | AnalysisContext) -> dict[FunctionSymbol, TrainingMode]:
     """The training mode of every unknown."""
-    return AnalysisContext(task).training_modes
+    return AnalysisContext.of(task).training_modes
 
 
-def classify(task: Task) -> Classification:
+def classify(task: Task | AnalysisContext) -> Classification:
     """Classify the equations, conditions and unknowns of a task."""
-    return AnalysisContext(task).classification
+    return AnalysisContext.of(task).classification

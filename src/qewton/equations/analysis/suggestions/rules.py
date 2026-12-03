@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, ClassVar
 from qewton.equations.analysis.classification.equations import PdeType
 from qewton.equations.analysis.classification.facts import Fact
 from qewton.equations.analysis.classification.spaces import FunctionSpace
-from qewton.equations.analysis.layouts import Discretization, SampleLayout
+from qewton.equations.model.layout import Discretization, SampleLayout
 from qewton.equations.analysis.structure.batching import BatchMode
 from qewton.equations.analysis.suggestions.base import Category, Rule, Suggestion
 from qewton.equations.analysis.training import TrainingMode
@@ -417,8 +417,8 @@ class FewSamples(SampleRule):
     method = "a Gaussian process or kernel regression (on POD coefficients for fields)"
 
     def reason(self, inputs, outputs, ctx):
-        count = ctx.task.mapping.count
-        if count >= FEW_SAMPLES:
+        count = ctx.task.sample_count
+        if count is None or count >= FEW_SAMPLES:
             return None
         return f"only {count} samples; deep operators need more"
 

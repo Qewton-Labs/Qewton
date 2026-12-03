@@ -62,8 +62,7 @@ class FingerprintSource:
     def sets(self) -> tuple[SetNode, ...]:
         """The sets of the problem and of the samples, with the factors of products."""
         found = list(self.task.problem.sets())
-        if self.task.mapping is not None:
-            found += self.task.mapping.on.values()
+        found += [d.on for d in self.task.data.values() if d.on is not None]
         return with_factors(found)
 
     def provides(self, needs: tuple[Needs, ...]) -> bool:

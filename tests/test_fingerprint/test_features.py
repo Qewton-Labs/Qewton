@@ -254,7 +254,7 @@ class TestTaskKinds:
     def test_inverse(self):
         problem = fixtures.poisson()
         (u,) = by_name(problem, "u")
-        task = problem.task(unknown=[u], observed={u: eq.Observed()})
+        task = problem.task(unknown={u: eq.FunctionData()})
         assert Fingerprint.of(task)["task.kind"] == "inverse problem"
 
     def test_learned_mapping(self):

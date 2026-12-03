@@ -32,6 +32,10 @@ GOLDEN_POISSON = """\
 Task
   unknown: u
   fixed: f, g, h, nu
+  data of f: a value
+  data of g: a value
+  data of h: a value
+  data of nu: a value
 Signatures
   f : · → ℝ  [fixed]  on Omega
   g : x → ℝ  [fixed]  on Gamma_D
@@ -86,7 +90,7 @@ def test_the_context_keeps_the_problem_and_its_normalized_form():
     task = forward_poisson()
     ctx = AnalysisContext(task)
     assert isinstance(ctx, AnalysisContext)
-    assert ctx.task is task
+    assert ctx.task is not task and ctx.task.problem is task.problem  # a snapshot
     assert ctx.origin == task.problem.constraints
     assert "Δ" not in str(ctx.problem)
     assert str(task.problem) != str(ctx.problem)

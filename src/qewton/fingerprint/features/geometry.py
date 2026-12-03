@@ -6,7 +6,7 @@ from collections.abc import Iterator, Mapping
 from enum import Enum
 from math import prod
 
-from qewton.equations.analysis.layouts import PointLayout
+from qewton.equations.model.layout import PointLayout
 from qewton.equations.geometry.sets import Boundary, Domain, Interface, Part
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
@@ -26,11 +26,11 @@ class DomainKind(Enum):
 
     @classmethod
     def of(
-        cls, domain: Domain, values: Mapping[object, object] | None = None
+        cls, domain: Domain, meshes: Mapping[object, object] | None = None
     ) -> DomainKind:
-        """The kind of `domain`, from the geometry a task's `values` give it, or
+        """The kind of `domain`, from the geometry a task's `meshes` give it, or
         else the one it was made from."""
-        given = (values or {}).get(domain)
+        given = (meshes or {}).get(domain)
         geometry = given if isinstance(given, Geometry) else domain.geometry
         if geometry is None:
             return cls.SYMBOLIC
@@ -85,7 +85,7 @@ class GeometryFeatures(FeatureExtractor):
             bool(problem.periodic),
             f"{len(problem.periodic)} periodic identifications",
         )
-        kinds = {str(d): DomainKind.of(d, source.task.values) for d in domains}
+        kinds = {str(d): DomainKind.of(d, source.task.meshes) for d in domains}
         yield self.feature(
             "discretizations",
             set(kinds.values()),
@@ -94,7 +94,7 @@ class GeometryFeatures(FeatureExtractor):
         points = {
             str(d): prod(layout.shape)
             for d in domains
-            if (layout := PointLayout.of(d, source.task.values)) is not None
+            if (layout := PointLayout.of(d, source.task.meshes)) is not None
         }
         if points:
             yield self.feature(

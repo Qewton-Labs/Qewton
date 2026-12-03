@@ -1,32 +1,39 @@
 """The task: what to do with a problem.
 
 A Problem is mathematics only. A Task says which functions are unknown, which are
-given (once, or once per instance of a batch), and supplies their values. One
+given (once, or once per instance of a batch), and holds the data known of them. One
 problem can carry many tasks: a forward solve, a parameter sweep, an inverse
 problem, or learning a mapping from data (`learn`).
 
-`TaskBuilder` checks the roles and values against the problem and builds the Task;
-`problem.task(...)` and `learn(...)` both use it.
+    task = problem.task(unknown=[u], fixed={f: 1.0, Omega: mesh}, varying=[nu])
+    task.set_data(nu, nu_values)          # data can be given later
+
+Data of a function is a `FunctionData`; its role says what it means (see
+`model/data.py`). `DataChecker` checks data against the problem when it is given, by
+`TaskBuilder` or by `Task.set_data`, and raises a TaskError if it does not fit.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
+from functools import cached_property
 from typing import TYPE_CHECKING
-
-import numpy as np
 
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic, warning
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import FunctionSymbol
+from qewton.equations.expr.ops import Shape, ShapeError
 from qewton.equations.geometry.coordinates import axes_text
 from qewton.equations.geometry.sets import Domain, SetNode, depends_on, with_factors
-from qewton.equations.model.observation import Observed
+from qewton.equations.model.data import FunctionData
+from qewton.equations.model.layout import PointLayout, ShapeReader, UnreadableShape
 from qewton.equations.model.ranges import Range
 from qewton.equations.model.samples import Samples
+from qewton.equations.model.shapes import infer_shapes
+from qewton.equations.numbers import is_real
 from qewton.geometries.base import DiscreteGeometry
 
 if TYPE_CHECKING:
@@ -34,14 +41,14 @@ if TYPE_CHECKING:
 
 
 class TaskError(ValueError):
-    """The roles or values of a task do not fit its problem."""
+    """The roles or data of a task do not fit its problem."""
 
 
 class Role(Enum):
     """The role of a function or set in a task.
 
-    UNKNOWN: solved for. FIXED: one known value. VARYING: known per instance of a
-    batch, which adds a parameter (batch) axis.
+    UNKNOWN: solved for; its data, if any, are observations. FIXED: one known value.
+    VARYING: known per instance of a batch, which adds a parameter (batch) axis.
     """
 
     UNKNOWN = "unknown"
@@ -68,39 +75,17 @@ def labels(keys: Iterable[FunctionSymbol | SetNode]) -> str:
     return ", ".join(sorted(label(key) for key in keys))
 
 
-def check_lies_within(function: FunctionSymbol, where: object) -> None:
-    """Raise TypeError if `where` is not a set, and TaskError if it uses coordinates
-    that are not inputs of `function`, so samples of it cannot lie there."""
-    if not isinstance(where, SetNode):
-        raise TypeError(f"Samples lie on a set, got {type(where).__name__}.")
-    outside = {a.whole for a in where.axes} - function.free_axes
-    if outside:
-        raise TaskError(
-            f"The samples of {function.name} lie on {where}, which uses "
-            f"{axes_text(outside)}, not among the function's inputs."
-        )
-
-
 @dataclass(frozen=True)
 class LearnedMapping:
     """The mapping a learning task learns: from its `inputs` to its `outputs`.
 
-    `samples` holds the data of the functions that were given some, as `Samples`;
-    the i-th sample of each is the i-th entry of the shared sample axis. `on` names
-    the set the samples of a function lie on, where it was given; its geometry (a
-    grid, the nodes of a mesh, a point cloud) says where the values of a sample sit.
-
-    Raises TaskError if there is no output, if a function is both an input and an
-    output, if the functions have different numbers of samples, or if `on` names a
-    function outside the mapping or a set outside the function's inputs.
+    The outputs depend on the inputs through it, whether or not equations say how;
+    all of them share the batch axis `sample`. Raises TaskError if there is no output
+    or a function is both an input and an output.
     """
 
     inputs: tuple[FunctionSymbol, ...]
     outputs: tuple[FunctionSymbol, ...]
-    samples: Mapping[FunctionSymbol, Samples] = field(
-        default_factory=dict, compare=False, repr=False
-    )
-    on: Mapping[FunctionSymbol, SetNode] = field(default_factory=dict, hash=False)
 
     def __post_init__(self):
         if not self.outputs:
@@ -108,65 +93,48 @@ class LearnedMapping:
         both = set(self.inputs) & set(self.outputs)
         if both:
             raise TaskError(f"{labels(both)} cannot be both an input and an output.")
-        counts = {len(s) for s in self.samples.values()}
-        if len(counts) > 1:
-            each = ", ".join(f"{f.name}: {len(s)}" for f, s in self.samples.items())
-            raise TaskError(
-                "Sample i is the i-th entry of every function's samples, so all need "
-                f"the same number of them; got {each}."
-            )
-        functions = set(self.inputs) | set(self.outputs)
-        for function, where in self.on.items():
-            if function not in functions:
-                raise TaskError("`on` names a set for the inputs and outputs only.")
-            check_lies_within(function, where)
 
     @property
-    def count(self) -> int | None:
-        """The number of samples, None if no data is given."""
-        return len(next(iter(self.samples.values()))) if self.samples else None
+    def functions(self) -> tuple[FunctionSymbol, ...]:
+        """The inputs, then the outputs."""
+        return self.inputs + self.outputs
 
     def __str__(self) -> str:
         def names(functions):
             return ", ".join(f.name for f in functions)
 
-        text = f"{names(self.outputs)} from {names(self.inputs) or 'nothing'}"
-        if self.samples:
-            text += f" ({self.count} samples of {names(self.samples)})"
-        return text
+        return f"{names(self.outputs)} from {names(self.inputs) or 'nothing'}"
 
 
 @dataclass(frozen=True, eq=False)
 class Task:
-    """A problem with roles. Built by `problem.task(...)` or `learn(...)`.
+    """A problem with roles and data. Built by `problem.task(...)` or `learn(...)`.
 
-    `roles` covers every function of the problem and every set that was given a value.
-    `values` holds what the user supplied: expressions, numbers, arrays or meshes, and
-    for a varying function a `Range` its values lie in.
-    `batch_axes` maps each varying function or set to its parameter axis: one axis
-    `p_<name>` each, or for a task made by `learn` one `sample` axis shared by all
-    inputs.
+    `roles` covers every function of the problem and every set that was given a role.
+    `data` holds the `FunctionData` of the functions that have some, and `meshes` the
+    mesh of each set that was given one: arrays over a set's coordinates need it.
+    Both can be added to or replaced later with `set_data`, which checks the data
+    first. `batch_axes` maps each varying function or set to its parameter axis: one
+    axis `p_<name>` each, or for a task made by `learn` one `sample` axis shared by
+    all inputs.
 
-    Sets are fixed unless said otherwise. A set is only listed when it needs a value,
-    namely a mesh for arrays that live on it. If the set itself changes from instance
-    to instance (a moving boundary), list it as varying, with a mesh per instance. Sets
-    derived from a varying set (its boundary, its parts, products with it) vary too,
-    and so do the other parts of a partition when one part varies; `varies(set)` tells.
+    Sets are fixed unless said otherwise. If a set changes from instance to instance
+    (a moving boundary), list it as varying, with a mesh per instance. Sets derived
+    from a varying set (its boundary, its parts, products with it) vary too, and so
+    do the other parts of a partition when one part varies; `varies(set)` tells.
 
-    `observed` says which unknowns come with samples. It is not a role: an observed
-    function is still an unknown. `mapping`, for a task made by `learn`, says which
-    outputs are learned from which inputs: the outputs depend on the inputs through
-    it, whether or not equations say how.
+    An unknown with data is observed; it is still an unknown. `mapping`, for a task
+    made by `learn`, says which outputs are learned from which inputs.
     """
 
     problem: Problem
     roles: Mapping[FunctionSymbol | SetNode, Role]
-    values: Mapping[FunctionSymbol | SetNode, object]
     batch_axes: Mapping[FunctionSymbol | SetNode, Variable]
-    diagnostics: tuple[Diagnostic, ...] = field(default=())
-    observed: Mapping[FunctionSymbol, Observed] = field(default_factory=dict)
+    data: dict[FunctionSymbol, FunctionData] = field(default_factory=dict)
+    meshes: dict[SetNode, object] = field(default_factory=dict)
     mapping: LearnedMapping | None = None
 
+    # region Roles
     def with_role(self, role: Role) -> tuple[FunctionSymbol, ...]:
         """The functions that have this role, in order of name."""
         symbols = [
@@ -203,6 +171,77 @@ class Task:
             for source in self.varying_sets
         )
 
+    # endregion
+
+    # region Data
+    @property
+    def observed(self) -> dict[FunctionSymbol, FunctionData]:
+        """The data of the unknowns that have some: their observations."""
+        return {u: d for u, d in self.data.items() if self.roles[u] is Role.UNKNOWN}
+
+    def per_instance(self, function: FunctionSymbol) -> bool:
+        """Whether array data of `function` has one entry per instance along its first
+        axis: for a varying function, and for an unknown when anything varies."""
+        role = self.roles.get(function)
+        return role is Role.VARYING or (role is Role.UNKNOWN and bool(self.batch_axes))
+
+    @property
+    def sample_count(self) -> int | None:
+        """The number of samples on the shared `sample` axis of a learned mapping,
+        None without a mapping or data."""
+        if self.mapping is None:
+            return None
+        counts = [
+            len(self.data[f].samples)  # type: ignore[arg-type]
+            for f in self.mapping.functions
+            if f in self.data and self.data[f].samples is not None
+        ]
+        return counts[0] if counts else None
+
+    def set_data(self, key: FunctionSymbol | SetNode, data: object) -> None:
+        """Give data to a function, or a mesh to a set, replacing what it had.
+
+        For a function, `data` is a `FunctionData` or a plain value (see
+        `FunctionData.value`), checked against the function and its role. For a set
+        it is its mesh. Raises TaskError if the key is not in the problem or the data
+        does not fit.
+        """
+        checker = DataChecker(self.problem)
+        checker.check_key(key, "set_data")
+        if isinstance(key, SetNode):
+            self.meshes[key] = data
+            return
+        if key not in self.roles:
+            raise TaskError(f"{key.name} has no role in this task.")
+        checked = checker.check(key, data, self)
+        self._check_shared_count(key, checked)
+        self.data[key] = checked
+
+    def snapshot(self) -> Task:
+        """A copy whose data does not change when this task's does."""
+        return replace(self, data=dict(self.data), meshes=dict(self.meshes))
+
+    def _check_shared_count(self, function: FunctionSymbol, data: FunctionData) -> None:
+        """Raise a TaskError if data on the shared sample axis has another count."""
+        if self.mapping is None or function not in self.mapping.functions:
+            return
+        if data.samples is None:
+            return
+        others = {
+            f.name: len(self.data[f].samples)  # type: ignore[arg-type]
+            for f in self.mapping.functions
+            if f != function and f in self.data and self.data[f].samples is not None
+        }
+        if others and set(others.values()) != {len(data.samples)}:
+            each = ", ".join(f"{name}: {n}" for name, n in others.items())
+            raise TaskError(
+                "Sample i is the i-th entry of every function's samples, so all need "
+                f"the same number of them; {function.name} has {len(data.samples)}, "
+                f"others {each}."
+            )
+
+    # endregion
+
     @property
     def kind(self) -> TaskKind:
         """What the task asks for: a learned mapping (made by `learn`), an inverse
@@ -216,6 +255,19 @@ class Task:
             return TaskKind.PARAMETER_SWEEP
         return TaskKind.FORWARD
 
+    @property
+    def diagnostics(self) -> tuple[Diagnostic, ...]:
+        """A warning for each fixed function without data: it stays symbolic."""
+        return tuple(
+            warning(
+                f"{symbol.name} is neither unknown nor given a value; "
+                "it stays a symbolic fixed function.",
+                symbol,
+            )
+            for symbol in self.with_role(Role.FIXED)
+            if symbol not in self.data
+        )
+
     def __str__(self) -> str:
         lines = []
         for role in Role:
@@ -226,87 +278,37 @@ class Task:
             lines.append(f"varying sets: {', '.join(map(str, self.varying_sets))}")
         for owner, axis in self.batch_axes.items():
             lines.append(f"batch axis of {label(owner)}: {axis.name}")
-        for key, value in sorted(self.values.items(), key=lambda e: label(e[0])):
-            if isinstance(value, Range):
-                lines.append(f"range of {label(key)}: {value}")
-        for symbol, data in sorted(self.observed.items(), key=lambda e: e[0].name):
-            lines.append(f"observed {symbol.name}: {data}")
+        for symbol, data in sorted(self.data.items(), key=lambda e: e[0].name):
+            what = "observed" if self.roles[symbol] is Role.UNKNOWN else "data of"
+            lines.append(f"{what} {symbol.name}: {data}")
         if self.mapping is not None:
             lines.append(f"learns {self.mapping}")
         return "\n".join(lines)
 
 
-class TaskBuilder:
-    """Builds a Task for `problem`, checking every role and value against it.
-
-        builder = TaskBuilder(problem)
-        builder.add(Role.UNKNOWN, [u])
-        builder.add(Role.FIXED, {f: 1.0, Omega: mesh})
-        task = builder.build(observed={u: Observed(on=Gamma)})
-
-    `add` takes a list of functions or sets, or a dict from them to values. A value
-    is a number, an array (sampled over the function's inputs, with one entry per
-    instance along the first axis for a varying function), an expression in the
-    function's inputs, a `Range` for a varying scalar, or, for a set, its mesh.
-    """
+class DataChecker:
+    """Checks keys and data against a problem, and puts data in the form a task
+    keeps: arrays become `Samples` (one per instance for per-instance data, else a
+    single one)."""
 
     def __init__(self, problem: Problem) -> None:
         self.problem = problem
         self.functions = problem.symbols()
         # A mesh of Omega also serves Omega x I, so the factors of products count.
         self.sets = frozenset(with_factors(problem.sets()))
-        self.roles: dict[FunctionSymbol | SetNode, Role] = {}
-        self.values: dict[FunctionSymbol | SetNode, object] = {}
 
-    def add(self, role: Role, entries: object) -> None:
-        """Give `role` to the functions or sets in `entries` (None for none).
+    @cached_property
+    def shapes(self) -> Mapping[FunctionSymbol, Shape]:
+        """The output shape of every function; empty if the problem's shapes
+        conflict (the analysis reports that)."""
+        try:
+            return infer_shapes(self.problem).shapes
+        except ShapeError:
+            return {}
 
-        Raises TypeError for entries of the wrong type, and TaskError for a key that
-        is not in the problem, a key with two roles, an unknown set, or an unknown
-        with a value.
-        """
-        for key, value in entries_of(entries, role.value).items():
-            self._check_key(key, role.value)
-            if isinstance(key, SetNode) and role is Role.UNKNOWN:
-                raise TaskError("A set cannot be unknown; only functions are solved for.")
-            if key in self.roles:
-                raise TaskError(
-                    f"{label(key)} is listed as {self.roles[key].value} and as "
-                    f"{role.value}."
-                )
-            if role is Role.UNKNOWN and value is not None:
-                raise TaskError(f"The unknown {label(key)} cannot be given a value.")
-            self.roles[key] = role
-            if value is not None:
-                self.values[key] = value
-
-    def build(
-        self,
-        observed: Mapping[FunctionSymbol, Observed] | None = None,
-        mapping: LearnedMapping | None = None,
-    ) -> Task:
-        """The task. Every function not given a role is FIXED, with a warning if it
-        has no value. The inputs of `mapping` share one batch axis, `sample`.
-
-        Raises TaskError for a value that does not fit its function, and for
-        observations of a function that is not an unknown.
-        """
-        for key, value in self.values.items():
-            if isinstance(key, FunctionSymbol):
-                self._check_value(key, value)
-        diagnostics = self._defaults()
-        return Task(
-            self.problem,
-            dict(self.roles),
-            dict(self.values),
-            self._batch_axes(mapping),
-            tuple(diagnostics),
-            self._observed(observed),
-            mapping,
-        )
-
-    # region Keys and values
-    def _check_key(self, key: object, what: str) -> None:
+    def check_key(self, key: object, what: str) -> None:
+        """Raise TypeError for a key that is no function or set, and TaskError for
+        one that is not in the problem; `what` names the argument."""
         if isinstance(key, FunctionSymbol):
             if key not in self.functions:
                 raise TaskError(f"`{what}`: {key.name} is not in the problem.")
@@ -318,103 +320,186 @@ class TaskBuilder:
                 f"`{what}` needs functions or sets as keys, got {type(key).__name__}."
             )
 
-    def _meshed(self) -> frozenset[Variable]:
-        """The coordinates with a mesh: those of the sets given a value (a value for
-        a set is its mesh) and of the domains made from a discrete geometry."""
-        meshed = [key for key in self.values if isinstance(key, SetNode)]
+    def check(self, function: FunctionSymbol, data: object, task: Task) -> FunctionData:
+        """`data` of `function` checked against its role in `task`, with an array
+        stored as `Samples`. Raises TaskError if it does not fit.
+
+        A range gives each instance one number, so it fits a varying scalar. An
+        expression may only use the function's own inputs. An array is read sample by
+        sample (see `ShapeReader`); for a fixed or varying function outside a learned
+        mapping, an array over its inputs also needs a mesh for each of them (time
+        excepted), given by the set it lives on: fixed={Omega: mesh}. Array lengths
+        are not checked against the mesh sizes.
+        """
+        data = FunctionData.of(data)
+        if data.on is not None:
+            _check_lies_within(function, data.on)
+        value = data.value
+        role = task.roles[function]
+        if isinstance(value, Range):
+            self._check_range(function, role)
+        elif isinstance(value, Expr):
+            extra = value.free_axes - function.free_axes
+            if extra:
+                raise TaskError(
+                    f"The value of {function.name} depends on {axes_text(extra)}, "
+                    "which is not among its inputs."
+                )
+        elif value is not None:
+            samples = self._samples(function, value, task.per_instance(function))
+            self._check_samples(function, samples, data.on, role, task)
+            data = replace(data, value=samples)
+        return data
+
+    @staticmethod
+    def _check_range(function: FunctionSymbol, role: Role) -> None:
+        if role is not Role.VARYING:
+            raise TaskError(
+                f"{function.name} is given a range of values, so it must be varying, "
+                f"not {role.value}."
+            )
+        if function.shape not in (None, ()):
+            raise TaskError(
+                f"A range gives one number per instance, but {function.name} has shape "
+                f"{function.shape}."
+            )
+
+    @staticmethod
+    def _samples(function: FunctionSymbol, value: object, per_instance: bool) -> Samples:
+        """The value as `Samples`: its first axis the instances if `per_instance`,
+        else one sample."""
+        try:
+            if per_instance:
+                if is_real(value) or getattr(value, "ndim", None) == 0:
+                    raise TaskError(
+                        f"{function.name} varies: give one value per instance along "
+                        "the first axis."
+                    )
+                return Samples.of(value)
+            if isinstance(value, Samples):
+                if len(value) != 1:
+                    raise TaskError(
+                        f"{function.name} takes one value, got {len(value)} samples."
+                    )
+                return value
+            return Samples.of([value])
+        except ValueError as problem:
+            if isinstance(problem, TaskError):
+                raise
+            raise TaskError(
+                f"The value of {function.name} needs one value per instance along "
+                f"its first axis: {problem}"
+            ) from problem
+        except TypeError as problem:
+            raise TaskError(
+                f"The value of {function.name} cannot be read: {problem}"
+            ) from problem
+
+    def _check_samples(
+        self,
+        function: FunctionSymbol,
+        samples: Samples,
+        on: SetNode | None,
+        role: Role,
+        task: Task,
+    ) -> None:
+        output = (
+            function.shape if function.shape is not None else self.shapes.get(function)
+        )
+        if output is None:
+            return  # an undeclared shape that cannot be inferred: the analysis reports
+        points = PointLayout.of(on, task.meshes) if on is not None else None
+        reader = ShapeReader(function, output, points)
+        try:
+            readings = [reader.read(shape) for shape in samples.shapes]
+        except UnreadableShape as problem:
+            raise TaskError(str(problem)) from problem
+        if role is Role.UNKNOWN or all(not r.size for r in readings):
+            return  # observations need no mesh; one value per sample needs none
+        if task.mapping is not None and function in task.mapping.functions:
+            return  # learning data may sit at unknown points; the analysis says so
+        needed = {axis.whole for axis in function.free_axes}
+        if self.problem.time is not None:
+            needed.discard(self.problem.time.whole)
+        missing = needed - self._meshed(task, on)
+        if missing:
+            raise TaskError(
+                f"The value of {function.name} is an array over {axes_text(missing)}; "
+                "give a mesh for it by passing the set it lives on, e.g. "
+                "fixed={Omega: mesh}."
+            )
+
+    def _meshed(self, task: Task, on: SetNode | None) -> frozenset[Variable]:
+        """The coordinates with a mesh: those of the sets given one, of the domains
+        made from a discrete geometry, and of `on` if it has a discrete geometry."""
+        meshed: list[SetNode] = list(task.meshes)
         meshed += [
             s
             for s in self.sets
             if isinstance(s, Domain) and isinstance(s.geometry, DiscreteGeometry)
         ]
+        if on is not None and PointLayout.of(on, task.meshes) is not None:
+            meshed.append(on)
         return frozenset(axis.whole for key in meshed for axis in key.axes)
 
-    def _check_value(self, symbol: FunctionSymbol, value: object) -> None:
-        """Raise a TaskError if `value` does not fit the function `symbol`.
 
-        A range gives each instance one number, so it fits a varying scalar function.
-        An expression must only use the function's own input coordinates. A number or
-        an array must have the declared output shape, after the leading instance axis
-        of a varying function. If it is sampled over the function's inputs, each of
-        those coordinates also needs a mesh, given by passing the set it lives on:
-        fixed={Omega: mesh}. Array lengths are not checked against the mesh sizes.
+class TaskBuilder:
+    """Builds a Task for `problem`, checking every role and all data against it.
+
+        builder = TaskBuilder(problem)
+        builder.add(Role.UNKNOWN, {u: FunctionData(u_samples, on=Gamma)})
+        builder.add(Role.FIXED, {f: 1.0, Omega: mesh})
+        task = builder.build()
+
+    `add` takes a list of functions or sets, or a dict from them to their data (a
+    `FunctionData` or a plain value, see `FunctionData.value`; for a set, its mesh).
+    """
+
+    def __init__(self, problem: Problem) -> None:
+        self.problem = problem
+        self.checker = DataChecker(problem)
+        self.roles: dict[FunctionSymbol | SetNode, Role] = {}
+        self.data: dict[FunctionSymbol, object] = {}
+        self.meshes: dict[SetNode, object] = {}
+
+    def add(self, role: Role, entries: object) -> None:
+        """Give `role` to the functions or sets in `entries` (None for none).
+
+        Raises TypeError for entries of the wrong type, and TaskError for a key that
+        is not in the problem, a key with two roles, or an unknown set.
         """
-        varying = self.roles[symbol] is Role.VARYING
-        if isinstance(value, Range):
-            self._check_range(symbol, varying)
-        elif isinstance(value, Expr):
-            extra = value.free_axes - symbol.free_axes
-            if extra:
+        for key, value in entries_of(entries, role.value).items():
+            self.checker.check_key(key, role.value)
+            if isinstance(key, SetNode) and role is Role.UNKNOWN:
+                raise TaskError("A set cannot be unknown; only functions are solved for.")
+            if key in self.roles:
                 raise TaskError(
-                    f"The value of {symbol.name} depends on {axes_text(extra)}, "
-                    "which is not among its inputs."
+                    f"{label(key)} is listed as {self.roles[key].value} and as "
+                    f"{role.value}."
                 )
-        else:
-            self._check_array(symbol, _numbers(symbol, value), varying)
+            self.roles[key] = role
+            if value is None:
+                continue
+            if isinstance(key, SetNode):
+                self.meshes[key] = value
+            else:
+                self.data[key] = value
 
-    @staticmethod
-    def _check_range(symbol: FunctionSymbol, varying: bool) -> None:
-        if not varying:
-            raise TaskError(
-                f"{symbol.name} is given a range of values, so it must be varying, "
-                "not fixed."
-            )
-        if symbol.shape not in (None, ()):
-            raise TaskError(
-                f"A range gives one number per instance, but {symbol.name} has shape "
-                f"{symbol.shape}."
-            )
-
-    def _check_array(
-        self, symbol: FunctionSymbol, array: np.ndarray, varying: bool
-    ) -> None:
-        name, expected = symbol.name, symbol.shape
-        if varying and array.ndim == 0:
-            raise TaskError(
-                f"{name} varies: give one value per instance along the first axis."
-            )
-        # Drop the batch axis of a varying function: what is left is one instance.
-        got = array.shape[1:] if varying else array.shape
-        if not symbol.free_axes:
-            # A function without inputs is a constant, so only its shape can be wrong.
-            if expected is not None and got != expected:
-                raise TaskError(
-                    f"The value of {name} has shape {got}, but {name} is declared "
-                    f"with shape {expected}."
-                )
-            return
-        if got == (expected or ()):
-            return  # one value of the function's shape: a constant, no mesh needed
-        # Otherwise the array is sampled over the inputs, and each needs a mesh. Time
-        # is not meshed.
-        needed = {axis.whole for axis in symbol.free_axes}
-        if self.problem.time is not None:
-            needed.discard(self.problem.time.whole)
-        missing = needed - self._meshed()
-        if missing:
-            raise TaskError(
-                f"The value of {name} is an array over {axes_text(missing)}; give a "
-                "mesh for it by passing the set it lives on, e.g. fixed={Omega: mesh}."
-            )
-
-    # endregion
-
-    def _defaults(self) -> list[Diagnostic]:
-        """Make every function without a role FIXED; warn about those without a value."""
-        unlisted = sorted(
-            (s for s in self.functions if s not in self.roles), key=lambda s: s.name
+    def build(self, mapping: LearnedMapping | None = None) -> Task:
+        """The task. Every function not given a role is fixed; the inputs of `mapping`
+        share one batch axis, `sample`. Raises TaskError for data that does not fit."""
+        for symbol in self.checker.functions:
+            self.roles.setdefault(symbol, Role.FIXED)
+        task = Task(
+            self.problem,
+            dict(self.roles),
+            self._batch_axes(mapping),
+            meshes=dict(self.meshes),
+            mapping=mapping,
         )
-        for symbol in unlisted:
-            self.roles[symbol] = Role.FIXED
-        return [
-            warning(
-                f"{symbol.name} is neither unknown nor given a value; "
-                "it stays a symbolic fixed function.",
-                symbol,
-            )
-            for symbol in unlisted
-            if symbol not in self.values
-        ]
+        for function, value in self.data.items():
+            task.set_data(function, value)
+        return task
 
     def _batch_axes(self, mapping: LearnedMapping | None) -> dict:
         """One parameter axis p_<label> per varying function or set, in order of
@@ -435,31 +520,16 @@ class TaskBuilder:
                 taken.add(str(axes[key].name))
         return axes
 
-    def _observed(self, observed: object) -> dict[FunctionSymbol, Observed]:
-        """`observed`, checked: a dict from unknowns to `Observed` on sets within
-        their inputs. Raises TypeError for wrong types, TaskError otherwise."""
-        if observed is None:
-            return {}
-        if not isinstance(observed, Mapping):
-            raise TypeError(
-                "`observed` must be a dict from unknown functions to Observed."
-            )
-        for symbol, data in observed.items():
-            self._check_key(symbol, "observed")
-            if not isinstance(symbol, FunctionSymbol):
-                raise TypeError("`observed` needs functions as keys.")
-            if self.roles.get(symbol) is not Role.UNKNOWN:
-                raise TaskError(
-                    f"`observed`: {symbol.name} is not an unknown; "
-                    "only unknowns have samples to learn from."
-                )
-            if not isinstance(data, Observed):
-                raise TypeError(
-                    f"`observed` needs Observed values, got {type(data).__name__}."
-                )
-            if data.on is not None:
-                check_lies_within(symbol, data.on)
-        return dict(observed)
+
+def _check_lies_within(function: FunctionSymbol, where: SetNode) -> None:
+    """Raise a TaskError if `where` uses coordinates that are not inputs of
+    `function`, so values of it cannot lie there."""
+    outside = {a.whole for a in where.axes} - function.free_axes
+    if outside:
+        raise TaskError(
+            f"The data of {function.name} lie on {where}, which uses "
+            f"{axes_text(outside)}, not among the function's inputs."
+        )
 
 
 def entries_of(entries: object, what: str) -> dict:
@@ -472,20 +542,6 @@ def entries_of(entries: object, what: str) -> dict:
     if isinstance(entries, (str, bytes)) or not isinstance(entries, Iterable):
         raise TypeError(f"`{what}` must be a list or a dict of values.")
     return {key: None for key in entries}
-
-
-def _numbers(symbol: FunctionSymbol, value: object) -> np.ndarray:
-    """A value as a numeric array; a TaskError if it is not numbers."""
-    try:
-        array = np.asarray(value)
-    except ValueError as error:
-        raise TaskError(f"The value of {symbol.name} is not an array: {error}") from error
-    if not (np.issubdtype(array.dtype, np.number) or array.dtype == bool):
-        raise TaskError(
-            f"The value of {symbol.name} must be numbers, an expression or a Range, "
-            f"got {type(value).__name__}."
-        )
-    return array
 
 
 def _axis_label(key: FunctionSymbol | SetNode) -> str:
@@ -506,12 +562,10 @@ def build_task(
     unknown: object = (),
     fixed: object = None,
     varying: object = None,
-    observed: Mapping[FunctionSymbol, Observed] | None = None,
 ) -> Task:
-    """The task of `problem` with the given roles; see `TaskBuilder` and
-    `Problem.task`."""
+    """The task of `problem` with the given roles and data; see `Problem.task`."""
     builder = TaskBuilder(problem)
     builder.add(Role.UNKNOWN, unknown)
     builder.add(Role.FIXED, fixed)
     builder.add(Role.VARYING, varying)
-    return builder.build(observed)
+    return builder.build()

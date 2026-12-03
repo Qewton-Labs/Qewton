@@ -14,12 +14,14 @@ from qewton.equations.model.constraints import (
     PendingConstraint,
     Relation,
 )
+from qewton.equations.model.layout import Discretization, PointLayout, SampleLayout
 from qewton.equations.model.learning import learn
-from qewton.equations.model.observation import Observed
+from qewton.equations.model.data import FunctionData
 from qewton.equations.model.problem import Problem
 from qewton.equations.model.ranges import Range
 from qewton.equations.model.samples import Samples
-from qewton.equations.model.task import Role, Task, TaskError
+from qewton.equations.model.shapes import Inference, infer_shapes
+from qewton.equations.model.task import Role, Task, TaskError, TaskKind
 
 __all__ = [
     "Complementary",
@@ -29,12 +31,18 @@ __all__ = [
     "Le",
     "PendingConstraint",
     "Relation",
-    "Observed",
+    "FunctionData",
+    "Discretization",
+    "PointLayout",
+    "SampleLayout",
+    "Inference",
+    "infer_shapes",
     "Problem",
     "Range",
     "Samples",
     "Role",
     "Task",
     "TaskError",
+    "TaskKind",
     "learn",
 ]

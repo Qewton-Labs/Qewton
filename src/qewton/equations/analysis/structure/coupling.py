@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from math import prod
 
-from qewton.equations.analysis.prepare.infer import constraint_shape
+from qewton.equations.model.shapes import constraint_shape
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.ops import Shape
 from qewton.equations.geometry.sets import interface_of

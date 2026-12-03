@@ -27,7 +27,12 @@ A mapping can also be learned from data, without equations or next to known ones
     task = eq.learn(inputs={f: f_samples, g: g_samples}, outputs={u: u_samples})
 
 The samples may be numpy arrays, torch tensors, lists of them, or sequences that
-load lazily (`eq.Samples`); the analysis reads only their shapes and sizes.
+load lazily (`eq.Samples`); the analysis reads only their shapes and sizes. Data of
+any function is a `FunctionData` (values, where they lie, whether they are noisy),
+and can also be given later:
+
+    task = problem.task(unknown=[u], varying=[nu])
+    task.set_data(nu, eq.FunctionData(nu_samples, noisy=True))
 
 The package is layered; each layer builds only on the ones before it, and its
 `__init__.py` lists its public names, which are all available from here:

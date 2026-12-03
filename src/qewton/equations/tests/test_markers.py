@@ -188,7 +188,7 @@ class TestTask:
         problem, u = poisson(Omega, dirichlet(Boundary(Omega)))
         f = next(s for s in problem.symbols() if s.variable.name == "f")
         task = problem.task(unknown=[u], fixed={f: np.ones((4, 1))})
-        assert task.values[f].shape == (4, 1)
+        assert task.data[f].samples.shapes == {(4, 1)}
 
     def test_a_continuous_domain_still_needs_one(self):
         Omega = domain(Rectangle(x, (0.0, 0.0), 1.0, 1.0, name="Omega"))

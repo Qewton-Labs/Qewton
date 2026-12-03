@@ -30,7 +30,7 @@ from qewton.equations.diagnostics import (
     error,
     warning,
 )
-from qewton.equations.analysis.prepare.infer import infer_shapes
+from qewton.equations.model.shapes import infer_shapes
 from qewton.equations.expr.ops import OPS, ShapeError
 from qewton.equations.geometry.markers import markers
 from qewton.equations.geometry.sets import (

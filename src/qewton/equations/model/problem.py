@@ -85,27 +85,30 @@ class Problem(Printable):
             self.partitions + tuple(p for p in derived if p.whole not in declared),
         )
 
-    def task(self, unknown=(), fixed=None, varying=None, observed=None) -> Task:
-        """The task of solving or learning this problem with the given roles.
+    def task(self, unknown=(), fixed=None, varying=None) -> Task:
+        """The task of solving or learning this problem with the given roles and data.
 
-            problem.task(unknown=[u], fixed={f: 1.0, Omega: mesh}, varying={nu: values})
+            problem.task(
+                unknown={u: FunctionData(u_samples, on=Gamma, noisy=True)},
+                fixed={f: 1.0, Omega: mesh},
+                varying={nu: Range(0.1, 1.0)},
+            )
+
+        Each argument is a list of functions (and sets), or a dict from them to their
+        data: a `FunctionData`, or a plain value it wraps (see `FunctionData.value`);
+        for a set, its mesh. Data can also be given later with `task.set_data`.
 
         Args:
-            unknown: The functions to solve for, as a list.
-            fixed: Functions and sets with one known value, as a list or a dict from
-                each to its value: a number, an array over the function's inputs, an
-                expression, or for a set its mesh.
-            varying: Functions and sets known per instance of a batch, as a list or a
-                dict: an array with one entry per instance along its first axis, a
-                `Range` for a scalar, or for a set one mesh per instance.
-            observed: For unknowns that come with samples, a dict from each to an
-                `Observed` saying where the samples lie.
+            unknown: The functions to solve for; data given for one are observations.
+            fixed: Functions and sets with one known value.
+            varying: Functions and sets known per instance of a batch: arrays with
+                one entry per instance along their first axis, or a `Range`.
 
-        Every function not listed is fixed, with a warning if it has no value.
+        Every function not listed is fixed, with a warning if it has no data.
         Raises TypeError for arguments of the wrong type and TaskError for roles or
-        values that do not fit the problem (see `TaskBuilder`).
+        data that do not fit the problem (see `DataChecker`).
         """
-        return build_task(self, unknown, fixed, varying, observed)
+        return build_task(self, unknown, fixed, varying)
 
     def symbols(self) -> frozenset[FunctionSymbol]:
         """Every function: those in a constraint, and the declared `functions`."""

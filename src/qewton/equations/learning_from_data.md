@@ -1,6 +1,6 @@
 # Learning from data: status
 
-`eq.learn(inputs, outputs, problem=None, on=None, noisy=False)`; example in `notebooks/learning_from_data.ipynb`.
+`eq.learn(inputs, outputs, problem=None, on=None, noisy=False, fixed=None)`; example in `notebooks/learning_from_data.ipynb`.
 
 ## Possible now
 
@@ -9,7 +9,8 @@
 - Only shapes and sizes are read, at most 16 samples of a sequence without shapes, so data larger than memory works.
 - Layouts: one value, a grid or points per sample, one block per input coordinate (e.g. points in x at each time step).
 - Placing samples at the points of a discrete geometry (grid, mesh nodes, point cloud), through `on=` or the sets of the equations.
-- Checks: one number of samples for all functions, readable shapes, a match with the geometry's points.
+- Data of any function as `FunctionData(value, on, noisy)`, given with the task or later with `task.set_data`.
+- Checks when data is given (a TaskError): one number of samples for all functions, readable shapes; a match with the geometry's points is checked by the analysis.
 - Suggestions with reasons: FNO, POD, DeepONet, graph and transformer operators, regression, field encoders, few samples, streaming.
 
 ## Still open

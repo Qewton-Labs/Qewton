@@ -11,7 +11,7 @@ from qewton.equations import (
     grad,
     lap,
 )
-from qewton.equations.analysis.prepare.infer import infer_shapes
+from qewton.equations.model.shapes import infer_shapes
 from qewton.equations.analysis.context import signatures
 from qewton.equations.expr.ops import ShapeError
 from qewton.equations.printing.text import pretty

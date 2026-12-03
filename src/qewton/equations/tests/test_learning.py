@@ -54,10 +54,9 @@ class TestTask:
         inputs = np.zeros((10, 50, 1))
         outputs = np.ones((10, 50, 1))
         task = learn(inputs={f: inputs, g: None}, outputs={u: outputs})
-        samples = task.mapping.samples
-        assert set(samples) == {f, u} and samples[u].source is outputs
-        assert not task.values  # the samples are no values of the task
-        assert "10 samples of f, u" in str(task)
+        assert set(task.data) == {f, u}
+        assert task.data[u].samples.source is outputs and task.sample_count == 10
+        assert "observed u: 10 samples of shape (50, 1)" in str(task)
 
     def test_outputs_sampled_on_part_of_where_they_live(self):
         task = learn(inputs=[f], outputs=[u], on={u: Boundary(Omega)}, noisy=True)
@@ -80,7 +79,11 @@ class TestTask:
                 TaskError,
                 "inputs and outputs only",
             ),
-            ({"inputs": [f], "outputs": [u], "on": {f: "Omega"}}, TypeError, "on a set"),
+            (
+                {"inputs": [f], "outputs": [u], "on": {f: "Omega"}},
+                TypeError,
+                "must be a set",
+            ),
         ],
     )
     def test_mistakes_are_refused(self, arguments, error, message):
@@ -145,3 +148,31 @@ class TestWithKnownPhysics:
         assert ctx.classification.pde_types
         sections = report_sections(ctx)
         assert "Normalized" in sections and "Classification" in sections
+
+
+class TestData:
+    """Data of a learning task: FunctionData, fixed values and data given later."""
+
+    problem = Problem((Eq(-lap(u, x), f).on(Omega),))
+
+    def test_inputs_can_be_noisy_too(self):
+        from qewton.equations import (
+            FunctionData,
+        )  # pylint: disable=import-outside-toplevel
+
+        task = learn(inputs={f: FunctionData(np.zeros((4, 3)), noisy=True)}, outputs=[u])
+        assert task.data[f].noisy and not task.data[u].noisy
+
+    def test_other_functions_get_values_through_fixed(self):
+        k = FunctionSymbol(Variable("k", dim=1), None)
+        problem = Problem((Eq(-k * lap(u, x), f).on(Omega),))
+        task = learn(inputs=[f], outputs=[u], problem=problem, fixed={k: 2.0})
+        assert str(task.data[k]) == "a value"
+        assert not task.diagnostics  # every fixed function has a value
+
+    def test_samples_given_later_share_the_count(self):
+        task = learn(inputs=[f], outputs={u: np.zeros((5, 3))})
+        task.set_data(f, np.ones((5, 3)))
+        assert task.sample_count == 5
+        with pytest.raises(TaskError, match="f has 4"):
+            task.set_data(f, np.ones((4, 3)))

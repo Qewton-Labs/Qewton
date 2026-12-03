@@ -79,9 +79,10 @@ def test_a_function_has_one_role(p):
         p.task(unknown=[u], fixed=[u])
 
 
-def test_unknown_has_no_value(p):
-    with pytest.raises(TaskError, match="cannot be given a value"):
-        p.task(unknown={symbol(p, "u"): 1.0})
+def test_a_value_of_an_unknown_is_an_observation(p):
+    u = symbol(p, "u")
+    task = p.task(unknown={u: 1.0})
+    assert set(task.observed) == {u} and task.kind.value == "inverse problem"
 
 
 def test_keys_must_be_functions_or_sets(p):
@@ -94,12 +95,12 @@ def test_a_factor_of_a_product_can_get_a_mesh():
     space = next(s for s in h.sets() if str(s).startswith("Omega"))
     factor = space.factors[0]
     task = h.task(unknown=[symbol(h, "w")], fixed={factor: "mesh"})
-    assert task.values[factor] == "mesh"
+    assert task.meshes[factor] == "mesh"
 
 
 def test_set_values_are_meshes(p):
     task = p.task(unknown=[symbol(p, "u")], fixed={omega(p): "mesh"})
-    assert task.values[omega(p)] == "mesh"
+    assert task.meshes[omega(p)] == "mesh"
     assert task.roles[omega(p)] is Role.FIXED
 
 

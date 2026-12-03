@@ -8,7 +8,7 @@ from enum import Enum
 from math import prod
 
 from qewton.config.variables import Variable
-from qewton.equations.analysis.prepare.infer import constraint_shape
+from qewton.equations.model.shapes import constraint_shape
 from qewton.equations.analysis.structure.structure import (
     Orders,
     constraint_orders,

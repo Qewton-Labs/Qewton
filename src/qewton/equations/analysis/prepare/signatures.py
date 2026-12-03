@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic, warning
-from qewton.equations.analysis.prepare.infer import Inference
+from qewton.equations.model.shapes import Inference
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.ops import Shape

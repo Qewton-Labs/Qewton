@@ -15,7 +15,7 @@ def test_a_varying_constant_can_have_a_range():
     task = p.task(unknown=[symbol(p, "u")], varying={nu: Range(0.01, 0.1, scale="log")})
     assert task.roles[nu] is Role.VARYING
     assert task.batch_axes[nu].name == "p_nu"
-    assert task.values[nu] == Range(0.01, 0.1, "log")
+    assert task.data[nu].value == Range(0.01, 0.1, "log")
 
 
 def test_a_range_is_one_number_per_instance_also_for_a_function_of_space():
@@ -51,8 +51,8 @@ def test_the_task_prints_its_ranges():
         unknown=[symbol(p, "u")],
         varying={symbol(p, "nu"): Range(0.01, 0.1, "log"), symbol(p, "f"): Range(-1, 1)},
     )
-    assert "range of f: [-1, 1]" in str(task)
-    assert "range of nu: [0.01, 0.1] (log)" in str(task)
+    assert "data of f: range [-1, 1]" in str(task)
+    assert "data of nu: range [0.01, 0.1] (log)" in str(task)
 
 
 @pytest.mark.parametrize(
