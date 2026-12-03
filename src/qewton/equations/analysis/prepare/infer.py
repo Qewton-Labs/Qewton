@@ -45,6 +45,14 @@ class Inference:
 
 
 def infer_shapes(problem: Problem) -> Inference:
+    """The output shape of every function of `problem`, undeclared ones inferred.
+
+    Known shapes are propagated through the constraints until nothing changes; a
+    function still open is then taken as a scalar (and listed in `defaulted`), and
+    propagation resumes. Raises ShapeError if two uses of a function, or the two
+    sides of a constraint, have different shapes, or if a function whose shape is
+    open is indexed.
+    """
     solver = _Solver({})
     defaulted: list[FunctionSymbol] = []
     while True:
@@ -60,7 +68,7 @@ def infer_shapes(problem: Problem) -> Inference:
         solver.env[pending[0]] = ()
         defaulted.append(pending[0])
     for constraint in problem.constraints:
-        _check(constraint, solver.env)
+        constraint_shape(constraint, solver.env)
     shapes = {
         symbol: symbol.shape if symbol.shape is not None else solver.env[symbol]
         for symbol in _symbols_in_order(problem)
@@ -85,13 +93,11 @@ def constraint_shape(
     """The shape of both sides of `constraint`, when the shape of every function is
     given; a scalar constant side fits any shape."""
     left, right = (_determined(side, shapes) for side in constraint.sides)
-    if left == right:
+    if left == right or _scalar_const(constraint.rhs, right):
         return left
-    if left == () and isinstance(constraint.lhs, Const):
+    if _scalar_const(constraint.lhs, left):
         return right
-    if right == () and isinstance(constraint.rhs, Const):
-        return left
-    raise ShapeError(f"Cannot determine scalar equation components for {constraint}.")
+    raise ShapeError(f"In {constraint}: the sides have shapes {left} and {right}.")
 
 
 def _determined(expr: Expr, shapes: Mapping[FunctionSymbol, Shape]) -> Shape:
@@ -148,14 +154,3 @@ class _Solver:
             raise ShapeError(
                 f"{symbol.name!r} is used with shapes {self.env[symbol]} and {shape}."
             )
-
-
-def _check(constraint: Constraint, env: Env) -> None:
-    left, right = (side.shape_with(env) for side in constraint.sides)
-    if (
-        left == right
-        or _scalar_const(constraint.lhs, left)
-        or _scalar_const(constraint.rhs, right)
-    ):
-        return
-    raise ShapeError(f"In {constraint}: the sides have shapes {left} and {right}.")

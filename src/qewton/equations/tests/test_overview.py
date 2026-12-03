@@ -7,7 +7,7 @@ def names(items):
 
 
 def test_poisson_overview():
-    o = poisson().overview()
+    o = overview(poisson())
     assert o.time is None
     assert [a.name for a in o.space] == ["x"]
     assert set(names(o.sets)) == {"Omega", "∂Omega", "Gamma_D", "Gamma_N"}
@@ -15,19 +15,19 @@ def test_poisson_overview():
 
 
 def test_heat_lists_time_and_the_factors_of_products():
-    o = heat().overview()
+    o = overview(heat())
     assert o.time.name == "t"
     assert [a.name for a in o.space] == ["x"]
     assert {"Omega", "I", "Omega × I"} <= set(names(o.sets))
 
 
 def test_assumed_shapes_are_marked():
-    assert "w(x, t)  scalar (assumed)" in str(heat().overview())
-    assert "(assumed)" not in str(poisson().overview())
+    assert "w(x, t)  scalar (assumed)" in str(overview(heat()))
+    assert "(assumed)" not in str(overview(poisson()))
 
 
 def test_functions_show_their_inputs():
-    text = str(poisson().overview())
+    text = str(overview(poisson()))
     assert "u(x)  scalar" in text
     assert "nu  (constant)  scalar" in text
 

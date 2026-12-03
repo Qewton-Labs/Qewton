@@ -6,7 +6,8 @@ small base class instead of writing `check` itself:
 
 - `BlockTypeRule`: a method for each type of coupled block (elliptic, parabolic, ...);
 - `BatchModeRule`: a method for each way a parameter enters the equations;
-- `TrainingRule`: a method for each kind of data an unknown has.
+- `TrainingRule`: a method for each kind of data an unknown has;
+- `SampleRule`: a method for each way the samples of a learned mapping are laid out.
 
 The order of the classes is the order of the suggestions.
 """
@@ -18,10 +19,13 @@ from typing import TYPE_CHECKING, ClassVar
 
 from qewton.equations.analysis.classification.equations import PdeType
 from qewton.equations.analysis.classification.facts import Fact
+from qewton.equations.analysis.classification.spaces import FunctionSpace
+from qewton.equations.analysis.layouts import Discretization, SampleLayout
 from qewton.equations.analysis.structure.batching import BatchMode
 from qewton.equations.analysis.suggestions.base import Category, Rule, Suggestion
 from qewton.equations.analysis.training import TrainingMode
 from qewton.equations.model.constraints import Relation
+from qewton.geometries.base import Structure
 
 if TYPE_CHECKING:
     from qewton.equations.analysis.context import AnalysisContext
@@ -100,10 +104,10 @@ class HigherOrderElements(Rule):
         facts = [
             f
             for f in ctx.classification.spaces
-            if getattr(f.value, "kind", None) == "H" and f.value.order >= 2  # type: ignore
+            if f.value.rank >= FunctionSpace.H2.rank  # type: ignore[union-attr]
         ]
         if facts:
-            names = ", ".join(sorted(str(f.subject.variable.name) for f in facts))  # type: ignore
+            names = ", ".join(sorted(f.subject.name for f in facts))  # type: ignore
             yield self.suggestion(
                 f"{names} need second derivatives (H2 or higher)", facts
             )
@@ -221,7 +225,7 @@ class TrainingRule(Rule, register=False):
             return
         method = self.batched_method if task.batch_axes else self.method
         for symbol, mode in ctx.training_modes.items():
-            if mode is not self.mode:
+            if mode is not self.mode or self.covered(ctx, symbol):
                 continue
             name = str(symbol.variable.name)
             data = task.observed.get(symbol)
@@ -230,6 +234,11 @@ class TrainingRule(Rule, register=False):
             if data is not None and data.noisy:
                 why += "; noisy samples call for a regularized or robust misfit"
             yield self.suggestion(why, (Fact("training_mode", name, mode, why),), method)
+
+    def covered(self, ctx: AnalysisContext, symbol) -> bool:
+        """Whether a more specific rule speaks for this unknown instead."""
+        del ctx, symbol
+        return False
 
 
 _ONE_NETWORK = ", one network over the varying inputs"
@@ -251,3 +260,177 @@ class SupervisedSurrogate(TrainingRule):
     mode = TrainingMode.DATA_DRIVEN
     method = "supervised regression of a surrogate; equations optional"
     batched_method = "supervised operator learning (FNO, DeepONet); equations optional"
+
+    def covered(self, ctx: AnalysisContext, symbol) -> bool:
+        # With its samples read, the rules below say which method and why.
+        return symbol in ctx.sample_layouts
+
+
+# Learning from samples: one method per way the samples are laid out.
+
+
+class SampleRule(Rule, register=False):
+    """Suggest `method` for a learned mapping whose sampled outputs and inputs fit.
+
+    `reason` gets the layouts of the sampled inputs and outputs and returns why the
+    method applies, or None if it does not.
+    """
+
+    category = Category.LEARNING
+
+    def check(self, ctx: AnalysisContext) -> Iterator[Suggestion]:
+        mapping = ctx.task.mapping
+        if mapping is None:
+            return
+        inputs, outputs = ctx.sample_layouts.sides(mapping)
+        if not outputs:
+            return
+        why = self.reason(inputs, outputs, ctx)
+        if why is not None:
+            facts = [Fact("sample_layout", lay.name, lay.where(), why) for lay in outputs]
+            yield self.suggestion(why, facts)
+
+    def reason(
+        self,
+        inputs: list[SampleLayout],
+        outputs: list[SampleLayout],
+        ctx: AnalysisContext,
+    ) -> str | None:
+        """Why the method fits sampled `inputs` and `outputs` (at least one), or
+        None if it does not; `ctx` gives the rest of the analysis."""
+        raise NotImplementedError
+
+
+def _names(layouts: list[SampleLayout]) -> str:
+    return ", ".join(layout.name for layout in layouts)
+
+
+def _fields(layouts: list[SampleLayout]) -> list[SampleLayout]:
+    return [layout for layout in layouts if layout.field]
+
+
+def _described(layouts: list[SampleLayout]) -> str:
+    """The layouts as one phrase, grouped by where they sit."""
+    groups: dict[tuple, list[SampleLayout]] = {}
+    for layout in layouts:
+        key = (layout.discretization, layout.sizes, layout.on, layout.structure)
+        groups.setdefault(key, []).append(layout)
+    return "; ".join(f"{_names(group)}: {group[0].where()}" for group in groups.values())
+
+
+class ValueRegression(SampleRule):
+    method = "regression: a Gaussian process, or an MLP for many samples"
+
+    def reason(self, inputs, outputs, ctx):
+        if _fields(inputs + outputs):
+            return None
+        return f"{_names(inputs + outputs)}: one value per sample"
+
+
+class FieldEncoder(SampleRule):
+    method = (
+        "an encoder of the input fields (CNN on a grid, PointNet or GNN on points), "
+        "then regression"
+    )
+
+    def reason(self, inputs, outputs, ctx):
+        fields = _fields(inputs)
+        if _fields(outputs) or not fields:
+            return None
+        return f"{_names(outputs)}: one value per sample, from {_described(fields)}"
+
+
+class FourierNeuralOperator(SampleRule):
+    method = "Fourier neural operator or U-Net on the grid, if it is evenly spaced"
+
+    def reason(self, inputs, outputs, ctx):
+        fields = _fields(inputs + outputs)
+        if not _fields(outputs) or any(
+            f.discretization is not Discretization.GRID for f in fields
+        ):
+            return None
+        why = _described(fields)
+        if any(f.varies for f in fields):
+            why += "; an FNO learns across resolutions"
+        return why
+
+
+class PodRegression(SampleRule):
+    method = (
+        "POD of the fields, then regression of the coefficients "
+        "(PCA-Net, or a Gaussian process)"
+    )
+
+    def reason(self, inputs, outputs, ctx):
+        fields = _fields(inputs + outputs)
+        if not _fields(outputs) or any(f.varies for f in fields):
+            return None
+        known = all(f.positions_known for f in fields)
+        same = "the same in every sample" if known else "if the same in every sample"
+        return f"{_described(fields)}, {same}"
+
+
+class DeepOperatorNetwork(SampleRule):
+    method = "DeepONet: a branch net over the inputs, a trunk net over the output points"
+
+    def reason(self, inputs, outputs, ctx):
+        fields = _fields(outputs)
+        if not fields or any(f.varies for f in inputs):
+            return None
+        why = _described(fields)
+        unplaced = [f for f in fields if not f.positions_known]
+        if unplaced:
+            why += (
+                f"; the trunk needs the coordinates of the points of {_names(unplaced)}: "
+                "give the set they lie on, learn(on=...)"
+            )
+        return why
+
+
+class GraphOperator(SampleRule):
+    method = (
+        "a graph neural operator or MeshGraphNet; "
+        "a transformer operator (GNOT, Transolver) for changing point sets"
+    )
+
+    def reason(self, inputs, outputs, ctx):
+        fields = _fields(inputs + outputs)
+        if not _fields(outputs):
+            return None
+        chosen = [
+            f
+            for f in fields
+            if f.varies
+            or f.structure is Structure.MESH
+            or (f.discretization is Discretization.POINTS and not f.placed)
+        ]
+        return _described(chosen) if chosen else None
+
+
+# Below this many samples, deep operators rarely beat kernel methods.
+FEW_SAMPLES = 100
+# Above this many bytes, the data is not copied into memory for training.
+LARGE_DATA = 4 * 10**9
+
+
+class FewSamples(SampleRule):
+    method = "a Gaussian process or kernel regression (on POD coefficients for fields)"
+
+    def reason(self, inputs, outputs, ctx):
+        count = ctx.task.mapping.count
+        if count >= FEW_SAMPLES:
+            return None
+        return f"only {count} samples; deep operators need more"
+
+
+class StreamedTraining(SampleRule):
+    method = "train on mini-batches read from storage, without a copy in memory"
+
+    def reason(self, inputs, outputs, ctx):
+        layouts = ctx.sample_layouts
+        if layouts.read_on_access:
+            return f"{_names(list(layouts.read_on_access))}: read on access"
+        total = layouts.nbytes
+        if total is not None and total > LARGE_DATA:
+            return f"{total / 1e9:.1f} GB of samples"
+        return None

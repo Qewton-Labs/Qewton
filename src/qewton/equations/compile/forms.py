@@ -38,7 +38,7 @@ class Measure:
 
 @dataclass(frozen=True)
 class FormTerm:
-    """`sign * integral of integrand over measure`."""
+    """`sign * integral of integrand over measure`, with `sign` +1 or -1."""
 
     sign: int
     integrand: Expr
@@ -88,7 +88,8 @@ class WeakProblem:
 
     @property
     def linearity(self) -> Linearity:
-        """LINEAR if every term is linear in the unknowns, NONLINEAR if one is not."""
+        """NONLINEAR if some term is nonlinear in the unknowns, else LINEAR if some
+        term contains one, else NONE."""
         unknowns = frozenset(self.unknowns)
         found = {
             term.integrand.linearity(unknowns)

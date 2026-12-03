@@ -34,7 +34,9 @@ Inequality conditions are not used: they are reported by the compiler.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from math import isclose
 
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic, info, warning
@@ -49,7 +51,7 @@ from qewton.equations.analysis.classification.traces import (
     vanishes,
 )
 from qewton.equations.analysis.structure.structure import signed_terms
-from qewton.equations.compile.by_parts import BoundaryPiece
+from qewton.equations.compile.by_parts import BoundaryPiece, paired
 from qewton.equations.compile.forms import FormTerm, Measure
 from qewton.equations.expr.api import dot, inner, tangential
 from qewton.equations.expr.base import Expr
@@ -60,7 +62,7 @@ from qewton.equations.expr.leaves import (
     Normal,
     Tangent,
 )
-from qewton.equations.expr.monomials import Monomial, combine, expand
+from qewton.equations.expr.monomials import TOLERANCE, Monomial, combine, expand
 from qewton.equations.expr.ops import OPS, Shape
 from qewton.equations.expr.wrappers import Restrict
 from qewton.equations.geometry.sets import Boundary, SetNode
@@ -82,9 +84,13 @@ class Condition:
 class BoundaryContext:
     """What the treatment of the boundary of one equation needs to know.
 
-    `test` is the test function of `owner`, `components` the number of components of
-    `owner` and `dim` the dimension of the domain; `shapes` holds the shape of every
-    function.
+    `boundary` is the boundary of the equation's domain and `regions` the parts its
+    terms are treated on (see `WeakFormCompiler.regions`). `test` is the test
+    function of `owner`, `components` the number of components of `owner` and `dim`
+    the number of spatial coordinates of `owner`. `conditions` are the boundary
+    conditions of the problem, `unknowns` all unknowns, `periodic` the sets of the
+    periodic declarations, `shapes` the shape of every function including the test
+    functions, and `time` the time coordinate or None.
     """
 
     boundary: Boundary
@@ -96,7 +102,7 @@ class BoundaryContext:
     conditions: tuple[Condition, ...]
     unknowns: frozenset[FunctionSymbol]
     periodic: frozenset[SetNode]
-    shapes: dict
+    shapes: Mapping[FunctionSymbol, Shape]
     time: Variable | None = None
 
     @property
@@ -146,8 +152,9 @@ class _Ratio:
         )
 
     def same(self, other: _Ratio) -> bool:
+        """Whether two ratios are equal: the same number and the same factors."""
         return (
-            abs(self.value - other.value) <= 1e-12 * max(1.0, abs(self.value))
+            isclose(self.value, other.value, rel_tol=TOLERANCE, abs_tol=TOLERANCE)
             and self.numerator == other.numerator
             and self.denominator == other.denominator
         )
@@ -171,10 +178,6 @@ def _take(counter: Counter, item: Expr) -> bool:
         counter[item] -= 1
         return True
     return False
-
-
-def _name(region: SetNode) -> str:
-    return str(getattr(region, "name", region))
 
 
 def _test_monomials(test: Expr, context: BoundaryContext) -> tuple[Monomial, ...]:
@@ -310,34 +313,41 @@ class _Match:
     from) to the position of the condition's monomial it is k times."""
 
     ratio: _Ratio
-    used: dict[int, int]
+    used: Mapping[int, int]
 
+    @classmethod
+    def best(cls, group: list[Monomial], stated: tuple[Monomial, ...]) -> _Match | None:
+        """The ratio k under which the most monomials of `group` are k times
+        monomials of `stated`, and which monomial of `stated` each one is; None if
+        no core of `group` is stated."""
+        best: _Match | None = None
+        for first, target in enumerate(group):
+            for source_index, source in enumerate(stated):
+                if source.core is None or source.core != target.core:
+                    continue
+                ratio = _Ratio.between(target, source)
+                used = {first: source_index}
+                for other, monomial in enumerate(group):
+                    if other != first:
+                        partner = cls._partner(ratio, monomial, stated, used)
+                        if partner is not None:
+                            used[other] = partner
+                if best is None or len(used) > len(best.used):
+                    best = cls(ratio, used)
+        return best
 
-def _best_match(group: list[Monomial], stated: tuple[Monomial, ...]) -> _Match | None:
-    """The ratio k under which the most monomials of `group` are k times monomials of
-    `stated`, and which monomial of `stated` each one is."""
-    best: _Match | None = None
-    for first, target in enumerate(group):
-        for source_index, source in enumerate(stated):
-            if source.core is None or source.core != target.core:
+    @staticmethod
+    def _partner(
+        ratio: _Ratio, monomial: Monomial, stated: tuple[Monomial, ...], used: Mapping
+    ) -> int | None:
+        """The position of a monomial of `stated` not yet used that `monomial` is
+        `ratio` times, or None."""
+        for index, candidate in enumerate(stated):
+            if index in used.values() or candidate.core != monomial.core:
                 continue
-            match = _Match(_Ratio.between(target, source), {first: source_index})
-            for other, monomial in enumerate(group):
-                if other != first:
-                    _extend(match, other, monomial, stated)
-            if best is None or len(match.used) > len(best.used):
-                best = match
-    return best
-
-
-def _extend(match: _Match, index: int, monomial: Monomial, stated) -> None:
-    """Add `monomial` to `match` if a free monomial of `stated` is k times it."""
-    for candidate_index, candidate in enumerate(stated):
-        if candidate_index in match.used.values() or candidate.core != monomial.core:
-            continue
-        if match.ratio.same(_Ratio.between(monomial, candidate)):
-            match.used[index] = candidate_index
-            return
+            if ratio.same(_Ratio.between(monomial, candidate)):
+                return index
+        return None
 
 
 @dataclass(frozen=True)
@@ -351,7 +361,7 @@ class _Choice:
     match: _Match
 
 
-def restrict_unknowns(expr: Expr, region: SetNode, unknowns: frozenset) -> Expr:
+def _restrict_unknowns(expr: Expr, region: SetNode, unknowns: frozenset) -> Expr:
     """`expr` with its largest parts that hold unknowns and no normal restricted to
     `region`: dot(∇u, n) becomes dot((∇u)|, n)."""
     if not expr.contains(unknowns):
@@ -360,42 +370,28 @@ def restrict_unknowns(expr: Expr, region: SetNode, unknowns: frozenset) -> Expr:
         return Restrict(expr, region)
     children = expr.children()
     return expr.with_children(
-        tuple(restrict_unknowns(c, region, unknowns) for c in children)
+        tuple(_restrict_unknowns(c, region, unknowns) for c in children)
     )
+
+
+def _divided(body: Expr, denominator: Iterable[Expr]) -> Expr:
+    """`body` divided by each factor of `denominator`."""
+    for factor in denominator:
+        body = body * OPS.pow(factor, Const(-1))
+    return body
 
 
 def _term(
     monomial: Monomial, divide: list[Expr], test: Expr, region: SetNode, context
 ) -> FormTerm:
+    """The boundary term ∫_region inner(monomial / divide, test), with the unknowns of
+    the monomial restricted to `region`."""
     core = monomial.core
     if core is not None:
-        core = restrict_unknowns(core, region, context.unknowns)
-    body = replace(monomial, core=core).magnitude() or Const(1.0)
-    for factor in divide:
-        body = body * OPS.pow(factor, Const(-1))
+        core = _restrict_unknowns(core, region, context.unknowns)
+    body = _divided(replace(monomial, core=core).magnitude() or Const(1.0), divide)
     sign = -1 if monomial.coef < 0 else 1
-    return FormTerm(sign, _pair(body, test, context.shapes), Measure(region))
-
-
-def _pair(body: Expr, test: Expr, shapes) -> Expr:
-    shape: Shape | None = _shape(body, shapes)
-    test_shape = _shape(test, shapes)
-    if shape == () and test_shape not in (None, ()):
-        body = body * Const(_ones(test_shape))
-    return inner(body, test)
-
-
-def _shape(expr: Expr, shapes) -> Shape | None:
-    try:
-        return expr.shape_with(shapes)
-    except ValueError:
-        return None
-
-
-def _ones(shape: Shape) -> float | tuple:
-    if not shape:
-        return 1.0
-    return tuple(_ones(shape[1:]) for _ in range(shape[0]))
+    return FormTerm(sign, paired(body, test, context.shapes), Measure(region))
 
 
 class _Region:
@@ -464,7 +460,7 @@ class _Region:
             stated = _stated(condition, self.context)
             for test in dict.fromkeys(t for _, t, _ in left):
                 group = [i for i, (_, t, _) in enumerate(left) if t == test]
-                found = _best_match([left[i][0] for i in group], stated.monomials)
+                found = _Match.best([left[i][0] for i in group], stated.monomials)
                 if found is None:
                     continue
                 if best is None or len(found.used) > len(best.match.used):
@@ -508,16 +504,15 @@ class _Region:
         )
         parts: list[Expr] = list(ratio.numerator)
         magnitude = abs(ratio.value)
-        if abs(magnitude - 1.0) > 1e-12:
+        if not isclose(magnitude, 1.0, abs_tol=TOLERANCE):
             parts.insert(0, Const(magnitude))
         for factor in reversed(parts):
             body = factor * body
-        for factor in ratio.denominator:
-            body = body * OPS.pow(factor, Const(-1))
+        body = _divided(body, ratio.denominator)
         value = -ratio.value * sign
         return FormTerm(
             -1 if value < 0 else 1,
-            _pair(body, test, self.context.shapes),
+            paired(body, test, self.context.shapes),
             Measure(self.region),
         )
 
@@ -526,7 +521,7 @@ class _Region:
         if ratio.denominator:
             times += " / (" + " · ".join(str(f) for f in ratio.denominator) + ")"
         return info(
-            f"On {_name(self.region)} the condition is multiplied by {times} to state "
+            f"On {self.region} the condition is multiplied by {times} to state "
             "the flux of the equation.",
             condition.data.row.constraint,
         )
@@ -552,7 +547,7 @@ def _combined(entries: list[_Entry]) -> list[tuple[Monomial, Expr, _Entry]]:
         else:
             monomial = replace(seen[0], coef=seen[0].coef + entry.monomial.coef)
             totals[key] = (monomial, entry.test, seen[2])
-    return [t for t in totals.values() if abs(t[0].coef) > 1e-12]
+    return [t for t in totals.values() if abs(t[0].coef) > TOLERANCE]
 
 
 def _scalar_forms(
@@ -572,14 +567,21 @@ def _scalar_forms(
 def boundary_terms(
     pieces: list[BoundaryPiece], context: BoundaryContext
 ) -> tuple[list[FormTerm], list[Diagnostic]]:
-    """The boundary part of a weak form, and notes about what had to be kept raw."""
+    """The boundary terms of one tested equation, and notes on them.
+
+    `pieces` are the boundary pieces of its integration by parts (`Pieces.boundary`).
+    Returns the terms, each over `Measure(region)` of a region of the context, and
+    diagnostics: infos for periodic cancellation and for conditions scaled by a
+    coefficient, and a warning for each integral that no condition states, which is
+    kept as it is.
+    """
     terms: list[FormTerm] = []
     notes: list[Diagnostic] = []
     if not pieces:
         return terms, notes
     for region in context.regions:
         if region in context.periodic:
-            notes.append(info(f"The boundary terms on {_name(region)} cancel.", region))
+            notes.append(info(f"The boundary terms on {region} cancel.", region))
             continue
         treatment = _Region(region, context)
         live = treatment.live(pieces)
@@ -632,6 +634,4 @@ def _unstated(treatment: _Region) -> Diagnostic:
         why = "no condition on it states the boundary flux"
     else:
         why = "there is no condition on it"
-    return warning(
-        f"The boundary integral on {_name(region)} is kept as it is: {why}.", region
-    )
+    return warning(f"The boundary integral on {region} is kept as it is: {why}.", region)

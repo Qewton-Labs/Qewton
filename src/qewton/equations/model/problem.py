@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from qewton.config.variables import Variable
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.ops import AxisError
-from qewton.equations.geometry.coordinates import check_coordinate
+from qewton.equations.geometry.coordinates import axes_text, check_coordinate
 from qewton.equations.geometry.sets import (
     Interface,
     Partition,
@@ -31,6 +31,25 @@ from qewton.equations.printable import Printable
 
 @dataclass(frozen=True)
 class Problem(Printable):
+    """A set of constraints and what they are posed on.
+
+    Args:
+        constraints: The equations, inequalities and conditions, each holding on a
+            set (`Eq(lhs, rhs).on(Omega)`) or globally.
+        partitions: Declared `Partition`s of sets into parts. Partitions implied by
+            the markers of a mesh whose parts the constraints use are added.
+        periodic: `Periodic` declarations: pairs of sets that are the same place.
+        time: The time coordinate (dim 1), or None for a stationary problem.
+        interfaces: `Interface`s between subdomains that need transmission
+            conditions, so that missing ones are reported.
+        functions: Functions used in no constraint, such as the data of a learning
+            task. A problem needs a constraint or a function.
+
+    Raises TypeError for entries of the wrong kind, ValueError for an empty problem
+    or a time coordinate of another dimension, and AxisError for a constraint using
+    coordinates its set does not have.
+    """
+
     constraints: tuple[Constraint, ...]
     partitions: tuple[Partition, ...] = ()
     periodic: tuple[Periodic, ...] = ()
@@ -67,20 +86,26 @@ class Problem(Printable):
         )
 
     def task(self, unknown=(), fixed=None, varying=None, observed=None) -> Task:
-        """Assign roles to the functions of this problem; see `build_task`.
+        """The task of solving or learning this problem with the given roles.
 
-        problem.task(unknown=[u], fixed={f: 1.0, Omega: mesh}, varying={nu: samples})
+            problem.task(unknown=[u], fixed={f: 1.0, Omega: mesh}, varying={nu: values})
 
-        Samples of an unknown go in `observed={u: Observed(on=..., samples=...)}`.
+        Args:
+            unknown: The functions to solve for, as a list.
+            fixed: Functions and sets with one known value, as a list or a dict from
+                each to its value: a number, an array over the function's inputs, an
+                expression, or for a set its mesh.
+            varying: Functions and sets known per instance of a batch, as a list or a
+                dict: an array with one entry per instance along its first axis, a
+                `Range` for a scalar, or for a set one mesh per instance.
+            observed: For unknowns that come with samples, a dict from each to an
+                `Observed` saying where the samples lie.
+
+        Every function not listed is fixed, with a warning if it has no value.
+        Raises TypeError for arguments of the wrong type and TaskError for roles or
+        values that do not fit the problem (see `TaskBuilder`).
         """
         return build_task(self, unknown, fixed, varying, observed)
-
-    def overview(self):
-        """The coordinates, sets and functions of this problem; print it to read it."""
-        # pylint: disable-next=import-outside-toplevel,cyclic-import
-        from qewton.equations.analysis.problem_overview import overview
-
-        return overview(self)
 
     def symbols(self) -> frozenset[FunctionSymbol]:
         """Every function: those in a constraint, and the declared `functions`."""
@@ -151,7 +176,7 @@ def _check_axes(constraint: Constraint, time: Variable | None) -> None:
     used = constraint.lhs.free_axes | constraint.rhs.free_axes
     extra = used - allowed
     if extra:
-        names = "{" + ", ".join(sorted(str(axis.name) for axis in extra)) + "}"
+        names = "{" + axes_text(extra) + "}"
         where = "globally" if on is None else f"on {on}"
         hint = (
             " Integrate or restrict it first."

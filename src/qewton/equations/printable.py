@@ -10,9 +10,14 @@ from collections.abc import Callable
 
 
 class Printable:
-    printer: Callable[[object], str] | None = (
-        None  # set by qewton.equations.printing.text
-    )
+    """Mixin: `str()` and the notebook display go through `printer`.
+
+    `printer` is `pretty`, installed when `qewton.equations.printing` is imported
+    (which `import qewton.equations` does); before that, `str()` is the default
+    object text.
+    """
+
+    printer: Callable[[object], str] | None = None
 
     def __str__(self) -> str:
         printer = self.printer

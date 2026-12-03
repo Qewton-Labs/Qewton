@@ -18,6 +18,7 @@ from qewton.equations.model.learning import learn
 from qewton.equations.model.observation import Observed
 from qewton.equations.model.problem import Problem
 from qewton.equations.model.ranges import Range
+from qewton.equations.model.samples import Samples
 from qewton.equations.model.task import Role, Task, TaskError
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "Observed",
     "Problem",
     "Range",
+    "Samples",
     "Role",
     "Task",
     "TaskError",

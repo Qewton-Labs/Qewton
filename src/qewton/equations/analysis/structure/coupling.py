@@ -8,11 +8,10 @@ from math import prod
 
 from qewton.equations.analysis.prepare.infer import constraint_shape
 from qewton.equations.expr.leaves import FunctionSymbol
+from qewton.equations.expr.ops import Shape
 from qewton.equations.geometry.sets import interface_of
 from qewton.equations.model.constraints import Constraint
 from qewton.equations.model.problem import Problem
-
-Shape = tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -44,14 +43,19 @@ class CouplingBlock:
     equations: tuple[EquationNode, ...]
     unknowns: tuple[UnknownNode, ...]
 
+    @property
+    def symbols(self) -> tuple[FunctionSymbol, ...]:
+        """The unknown functions of the block, in order of first component."""
+        return tuple(dict.fromkeys(node.symbol for node in self.unknowns))
+
 
 @dataclass(frozen=True)
 class CouplingGraph:
     """Scalar equation/unknown incidence graph and structural analysis.
 
-    Edges mean that an equation structurally contains an unknown. Without component
-    indexing in the expression language, a vector equation is conservatively connected
-    to every component of each unknown that occurs in it.
+    Edges mean that an equation structurally contains an unknown. Edges are per
+    symbol: an equation is connected to every component of each unknown in it, even
+    when only some components (`u[i]`) occur.
     """
 
     equations: tuple[EquationNode, ...]
@@ -200,9 +204,7 @@ def _nodes(
     unknown_nodes = tuple(
         UnknownNode(symbol, component)
         for symbol in unknowns
-        for component in range(
-            prod(symbol.shape if symbol.shape is not None else shapes[symbol])
-        )
+        for component in range(prod(shapes[symbol]))
     )
     return equations, unknown_nodes
 

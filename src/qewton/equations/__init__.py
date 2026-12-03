@@ -26,6 +26,9 @@ A mapping can also be learned from data, without equations or next to known ones
 
     task = eq.learn(inputs={f: f_samples, g: g_samples}, outputs={u: u_samples})
 
+The samples may be numpy arrays, torch tensors, lists of them, or sequences that
+load lazily (`eq.Samples`); the analysis reads only their shapes and sizes.
+
 The package is layered; each layer builds only on the ones before it, and its
 `__init__.py` lists its public names, which are all available from here:
 

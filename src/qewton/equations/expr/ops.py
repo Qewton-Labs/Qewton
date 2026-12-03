@@ -14,14 +14,25 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from qewton.config.variables import Variable
 
 if TYPE_CHECKING:
     from qewton.equations.expr.base import Expr
+    from qewton.equations.expr.leaves import FunctionSymbol
 
 Shape = tuple[int, ...]
+
+
+def value_shape(dim: int | tuple[int, ...] | None) -> Shape | None:
+    """The shape of a value whose Variable has dimension `dim`: () for 1, (n,) for n,
+    a tuple as given, and None for an undeclared dimension."""
+    if dim is None:
+        return None
+    if isinstance(dim, tuple):
+        return dim
+    return () if dim == 1 else (dim,)
 
 
 class ShapeError(ValueError):
@@ -96,13 +107,13 @@ class OpLinearity(str, Enum):
 class Solver(Protocol):
     """What operators and nodes may ask of shape inference."""
 
-    def known(self, expr: Any) -> Shape | None:
+    def known(self, expr: Expr) -> Shape | None:
         """The shape of `expr` if it is already determined, else None."""
 
-    def back(self, expr: Any, target: Shape) -> None:
+    def back(self, expr: Expr, target: Shape) -> None:
         """Record that `expr` has shape `target`."""
 
-    def record(self, symbol: Any, shape: Shape) -> None:
+    def record(self, symbol: FunctionSymbol, shape: Shape) -> None:
         """Record that the function `symbol`, whose shape is not declared, has
         `shape`; raises ShapeError if it already has another one."""
 
@@ -176,15 +187,28 @@ class Operator:
 
 
 class BinaryOperator(Operator):
-    """An operator of two expression arguments."""
+    """An operator of two expression arguments.
+
+    Shape inference asks `operand_shape` for an operand whose shape is open while
+    the other one's is known.
+    """
 
     arity = 2
 
-    @staticmethod
-    def _with_other(operands: tuple[Expr, ...]):
-        """(operand, the other operand), for both operands."""
+    def infer_operands(self, operands, axes, target, solver):
         first, second = operands
-        return (first, second), (second, first)
+        for operand, other in ((first, second), (second, first)):
+            shape = solver.known(other)
+            if shape is not None and solver.known(operand) is None:
+                # pylint: disable-next=assignment-from-no-return
+                found = self.operand_shape(shape, target)
+                if found is not None:
+                    solver.back(operand, found)
+
+    def operand_shape(self, other: Shape, target: Shape) -> Shape | None:
+        """The shape of one operand, given the shape of the `other` operand and of
+        the result `target`; None if they do not determine it, the default."""
+        del other, target
 
 
 class Sum(BinaryOperator):
@@ -198,14 +222,10 @@ class Sum(BinaryOperator):
             return second
         raise ShapeError(f"Cannot combine shapes {first} and {second} elementwise.")
 
-    def infer_operands(self, operands, axes, target, solver):
-        # With the other side scalar, or a scalar result, the unknown side is the
+    def operand_shape(self, other, target):
+        # With the other side scalar, or a scalar result, the open side is the
         # result. Otherwise it could be a broadcast scalar, so nothing is decided.
-        for operand, other in self._with_other(operands):
-            shape = solver.known(other)
-            if shape is not None and solver.known(operand) is None:
-                if shape == () or not target:
-                    solver.back(operand, target)
+        return target if other == () or not target else None
 
 
 class Product(BinaryOperator):
@@ -220,16 +240,13 @@ class Product(BinaryOperator):
         if second == ():
             return first
         raise ShapeError(
-            f"mul needs one scalar factor, got {first} and {second}. "
+            f"{self.name} needs one scalar factor, got {first} and {second}. "
             "Use dot or inner for two vectors."
         )
 
-    def infer_operands(self, operands, axes, target, solver):
-        # The unknown factor is the result if the other is a scalar, else a scalar.
-        for operand, other in self._with_other(operands):
-            shape = solver.known(other)
-            if shape is not None and solver.known(operand) is None:
-                solver.back(operand, target if shape == () else ())
+    def operand_shape(self, other, target):
+        # The open factor is the result if the other is a scalar, else a scalar.
+        return target if other == () else ()
 
 
 class Contraction(BinaryOperator):
@@ -243,11 +260,12 @@ class Contraction(BinaryOperator):
         first, second = shapes
         if not first or not second:
             raise ShapeError(
-                f"dot needs two non-scalar arguments, got {first} and {second}."
+                f"{self.name} needs two non-scalar arguments, got {first} and {second}."
             )
         if first[-1] != second[0]:
             raise ShapeError(
-                f"dot contracts the last axis of {first} with the first axis of {second}."
+                f"{self.name} contracts the last axis of {first} with the first axis "
+                f"of {second}."
             )
         return first[:-1] + second[1:]
 
@@ -260,14 +278,11 @@ class InnerProduct(BinaryOperator):
     def result_shape(self, shapes, axes):
         first, second = shapes
         if first != second:
-            raise ShapeError(f"inner needs equal shapes, got {first} and {second}.")
+            raise ShapeError(f"{self.name} needs equal shapes, got {first} and {second}.")
         return ()
 
-    def infer_operands(self, operands, axes, target, solver):
-        for operand, other in self._with_other(operands):
-            shape = solver.known(other)
-            if shape is not None and solver.known(operand) is None:
-                solver.back(operand, shape)
+    def operand_shape(self, other, target):
+        return other
 
 
 class CrossProduct(BinaryOperator):
@@ -278,7 +293,9 @@ class CrossProduct(BinaryOperator):
     def result_shape(self, shapes, axes):
         if shapes != ((3,), (3,)):
             first, second = shapes
-            raise ShapeError(f"cross needs two 3-vectors, got {first} and {second}.")
+            raise ShapeError(
+                f"{self.name} needs two 3-vectors, got {first} and {second}."
+            )
         return (3,)
 
     def require_operands(self, operands, solver):
@@ -295,7 +312,8 @@ class TangentialPart(BinaryOperator):
         vector, normal = shapes
         if len(normal) != 1 or vector != normal:
             raise ShapeError(
-                f"tangential needs a vector of the normal's shape {normal}, got {vector}."
+                f"{self.name} needs a vector of the normal's shape {normal}, "
+                f"got {vector}."
             )
         return vector
 
@@ -308,7 +326,7 @@ class Transpose(Operator):
 
     def result_shape(self, shapes, axes):
         if len(shapes[0]) != 2:
-            raise ShapeError(f"transpose needs a matrix, got shape {shapes[0]}.")
+            raise ShapeError(f"{self.name} needs a matrix, got shape {shapes[0]}.")
         return shapes[0][::-1]
 
     def infer_operands(self, operands, axes, target, solver):
@@ -323,16 +341,20 @@ class MatrixTrace(Operator):
     def result_shape(self, shapes, axes):
         shape = shapes[0]
         if len(shape) != 2 or shape[0] != shape[1]:
-            raise ShapeError(f"tr needs a square matrix, got shape {shape}.")
+            raise ShapeError(f"{self.name} needs a square matrix, got shape {shape}.")
         return ()
 
 
 class ScalarFunction(Operator):
-    """sin(u), exp(u), u**v: scalar arguments and a scalar result."""
+    """sin(u), exp(u), u**v: scalar arguments and a scalar result.
+
+    `name` is needed for an operator registered with `OPS.register`; `arity` is the
+    number of arguments.
+    """
 
     linearity = OpLinearity.NONLINEAR
 
-    def __init__(self, arity: int = 1, name: str = "") -> None:
+    def __init__(self, name: str = "", *, arity: int = 1) -> None:
         super().__init__(name)
         self.arity = arity
 
@@ -353,66 +375,65 @@ class ShapePreserving(Operator):
         solver.back(operands[0], target)
 
 
-class PartialDerivative(ShapePreserving):
-    """d(u, t): the derivative along one coordinate."""
+class Derivative(Operator):
+    """An operator differentiating along the coordinates that follow its operand;
+    `axes` is never None for it."""
 
     takes_axes = True
     order = 1
 
+
+class PartialDerivative(Derivative, ShapePreserving):
+    """d(u, t): the derivative along one coordinate."""
+
     def result_shape(self, shapes, axes):
-        if axes is not None and axes.dim != 1:
-            raise ShapeError("d needs a single coordinate; use grad for several.")
+        if axes.dim != 1:
+            raise ShapeError(
+                f"{self.name} needs a single coordinate; use grad for several."
+            )
         return shapes[0]
 
 
-class Laplacian(ShapePreserving):
+class Laplacian(Derivative, ShapePreserving):
     """lap(u, x): the sum of the second derivatives, of the shape of u."""
 
-    takes_axes = True
     order = 2
 
 
-class Gradient(Operator):
+class Gradient(Derivative):
     """grad(u, x): a new last axis of the length of the coordinates."""
 
-    takes_axes = True
-    order = 1
-
     def result_shape(self, shapes, axes):
-        return shapes[0] + (axes.dim,)  # type: ignore[union-attr]
+        return shapes[0] + (axes.dim,)
 
     def infer_operands(self, operands, axes, target, solver):
-        dim = axes.dim  # type: ignore[union-attr]
+        dim = axes.dim
         if not target or target[-1] != dim:
             raise ShapeError(f"a gradient along {dim} ends in {dim}, got {target}.")
         solver.back(operands[0], target[:-1])
 
 
-class Divergence(Operator):
+class Divergence(Derivative):
     """div(v, x): the last axis, of the length of the coordinates, is summed away."""
 
-    takes_axes = True
-    order = 1
-
     def result_shape(self, shapes, axes):
-        shape, dim = shapes[0], axes.dim  # type: ignore[union-attr]
+        shape, dim = shapes[0], axes.dim
         if not shape or shape[-1] != dim:
-            raise ShapeError(f"div needs a last axis of length {dim}, got shape {shape}.")
+            raise ShapeError(
+                f"{self.name} needs a last axis of length {dim}, got shape {shape}."
+            )
         return shape[:-1]
 
     def infer_operands(self, operands, axes, target, solver):
-        solver.back(operands[0], target + (axes.dim,))  # type: ignore[union-attr]
+        solver.back(operands[0], target + (axes.dim,))
 
 
-class Curl(Operator):
+class Curl(Derivative):
     """curl(v, x): a 3-vector along three coordinates."""
 
-    takes_axes = True
-    order = 1
-
     def result_shape(self, shapes, axes):
-        if shapes[0] != (3,) or axes is None or axes.dim != 3:
-            raise ShapeError("curl needs a 3-vector and three coordinates.")
+        if shapes[0] != (3,) or axes.dim != 3:
+            raise ShapeError(f"{self.name} needs a 3-vector and three coordinates.")
         return (3,)
 
 
@@ -439,7 +460,7 @@ class OperatorRegistry(Mapping[str, Operator]):
     tangential = TangentialPart()
     transpose = Transpose()
     tr = MatrixTrace()
-    pow = ScalarFunction(2)
+    pow = ScalarFunction(arity=2)
     exp = ScalarFunction()
     sin = ScalarFunction()
     cos = ScalarFunction()

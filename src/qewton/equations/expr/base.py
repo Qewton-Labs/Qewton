@@ -10,9 +10,9 @@ A node class says in its own methods what it is made of and what follows from th
 - what a known result shape says about its operands, for shape inference:
   `require_shape` and `require_operand_shapes`.
 
-The base class has a default for everything except `_shape`, so a new node class is
-complete when it defines its own; nothing is registered anywhere else. Building an
-operator node checks its shape and axes at once (`_check`).
+The base class has a default for everything except `_shape`. A new node class
+defines `_shape`, and a printer in `printing/text.py`, without which `str(node)`
+raises. Building a node checks its shape and axes at once (`_check`).
 """
 
 from __future__ import annotations
@@ -124,11 +124,17 @@ class Expr(Printable):
     # endregion
 
     # region Dependence on unknowns
+    @property
+    def combines(self) -> OpLinearity:
+        """How this node depends on its children: linearly by default, which fits
+        restrictions, integrals and components; an operator node uses its operator's."""
+        return OpLinearity.LINEAR
+
     def linearity(self, unknowns: frozenset[FunctionSymbol]) -> Linearity:
-        """How this expression depends on `unknowns`. By default linearly through its
-        children, which fits restrictions, integrals and components."""
+        """How this expression depends on `unknowns`, from the dependence of its
+        children and `combines`."""
         parts = [child.linearity(unknowns) for child in self.children()]
-        return OpLinearity.LINEAR.of_result(parts)
+        return self.combines.of_result(parts)
 
     # endregion
 
@@ -148,15 +154,10 @@ class Expr(Printable):
     # endregion
 
     def _check(self) -> None:
-        """Check the shape and the coordinates as far as they are known; operator
-        nodes call this when they are built."""
+        """Raise ShapeError or AxisError now if the known shapes or coordinates do
+        not fit; node classes call this at the end of `__post_init__`."""
         _ = self.shape
         _ = self.free_axes
-
-    @staticmethod
-    def _axes_text(axes: Axes) -> str:
-        """Coordinates as messages show them: {t, x}."""
-        return "{" + ", ".join(sorted(str(axis.name) for axis in axes)) + "}"
 
     # region Building expressions
     def __add__(self, other):

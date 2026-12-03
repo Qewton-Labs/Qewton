@@ -27,20 +27,12 @@ from collections.abc import Mapping, Sequence
 from qewton.config.variables import Variable
 from qewton.equations.analysis.classification.rows import Row
 from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.geometry.sets import Part, SetNode, base_domain, spatial_domain
+from qewton.equations.geometry.sets import Part, spatial_domain, unwrap_parts
 
-# Weights of the score; each level outweighs everything below it, and any pair
-# outweighs every score, so the largest pairing is chosen first.
-_PAIR = 1_000_000.0
-_PRESENT = 1_000.0
-_EVOLUTION = 100.0
-_ORDER = 10.0
-_NEIGHBOUR = 1.0
-
-
-def _domain(row: Row, time: Variable | None) -> SetNode | None:
-    domain = spatial_domain(row.constraint.on, time)
-    return base_domain(domain) if domain is not None else None
+# A pair's score, by criterion in order of importance: (paired, present, evolution,
+# spatial order, neighbour). `_weight` turns it into one number such that every
+# criterion outweighs the sum of all lower ones over any assignment.
+Score = tuple[int, int, int, int, int]
 
 
 def _score(
@@ -48,28 +40,38 @@ def _score(
     unknown: FunctionSymbol,
     time: Variable | None,
     domains: Mapping[FunctionSymbol, set],
-) -> float:
+) -> Score:
     if unknown in row.orders:
-        evolution = _EVOLUTION if row.time_order(unknown, time) > 0 else 0.0
-        order = _ORDER * row.space_order(unknown, time)
-        return _PAIR + _PRESENT + evolution + order
+        evolution = int(row.time_order(unknown, time) > 0)
+        return (1, 1, evolution, row.space_order(unknown, time), 0)
     here = spatial_domain(row.constraint.on, time)
     near = here is not None and here in domains.get(unknown, set())
-    return _PAIR + (_NEIGHBOUR if near else 0.0)
+    return (1, 0, 0, 0, int(near))
+
+
+def _weight(score: Score, base: int) -> float:
+    """The score as one number in base `base`; with `base` above the number of
+    pairs times the largest criterion value, the sums over an assignment compare
+    criterion by criterion."""
+    value = 0
+    for part in score:
+        value = value * base + part
+    return float(value)
 
 
 def _group_key(row: Row, time: Variable | None) -> object:
     domain = spatial_domain(row.constraint.on, time)
     if isinstance(domain, Part):
-        return (base_domain(domain), frozenset(row.orders), row.components)
+        return (unwrap_parts(domain), frozenset(row.orders), row.components)
     return row.index
 
 
 def assignment(weights: Sequence[Sequence[float | None]]) -> list[tuple[int, int]]:
     """The pairs (row, column) of a maximum-weight assignment; None forbids a pair.
 
-    Every row and column is used at most once. With the weights of `_score`, the
-    largest assignment is found first, and among those the heaviest.
+    Every row and column is used at most once. A forbidden pair costs more than any
+    assignment gains, so the result has as many allowed pairs as possible, and among
+    those the largest total weight.
     """
     rows = len(weights)
     columns = len(weights[0]) if rows else 0
@@ -77,7 +79,8 @@ def assignment(weights: Sequence[Sequence[float | None]]) -> list[tuple[int, int
         return []
     transpose = rows > columns
     matrix = [list(r) for r in (zip(*weights) if transpose else weights)]
-    forbidden = 1e12
+    heaviest = max((abs(w) for r in matrix for w in r if w is not None), default=0.0)
+    forbidden = (heaviest + 1.0) * (min(rows, columns) + 1)
     cost = [[forbidden if w is None else -w for w in r] for r in matrix]
     pairs = _hungarian(cost)
     found = [(i, j) for i, j in pairs if matrix[i][j] is not None]
@@ -145,13 +148,16 @@ def pair(
     for row in rows:
         leaders.setdefault(_group_key(row, time), row)
     chosen = list(leaders.values())
-    weights = [
+    scores = [
         [
             _score(row, u, time, domains) if sizes.get(u) == row.components else None
             for u in unknowns
         ]
         for row in chosen
     ]
+    largest = max((max(s) for r in scores for s in r if s is not None), default=0)
+    base = (min(len(chosen), len(unknowns)) + 1) * (largest + 1)
+    weights = [[None if s is None else _weight(s, base) for s in r] for r in scores]
     partner = {chosen[i].index: unknowns[j] for i, j in assignment(weights)}
     return {
         row.index: partner[leaders[_group_key(row, time)].index]

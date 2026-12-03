@@ -21,10 +21,13 @@ from qewton.equations.printable import Printable
 
 
 class Relation(Enum):
+    """How the two sides of a constraint relate: lhs = rhs, lhs ≤ rhs, lhs ≥ rhs, or
+    lhs ⊥ rhs (both non-negative and their product zero)."""
+
     EQ = "="
     LE = "<="
     GE = ">="
-    COMPLEMENTARITY = "⊥"  # lhs ⊥ rhs: both are non-negative and their product is zero
+    COMPLEMENTARITY = "⊥"
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,8 @@ class PendingConstraint(Printable):
     rhs: Expr
 
     def on(self, on: SetNode | None, name: str | None = None) -> Constraint:
+        """The constraint holding on the set `on` (None: once, globally), labelled
+        `name` in printouts if given."""
         return Constraint(self.lhs, self.rel, self.rhs, on, name)
 
 
@@ -104,16 +109,21 @@ def _pending(lhs: object, rel: Relation, rhs: object) -> PendingConstraint:
 # Named after the math they build, which is why the names are capitalized.
 # pylint: disable=invalid-name
 def Eq(lhs: object, rhs: object) -> PendingConstraint:
+    """lhs = rhs; attach the set with `.on(set)`. Sides are expressions or numbers."""
     return _pending(lhs, Relation.EQ, rhs)
 
 
 def Le(lhs: object, rhs: object) -> PendingConstraint:
+    """lhs ≤ rhs; attach the set with `.on(set)`."""
     return _pending(lhs, Relation.LE, rhs)
 
 
 def Ge(lhs: object, rhs: object) -> PendingConstraint:
+    """lhs ≥ rhs; attach the set with `.on(set)`."""
     return _pending(lhs, Relation.GE, rhs)
 
 
 def Complementary(lhs: object, rhs: object) -> PendingConstraint:
+    """lhs ⊥ rhs: lhs ≥ 0, rhs ≥ 0 and lhs · rhs = 0, e.g. contact; attach the set
+    with `.on(set)`."""
     return _pending(lhs, Relation.COMPLEMENTARITY, rhs)

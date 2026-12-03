@@ -3,11 +3,14 @@
 - `base.py`: `Expr`, the base class. Each node class defines its own structure,
   shape, coordinates and linearity there; walking and rebuilding trees
   (`walk`, `transform`) are methods of it too.
-- `leaves.py`: functions, coordinates, constants, normals.
+- `leaves.py`: functions, coordinates, constants, normals and tangents.
 - `wrappers.py`: restriction, integral, shift and component of an expression.
 - `apply.py`: an operator applied to its arguments; `ops.py` has the operators,
   one class per kind with its shape rules, order and linearity, and their registry.
 - `api.py`: helpers that build expressions, such as `grad(u, x)`.
+- `monomials.py`: `expand(expr, keep)` writes an expression as a sum of
+  coefficient · factors · core, so that terms can be compared however they are
+  written.
 
 Building an operator node checks its shape and coordinates at once.
 """

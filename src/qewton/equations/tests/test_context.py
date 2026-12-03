@@ -33,9 +33,9 @@ Task
   unknown: u
   fixed: f, g, h, nu
 Signatures
-  f : · → ℝ (assumed)  [fixed]  on Omega
-  g : x → ℝ (assumed)  [fixed]  on Gamma_D
-  h : x → ℝ (assumed)  [fixed]  on Gamma_N
+  f : · → ℝ  [fixed]  on Omega
+  g : x → ℝ  [fixed]  on Gamma_D
+  h : x → ℝ  [fixed]  on Gamma_N
   nu : · → ℝ  [fixed]  on Omega, Gamma_N
   u : x → ℝ  [unknown]  on Omega, Gamma_D, Gamma_N
 Normalized

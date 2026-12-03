@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from qewton.equations.geometry.sets import SetNode
+from qewton.equations.numbers import is_integer
 
 
 @dataclass(frozen=True)
@@ -19,8 +20,9 @@ class Observed:
     """Samples of an unknown function.
 
     `on` is the set the samples lie on, or None for everywhere the function lives.
-    `samples` is how many there are per instance, or None if that is not known yet.
-    `noisy` says whether the samples carry measurement noise.
+    `samples` is the number of sample points per instance, or None if not known; it
+    is a count, not the data (data for `learn` goes into `Samples`). `noisy` says
+    whether the samples carry measurement noise.
     """
 
     on: SetNode | None = None
@@ -31,9 +33,7 @@ class Observed:
         if self.on is not None and not isinstance(self.on, SetNode):
             raise TypeError(f"`on` must be a set, got {type(self.on).__name__}.")
         if self.samples is not None and (
-            isinstance(self.samples, bool)
-            or not isinstance(self.samples, int)
-            or self.samples < 1
+            not is_integer(self.samples) or self.samples < 1
         ):
             raise ValueError(
                 f"`samples` must be a positive integer, got {self.samples!r}."

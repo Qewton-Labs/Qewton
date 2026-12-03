@@ -41,6 +41,7 @@ from qewton.equations.analysis.classification.equations import (
 )
 from qewton.equations.analysis.classification.facts import Fact, by_constraint
 from qewton.equations.analysis.classification.rows import Row
+from qewton.equations.analysis.classification.traces import ConditionTraces
 from qewton.equations.analysis.classification.spaces import FunctionSpace, function_spaces
 from qewton.equations.analysis.structure.coupling import CouplingGraph
 from qewton.equations.expr.leaves import FunctionSymbol
@@ -54,9 +55,11 @@ class Classification:
     `equations` holds the PDE type of each bulk equation and `relations` the relation
     of each inequality or complementarity. `blocks` holds the type of each coupled
     block, `conditions` the kind of each condition that is not a bulk equation,
-    `counts` the given and needed condition counts, and `spaces` a first guess of the
-    function space of each unknown. `condition_data` holds the traces and the
-    principal unknown of every condition, for the compilers.
+    `counts` the given and needed condition counts (values are `Count`s), and
+    `spaces` a first guess of the function space of each unknown. `condition_data`
+    holds the kind, traces and principal unknown of every condition, for the
+    compilers. `missing_conditions` is the number of conditions needed but not
+    given, summed over the counts and the unknowns in each.
     """
 
     equations: tuple[Fact, ...]
@@ -66,7 +69,8 @@ class Classification:
     counts: tuple[Fact, ...]
     spaces: tuple[Fact, ...]
     diagnostics: tuple[Diagnostic, ...]
-    condition_data: tuple[ConditionData, ...] = ()
+    condition_data: tuple[ConditionData, ...]
+    missing_conditions: int = 0
 
     @property
     def pde_types(self) -> frozenset[PdeType]:
@@ -109,45 +113,35 @@ def build_classification(
     graph: CouplingGraph,
     sizes: Mapping[FunctionSymbol, int],
     partner: Mapping[int, FunctionSymbol],
+    traces: Mapping[int, ConditionTraces],
 ) -> Classification:
     """Classify the equations, conditions and unknowns of a normalized problem.
 
     `rows` are the rows of `problem` (see `build_rows`), `graph` its coupling graph,
-    `sizes` the number of components of each unknown and `partner` the unknown each
-    bulk equation is paired with (see `pairing`).
+    `sizes` the number of components of each unknown, `partner` the unknown each
+    bulk equation is paired with (see `pairing`) and `traces` the traces and
+    principal unknown of each other row (see `conditions_traces`).
     """
     equations = equation_types(rows, problem.time)
     spaces = function_spaces(rows, problem.time)
     space_of = {f.subject: f.value for f in spaces}
-    context = Context(problem, rows, space_of, sizes)  # type: ignore[arg-type]
+    context = Context(problem, rows, space_of, sizes, traces)  # type: ignore[arg-type]
     data = condition_data(context)
-    counts, notes = _counts(data, context, partner)
+    counted = (
+        boundary_counts(data, context)
+        + interface_counts(data, context)
+        + initial_counts(context, partner)
+    )
     return Classification(
         equations=equations,
         relations=relations(rows),
         blocks=block_types(rows, graph, by_constraint(equations)),
-        conditions=condition_kinds(data, context),
-        counts=counts,
+        conditions=condition_kinds(data),
+        counts=tuple(c.fact for c in counted),
         spaces=spaces,
-        diagnostics=notes
-        + transport_notes(equations, rows, problem)
+        diagnostics=tuple(n for c in counted for n in c.notes)
+        + transport_notes(context)
         + constant_notes(data, context),
         condition_data=data,
-    )
-
-
-def _counts(
-    data: tuple[ConditionData, ...],
-    context: Context,
-    partner: Mapping[int, FunctionSymbol],
-) -> tuple[tuple[Fact, ...], tuple[Diagnostic, ...]]:
-    """The boundary, interface and initial counts, and their warnings."""
-    found = (
-        boundary_counts(data, context),
-        interface_counts(data, context),
-        initial_counts(context, partner),
-    )
-    return (
-        tuple(f for facts, _ in found for f in facts),
-        tuple(n for _, notes in found for n in notes),
+        missing_conditions=sum(c.missing for c in counted),
     )

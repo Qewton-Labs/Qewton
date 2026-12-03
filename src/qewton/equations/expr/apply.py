@@ -8,13 +8,14 @@ from qewton.config.variables import Variable
 from qewton.equations.expr.base import Axes, Expr, SymbolShapes
 from qewton.equations.expr.ops import (
     AxisError,
-    Linearity,
+    OpLinearity,
     Operator,
     Shape,
     ShapeError,
     Solver,
 )
 from qewton.equations.geometry.coordinates import (
+    axes_text,
     check_coordinate_product,
     coordinate_factors,
 )
@@ -85,16 +86,16 @@ class Apply(Expr):
         if self.axes is not None:
             missing = frozenset(coordinate_factors(self.axes)) - result
             if missing:
-                along, depends = self._axes_text(missing), self._axes_text(result)
                 raise AxisError(
-                    f"Cannot differentiate along {along} in {self}: the operand depends "
-                    f"on {depends}, so the derivative is zero."
+                    f"Cannot differentiate along {{{axes_text(missing)}}} in {self}: "
+                    f"the operand depends on {{{axes_text(result)}}}, so the "
+                    "derivative is zero."
                 )
         return result
 
-    def linearity(self, unknowns) -> Linearity:
-        parts = [arg.linearity(unknowns) for arg in self.operands]
-        return self.op.linearity.of_result(parts)
+    @property
+    def combines(self) -> OpLinearity:
+        return self.op.linearity
 
     def require_shape(self, target: Shape, solver: Solver) -> None:
         try:

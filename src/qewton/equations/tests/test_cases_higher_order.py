@@ -606,7 +606,7 @@ def test_beam_weak_form():
     s, problem = beam_dynamics()
     _, weak = analyse(problem, s.u)
     assert body(weak) == (
-        "+ ∫ inner(rho·∂∂u/∂t/∂t, v_u) dx"
+        "+ ∫ inner(rho·∂(∂u/∂t)/∂t, v_u) dx"
         f" + ∫ inner(EI·{LAP_U}, {LAP_V}) dx - ∫ inner(f, v_u) dx"
     )
     assert len(weak.essential) == 2
@@ -903,7 +903,7 @@ def test_kdv_weak_form():
     _, weak = analyse(problem, u)
     assert body(weak) == (
         "+ ∫ inner(∂u/∂t, v_u) dx + ∫ inner(u·∂u/∂x, v_u) dx"
-        " - ∫ inner(∇_x ∂u/∂x, ∇_x v_u) dx"
+        " - ∫ inner(∇_x (∂u/∂x), ∇_x v_u) dx"
     )
     assert spaces(weak) == {"u": FunctionSpace.H2}
     assert weak.linearity is Linearity.NONLINEAR

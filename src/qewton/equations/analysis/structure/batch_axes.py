@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING
 
 from qewton.config.variables import Variable
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.geometry.sets import SetNode, depends_on
 from qewton.equations.model.constraints import Constraint
 from qewton.equations.model.problem import Problem
+
+if TYPE_CHECKING:
+    from qewton.equations.model.task import LearnedMapping
 
 BatchAxes = Mapping[FunctionSymbol | SetNode, Variable]
 
@@ -84,7 +87,7 @@ def build_inherited_batch_axes(
     unknowns: Sequence[FunctionSymbol],
     batch_axes: BatchAxes,
     owners: Mapping[int, FunctionSymbol] | None = None,
-    mapping: Any = None,
+    mapping: LearnedMapping | None = None,
 ) -> dict[FunctionSymbol, tuple[Variable, ...]]:
     """Axes inherited by unknowns that depend on varying functions or sets.
 

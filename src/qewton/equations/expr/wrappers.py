@@ -7,14 +7,23 @@ from dataclasses import dataclass, replace
 
 from qewton.config.variables import Variable
 from qewton.equations.expr.base import Axes, Expr, SymbolShapes
-from qewton.equations.expr.leaves import Coord, FunctionSymbol, as_expr
-from qewton.equations.expr.ops import AxisError, Linearity, Shape, ShapeError, Solver
-from qewton.equations.geometry.coordinates import check_coordinate
-from qewton.equations.geometry.sets import SetNode, sliced_axes
+from qewton.equations.expr.leaves import FunctionSymbol, as_expr
+from qewton.equations.expr.ops import (
+    AxisError,
+    Linearity,
+    Shape,
+    ShapeError,
+    Solver,
+    value_shape,
+)
+from qewton.equations.geometry.coordinates import axes_text, check_coordinate
+from qewton.equations.geometry.sets import SetNode, check_set, sliced_axes
+from qewton.equations.numbers import is_integer
 
 
+@dataclass(frozen=True)
 class Wrapper(Expr):
-    """A node around one sub-expression, `expr`, the first field of each subclass.
+    """A node around one sub-expression `expr`, the first field of every subclass.
 
     By default it has the shape of `expr` and passes a known shape on to it; the
     coordinates and the linearity follow `expr` through the defaults of `Expr`.
@@ -25,11 +34,6 @@ class Wrapper(Expr):
     def __post_init__(self):
         if not isinstance(self.expr, Expr):
             raise TypeError(f"Expected an expression, got {type(self.expr).__name__}.")
-
-    @staticmethod
-    def _require_set(value: object) -> None:
-        if not isinstance(value, SetNode):
-            raise TypeError(f"Expected a set, got {type(value).__name__}.")
 
     def children(self) -> tuple[Expr, ...]:
         return (self.expr,)
@@ -48,12 +52,11 @@ class Wrapper(Expr):
 class Restrict(Wrapper):
     """`expr` evaluated on the set `on`, e.g. the trace of u on Gamma_D."""
 
-    expr: Expr
     on: SetNode
 
     def __post_init__(self):
         super().__post_init__()
-        self._require_set(self.on)
+        check_set(self.on)
 
     def sets(self) -> tuple[SetNode, ...]:
         return (self.on,)
@@ -67,12 +70,11 @@ class Restrict(Wrapper):
 class Integral(Wrapper):
     """The integral of `expr` over the set `over`, e.g. the mean of a pressure."""
 
-    expr: Expr
     over: SetNode
 
     def __post_init__(self):
         super().__post_init__()
-        self._require_set(self.over)
+        check_set(self.over)
 
     def sets(self) -> tuple[SetNode, ...]:
         return (self.over,)
@@ -91,7 +93,6 @@ class Shift(Wrapper):
     but not depend on any coordinate. Delays and periodic conditions use this.
     """
 
-    expr: Expr
     axis: Variable
     offset: Expr
 
@@ -99,23 +100,18 @@ class Shift(Wrapper):
         super().__post_init__()
         check_coordinate(self.axis)
         object.__setattr__(self, "offset", as_expr(self.offset))
-        for node in self.offset.walk():
-            if isinstance(node, Coord) or (
-                isinstance(node, FunctionSymbol) and node.inputs is not None
-            ):
-                raise ValueError(
-                    "A shift offset must be constant: it cannot depend on a coordinate."
-                )
+        if self.offset.free_axes:
+            raise ValueError(
+                "A shift offset must be constant: it cannot depend on "
+                f"{axes_text(self.offset.free_axes)}."
+            )
         self._check()
 
     @property
     def offset_shape(self) -> Shape:
         """The shape the offset needs: a number for a one-dimensional axis, a vector
         of its length otherwise."""
-        dim = self.axis.dim
-        if isinstance(dim, tuple):
-            return dim
-        return () if dim == 1 or not dim else (dim,)
+        return value_shape(self.axis.dim)  # type: ignore[return-value]
 
     def coordinates(self) -> tuple[Variable, ...]:
         return (self.axis.whole,)
@@ -141,9 +137,9 @@ class Shift(Wrapper):
         if axis not in operand:
             raise AxisError(
                 f"Cannot shift along {axis.name!r}: {self.expr} depends on "
-                f"{self._axes_text(operand)}."
+                f"{{{axes_text(operand)}}}."
             )
-        return operand | self.offset.free_axes
+        return operand
 
     def linearity(self, unknowns: frozenset[FunctionSymbol]) -> Linearity:
         # A delay that depends on an unknown makes the term nonlinear.
@@ -164,15 +160,15 @@ class Index(Wrapper):
     Several axes are indexed one after another, and `A[0, 1]` builds that chain.
     """
 
-    expr: Expr
     index: int
 
     def __post_init__(self):
         super().__post_init__()
-        if isinstance(self.index, bool) or not isinstance(self.index, int):
+        if not is_integer(self.index):
             raise TypeError(
                 f"Expected an integer index, got {type(self.index).__name__}."
             )
+        object.__setattr__(self, "index", int(self.index))
         if self.index < 0:
             raise ValueError(f"Component indices count from 0, got {self.index}.")
         self._check()

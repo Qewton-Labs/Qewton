@@ -18,8 +18,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from qewton.config.variables import Variable
 
+from qewton.equations.geometry.coordinates import axes_text
 from qewton.equations.expr.apply import Apply
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import Const
@@ -40,6 +40,7 @@ from qewton.equations.geometry.sets import (
     Part,
     Product,
     SetNode,
+    factor_along,
     factors,
     marker_of,
     set_free_axes,
@@ -228,10 +229,10 @@ def _time_declared(problem: Problem) -> Found:
     for constraint, node in _nodes(problem):
         if not (isinstance(node, Apply) and node.op is OPS.d):
             continue
-        axis = node.args[-1]
+        (axis,) = node.coordinates()
         if (
             isinstance(constraint.on, Product)
-            and getattr(axis, "dim", None) == 1
+            and axis.dim == 1
             and axis.name not in reported
         ):
             reported.add(axis.name)
@@ -265,11 +266,11 @@ def _delays(problem: Problem) -> Found:
     # The history is given on a time set other than the ones the delay equations
     # hold on (I for an equation on I or Omega x I, H for its history on H or
     # Omega x H).
-    equations = {_time_factor(c.on, time) for c, _ in delays}
+    equations = {factor_along(c.on, time) for c, _ in delays}
     history = {
         factor
         for s in held_on
-        if (factor := _time_factor(s, time)) is not None
+        if (factor := factor_along(s, time)) is not None
         and time in set_free_axes(factor)
         and factor not in equations
     }
@@ -285,10 +286,6 @@ def _delays(problem: Problem) -> Found:
             "has to be given on an interval.",
             s,
         )
-
-
-def _time_factor(on: SetNode | None, time: Variable) -> SetNode | None:
-    return next((f for f in factors(on) if time in f.axes), None)
 
 
 def _is_advance(shift: Shift) -> bool:
@@ -326,7 +323,7 @@ def _restrictions(problem: Problem) -> Found:
         target = node.on
         missing = target.axes - node.expr.free_axes
         if missing:
-            names = ", ".join(sorted(str(axis.name) for axis in missing))
+            names = axes_text(missing)
             yield warning(
                 f"{node.expr} does not depend on {names}, so restricting it to "
                 f"{target} has no effect.",

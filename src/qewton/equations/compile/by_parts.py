@@ -32,11 +32,15 @@ from dataclasses import dataclass, field
 
 from qewton.config.variables import Variable
 from qewton.equations.analysis.classification.traces import TraceKind
-from qewton.equations.analysis.structure.structure import derivative_orders, signed_terms
+from qewton.equations.analysis.structure.structure import (
+    derivative_orders,
+    signed_terms,
+    spatial_order,
+)
 from qewton.equations.expr.api import cross, curl, d, div, dot, grad, inner
 from qewton.equations.expr.apply import Apply
 from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol, Normal
+from qewton.equations.expr.leaves import Const, FunctionSymbol, Normal
 from qewton.equations.expr.ops import OPS, Operator, Shape, ShapeError
 from qewton.equations.expr.wrappers import Index
 
@@ -47,7 +51,7 @@ def _normal_component(normal: Normal, axis: Variable) -> Expr:
     """nᵢ for the coordinate `axis`; the normal's coordinate has `axis` as a leaf."""
     (ambient,) = normal.of.axes
     leaves = ambient.leaves
-    position = next(i for i, leaf in enumerate(leaves) if leaf is axis or leaf == axis)
+    position = leaves.index(axis)
     return Index(normal, position)
 
 
@@ -129,32 +133,13 @@ class Pieces:
         self.notes += other.notes
 
 
-def _constant(expr: Expr) -> bool:
-    """Whether `expr` does not depend on any coordinate."""
-    return not any(
-        isinstance(node, Coord)
-        or (isinstance(node, FunctionSymbol) and node.coordinates())
-        for node in expr.walk()
-    )
-
-
 def _moved(rule: Rule, test: Expr, axes: Variable) -> Expr:
     """The test factor after the operator moved onto it; a constant factor stays out."""
     if isinstance(test, Apply) and test.op is OPS.mul:
-        factor, base = test.args
-        if _constant(factor):  # type: ignore
-            return factor * rule.moved(base, axes)  # type: ignore
+        factor, base = test.operands
+        if not factor.free_axes:
+            return factor * rule.moved(base, axes)
     return rule.moved(test, axes)
-
-
-def _zero(expr: Expr) -> bool:
-    return isinstance(expr, Const) and not _nonzero(expr.value)
-
-
-def _nonzero(value: object) -> bool:
-    if isinstance(value, tuple):
-        return any(_nonzero(v) for v in value)
-    return value != 0
 
 
 def _commuted(term: Expr, time: Variable | None) -> Expr | None:
@@ -162,13 +147,12 @@ def _commuted(term: Expr, time: Variable | None) -> Expr | None:
     None for any other term."""
     if not isinstance(term, Apply) or term.op is not OPS.d or time is None:
         return None
-    operand, axis = term.args[0], term.args[1]
-    if axis != time or not isinstance(operand, Apply) or operand.op not in RULES:
+    operand = term.operands[0]
+    if term.axes != time or not isinstance(operand, Apply) or operand.op not in RULES:
         return None
-    inner_axes = operand.args[operand.op.arity]
-    if inner_axes == time:
+    if operand.axes == time:
         return None
-    return operand.op(d(operand.args[0], time), inner_axes)  # type: ignore
+    return operand.op(d(operand.operands[0], time), operand.axes)
 
 
 @dataclass(frozen=True)
@@ -188,8 +172,7 @@ class Cutter:
         found = derivative_orders(expr)
         return max(
             (
-                max((o for a, o in orders.items() if a != self.time), default=0)
-                - self.allowed[symbol]
+                spatial_order(orders, self.time) - self.allowed[symbol]
                 for symbol, orders in found.items()
                 if symbol in self.allowed
             ),
@@ -199,17 +182,13 @@ class Cutter:
     def cut(self, expr: Expr, test: Expr, sign: int, out: Pieces) -> None:
         """Add the pieces of `sign * ∫ inner(expr, test)` to `out`."""
         for term, term_sign in signed_terms(expr, sign):
-            if not _zero(term):  # type: ignore
-                self._cut_term(term, test, term_sign, out)  # type: ignore
+            if not (isinstance(term, Const) and term.is_zero):
+                self._cut_term(term, test, term_sign, out)
 
     def pairing(self, term: Expr, test: Expr) -> Expr:
         """inner(term, test); a scalar term of a vector equation acts on every
         component, as in u + 1, so it is spread over the components first."""
-        term_shape, test_shape = self._shape(term), self._shape(test)
-        if term_shape == () and test_shape not in (None, ()):
-            ones = Const(_ones(test_shape))
-            term = term * ones
-        return inner(term, test)
+        return paired(term, test, self.shapes)
 
     def _keep(self, term: Expr, test: Expr, sign: int, out: Pieces, note: bool) -> None:
         out.interior.append((sign, self.pairing(term, test)))
@@ -232,27 +211,26 @@ class Cutter:
         self._keep(term, test, sign, out, note=True)
 
     def _shape(self, expr: Expr) -> Shape | None:
-        try:
-            return expr.shape_with(self.shapes)
-        except ShapeError:
-            return None
+        return shape_or_none(expr, self.shapes)
 
     def _by_parts(self, term: Expr, test: Expr, sign: int, out: Pieces) -> bool:
         if not isinstance(term, Apply) or term.op not in RULES:
             return False
         rule = RULES[term.op]
-        operand, axes = term.args[0], term.args[term.op.arity]
+        operand, axes = term.operands[0], term.axes
         if term.op is OPS.d and axes == self.time:
             return False  # never integrate by parts in time
-        shape = self._shape(operand)  # type: ignore
+        shape = self._shape(operand)
         if shape is None or not rule.applies(shape):
             return False
-        moved = _moved(rule, test, axes)  # type: ignore
+        moved = _moved(rule, test, axes)
         trial = Pieces()
-        trial.boundary.append(BoundaryPiece(sign, operand, rule, axes, test))  # type: ignore
+        trial.boundary.append(BoundaryPiece(sign, operand, rule, axes, test))
         try:
-            self.cut(operand, moved, rule.interior_sign * sign, trial)  # type: ignore
+            self.cut(operand, moved, rule.interior_sign * sign, trial)
         except ShapeError:
+            # The moved test factor does not fit the operand's terms, e.g. a
+            # divergence of a vector whose terms have other shapes.
             return False
         out.extend(trial)
         return True
@@ -265,17 +243,17 @@ class Cutter:
         if not isinstance(term, Apply) or term.op is not OPS.mul:
             return False
         unknowns = frozenset(self.allowed)
-        first, second = term.args
+        first, second = term.operands
         candidates = sorted(
             ((first, second), (second, first)),
-            key=lambda pair: pair[0].contains(unknowns),  # type: ignore
+            key=lambda pair: pair[0].contains(unknowns),
         )
         for factor, rest in candidates:
-            if self._shape(factor) != ():  # type: ignore
+            if self._shape(factor) != ():
                 continue
             trial = Pieces()
-            self.cut(rest, factor * test, sign, trial)  # type: ignore
-            if not factor.contains(unknowns) or self._fits(trial):  # type: ignore
+            self.cut(rest, factor * test, sign, trial)
+            if not factor.contains(unknowns) or self._fits(trial):
                 out.extend(trial)
                 return True
         return False
@@ -286,7 +264,19 @@ class Cutter:
         )
 
 
-def _ones(shape: Shape) -> float | tuple:
-    if not shape:
-        return 1.0
-    return tuple(_ones(shape[1:]) for _ in range(shape[0]))
+def shape_or_none(expr: Expr, shapes: Mapping[FunctionSymbol, Shape]) -> Shape | None:
+    """The shape of `expr` with the given `shapes`, None if it is open or the shapes
+    in it do not fit (for trial rewrites that may not apply)."""
+    try:
+        return expr.shape_with(shapes)
+    except ShapeError:
+        return None
+
+
+def paired(term: Expr, test: Expr, shapes: Mapping[FunctionSymbol, Shape]) -> Expr:
+    """inner(term, test); a scalar term against a non-scalar test function acts on
+    every component, as in u + 1, so it is spread over the components first."""
+    test_shape = shape_or_none(test, shapes)
+    if shape_or_none(term, shapes) == () and test_shape not in (None, ()):
+        term = term * Const.full(test_shape, 1.0)  # type: ignore[arg-type]
+    return inner(term, test)

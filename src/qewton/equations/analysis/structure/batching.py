@@ -7,7 +7,7 @@ no expression, so there is no derivative, integral or shift along it, and the
 instances can always be solved independently.
 
 The mode only describes the structure. What to do with it, such as factoring the
-operator once, is a suggestion and belongs to M6.
+operator once, is decided by the suggestion rules.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from enum import Enum
 
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic, warning
-from qewton.equations.analysis.structure.structure import BatchPlacement
+from qewton.equations.analysis.structure.structure import BatchPlacement, SplitPart
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.geometry.sets import SetNode
 from qewton.equations.model.task import Task
@@ -86,10 +86,12 @@ class Batching:
         return "\n".join(lines)
 
 
-def _function_mode(placements: tuple[BatchPlacement, ...]) -> BatchMode:
-    operator = [p for p in placements if p.part == "operator"]
+def _function_mode(placements: tuple[BatchPlacement, ...], learned: bool) -> BatchMode:
+    """The mode of a varying function from where it enters; `learned` says it is an
+    input of the task's learned mapping."""
+    operator = [p for p in placements if p.part is SplitPart.OPERATOR]
     if not placements:
-        return BatchMode.UNUSED
+        return BatchMode.MAPPING if learned else BatchMode.UNUSED
     if any(p.inequality for p in placements):
         return BatchMode.INEQUALITY
     if not operator:
@@ -114,10 +116,8 @@ def build_batching(
         reaches = tuple(s for s in task.unknowns if axis in inherited.get(s, ()))
         if isinstance(owner, FunctionSymbol):
             own = tuple(p for p in placements if p.symbol is owner)
-            mode = _function_mode(own)
             learned = task.mapping is not None and owner in task.mapping.inputs
-            if mode is BatchMode.UNUSED and learned:
-                mode = BatchMode.MAPPING
+            mode = _function_mode(own, learned)
         else:
             own, mode = (), BatchMode.GEOMETRY
         entries.append(BatchEntry(axis, owner, mode, own, reaches))

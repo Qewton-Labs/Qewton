@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from qewton.config.variables import Variable
@@ -36,9 +36,10 @@ from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import FrameVector, FunctionSymbol, Normal, Tangent
 from qewton.equations.expr.monomials import expand
 from qewton.equations.expr.ops import OPS
-from qewton.equations.analysis.structure.structure import signed_terms
+from qewton.equations.analysis.structure.structure import residual_terms
 from qewton.equations.geometry.coordinates import coordinate_factors
 from qewton.equations.model.constraints import Constraint
+from qewton.equations.analysis.classification.rows import Region, Row
 
 
 class TraceKind(Enum):
@@ -168,7 +169,7 @@ def condition_traces(
     that condition one on c₁, and D∂ₙρ in D∂ₙρ − χρ∂ₙc one on ρ. Remaining ties go
     to the unknown with the highest `rank`, then to the first one found.
     """
-    terms = tuple(signed_terms(constraint.lhs)) + tuple(signed_terms(constraint.rhs, -1))
+    terms = residual_terms(constraint)
     found = tuple(principal(term, unknowns, time) for term, _ in terms)  # type: ignore
     alone = _alone(constraint, unknowns, time)
     best: tuple[int, int, int, int] | None = None
@@ -209,7 +210,7 @@ def _alone(
     return counted
 
 
-def _full(fixed: Mapping, order: int, components: int, dim: int) -> bool:
+def _full(fixed: Mapping, order: int, components: int) -> bool:
     """Whether every trace of order `order` of a function with `components`
     components vanishes: its value, and then each normal derivative in turn (the
     tangential derivatives of a vanishing trace vanish too)."""
@@ -217,7 +218,13 @@ def _full(fixed: Mapping, order: int, components: int, dim: int) -> bool:
         total = sum(fixed.get((0, kind), 0) for kind in TraceKind)
         return total >= components
     here = fixed.get((order, TraceKind.FULL), 0) + fixed.get((order, TraceKind.NORMAL), 0)
-    return here >= components and _full(fixed, order - 1, components, dim)
+    return here >= components and _full(fixed, order - 1, components)
+
+
+def vector_count(components: int, dim: int) -> int:
+    """How many vectors of length `dim` a value of `components` components holds
+    (at least one)."""
+    return max(1, components // max(dim, 1))
 
 
 def vanishes(
@@ -234,9 +241,9 @@ def vanishes(
     `components` components on a domain of dimension `dim`. The normal trace of a
     vector field is one component, the tangential one d - 1.
     """
-    if _full(fixed, order, components, dim):
+    if _full(fixed, order, components):
         return True
-    vectors = max(1, components // max(dim, 1))
+    vectors = vector_count(components, dim)
     if kind is TraceKind.NORMAL:
         if order == 0:
             return fixed.get((0, TraceKind.NORMAL), 0) >= vectors
@@ -247,3 +254,28 @@ def vanishes(
     if kind is TraceKind.TANGENTIAL and order == 0:
         return fixed.get((0, TraceKind.TANGENTIAL), 0) >= vectors * (dim - 1)
     return False
+
+
+def conditions_traces(
+    rows: tuple[Row, ...],
+    unknowns: frozenset[FunctionSymbol],
+    time: Variable | None,
+    rank: Mapping[FunctionSymbol, int],
+) -> dict[int, ConditionTraces]:
+    """The traces of every row that is not a bulk equation, by constraint index.
+
+    The principal unknown is chosen as in `condition_traces`, with `rank` (the rank
+    of each unknown's function space) breaking ties, except for an initial
+    condition: it belongs to the unknown of highest time order, whose value at the
+    initial time it fixes.
+    """
+    found = {}
+    for row in rows:
+        if row.region is Region.BULK:
+            continue
+        traces = condition_traces(row.constraint, unknowns, time, rank)
+        if row.region is Region.INITIAL and row.orders:
+            orders = {s: row.time_order(s, time) for s in row.orders}
+            traces = replace(traces, unknown=max(orders, key=orders.__getitem__))
+        found[row.index] = traces
+    return found

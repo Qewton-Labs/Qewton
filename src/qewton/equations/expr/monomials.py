@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
+from functools import reduce
 from math import isclose
 
 from qewton.equations.expr.apply import Apply
@@ -47,11 +48,12 @@ from qewton.equations.expr.leaves import (
 )
 from qewton.equations.expr.ops import OPS, Shape, ShapeError
 from qewton.equations.expr.wrappers import Index, Restrict
-from qewton.equations.geometry.coordinates import coordinate_factors
 
 _BILINEAR = (OPS.mul, OPS.dot, OPS.inner, OPS.cross)
 _LINEAR = (OPS.transpose, OPS.tr)
-_TOLERANCE = 1e-12
+
+# Coefficients below this magnitude count as zero.
+TOLERANCE = 1e-12
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,7 @@ class Monomial:
         return (self.factors, self.core)
 
     def scaled(self, value: float) -> Monomial:
+        """The monomial with its coefficient multiplied by `value`."""
         return replace(self, coef=self.coef * value)
 
     def magnitude(self) -> Expr | None:
@@ -78,12 +81,7 @@ class Monomial:
         parts.extend(self.factors)
         if self.core is not None:
             parts.append(self.core)
-        if not parts:
-            return None
-        result = parts[0]
-        for part in parts[1:]:
-            result = OPS.mul(result, part)
-        return result
+        return reduce(OPS.mul, parts) if parts else None
 
     def to_expr(self) -> Expr:
         """The monomial as an expression, with its sign."""
@@ -92,16 +90,15 @@ class Monomial:
 
 
 def to_expr(monomials: Iterable[Monomial]) -> Expr:
-    """The sum of `monomials` as an expression; 0 for none."""
+    """The sum of `monomials` as an expression, negative ones subtracted; 0 for none."""
     result: Expr | None = None
     for monomial in monomials:
-        body = monomial.magnitude() or Const(1.0)
         if result is None:
             result = monomial.to_expr()
         elif monomial.coef < 0:
-            result = OPS.sub(result, body)
+            result = OPS.sub(result, monomial.scaled(-1.0).to_expr())
         else:
-            result = OPS.add(result, body)
+            result = OPS.add(result, monomial.to_expr())
     return Const(0.0) if result is None else result
 
 
@@ -117,7 +114,19 @@ def combine(monomials: Iterable[Monomial]) -> tuple[Monomial, ...]:
         total[monomial.key] = (
             monomial if seen is None else replace(seen, coef=seen.coef + monomial.coef)
         )
-    return tuple(m for m in total.values() if abs(m.coef) > _TOLERANCE)
+    return tuple(m for m in total.values() if abs(m.coef) > TOLERANCE)
+
+
+def proportional(first: Iterable[Monomial], second: Iterable[Monomial]) -> bool:
+    """Whether two combined sums of monomials are nonzero multiples of each other."""
+    first, second = tuple(first), tuple(second)
+    if not first or len(first) != len(second):
+        return False
+    by_key = {m.key: m.coef for m in second}
+    if set(by_key) != {m.key for m in first}:
+        return False
+    ratios = [m.coef / by_key[m.key] for m in first]
+    return all(isclose(r, ratios[0], rel_tol=1e-9, abs_tol=TOLERANCE) for r in ratios)
 
 
 class _Expander:
@@ -140,10 +149,7 @@ class _Expander:
         }
 
     def shape(self, expr: Expr) -> Shape | None:
-        try:
-            return expr.shape_with(self.shapes)
-        except ShapeError:
-            return None
+        return expr.shape_with(self.shapes)
 
     def settle(self, coef: float, factors: list[Expr], core: Expr | None) -> Monomial:
         """A monomial whose core, if scalar and free of kept symbols, is a factor."""
@@ -165,12 +171,11 @@ class _Expander:
         return (self.settle(1.0, [], expr),)
 
     def _const(self, expr: Const) -> tuple[Monomial, ...]:
-        value = expr.value
-        if isinstance(value, (int, float)):
-            return () if value == 0 else (Monomial(float(value), (), None),)
-        if _all_zero(value):
+        if expr.is_zero:
             return ()
-        return (Monomial(1.0, (), expr),)
+        if isinstance(expr.value, tuple):
+            return (Monomial(1.0, (), expr),)
+        return (Monomial(float(expr.value), (), None),)
 
     def expand(self, expr: Expr) -> tuple[Monomial, ...]:
         if isinstance(expr, Restrict):
@@ -192,20 +197,20 @@ class _Expander:
         return self.leaf(self._canonical_children(expr))
 
     def _negated(self, expr: Apply) -> tuple[Monomial, ...]:
-        return tuple(m.scaled(-1.0) for m in self.expand(expr.args[0]))  # type: ignore
+        return tuple(m.scaled(-1.0) for m in self.expand(expr.operands[0]))
 
     def _sum(self, expr: Apply) -> tuple[Monomial, ...]:
-        first, second = (self.expand(a) for a in expr.args[:2])  # type: ignore
+        first, second = (self.expand(a) for a in expr.operands)
         sign = -1.0 if expr.op is OPS.sub else 1.0
         return first + tuple(m.scaled(sign) for m in second)
 
     def _tangential(self, expr: Apply) -> tuple[Monomial, ...]:
         """tangential(v, n) term by term: s n has none, s τ is its own."""
-        vector, normal = expr.args[:2]
+        vector, normal = expr.operands
         found = []
-        for m in self.expand(vector):  # type: ignore
+        for m in self.expand(vector):
             if m.core is None:
-                continue
+                raise ShapeError(f"{expr.op.name} of a number in {expr}.")
             _, frame = _frame(m.core)
             if isinstance(frame, Normal) and frame.of == normal.of:  # type: ignore
                 continue
@@ -218,7 +223,7 @@ class _Expander:
         return tuple(found)
 
     def _linear(self, expr: Apply) -> tuple[Monomial, ...]:
-        return self._termwise(expr.args[0], expr.op)  # type: ignore
+        return self._termwise(expr.operands[0], expr.op)
 
     def _termwise(self, operand: Expr, build) -> tuple[Monomial, ...]:
         """A linear map applied to each monomial of `operand`; numbers drop out."""
@@ -237,21 +242,24 @@ class _Expander:
         )
 
     def _bilinear(self, expr: Apply) -> tuple[Monomial, ...]:
-        first, second = (self.expand(a) for a in expr.args[:2])  # type: ignore
+        first, second = (self.expand(a) for a in expr.operands)
         found = []
         for a in first:
             for b in second:
-                core = self._product(expr.op, a.core, b.core)
+                core = self._product(expr, a.core, b.core)
                 if core is _ZERO:
                     continue
                 found.append(self.settle(a.coef * b.coef, [*a.factors, *b.factors], core))
         return tuple(found)
 
-    def _product(self, op, a: Expr | None, b: Expr | None) -> Expr | None:
+    def _product(self, expr: Apply, a: Expr | None, b: Expr | None):
+        """The core of the product of two monomial cores (None for 1) under the
+        operator of `expr`, or _ZERO if it vanishes."""
+        op = expr.op
         if a is None or b is None:
             if op in (OPS.mul, OPS.inner):
                 return b if a is None else a
-            return _ZERO  # dot or cross with a number cannot occur
+            raise ShapeError(f"{op.name} of a number in {expr}.")
         if op in (OPS.dot, OPS.inner):
             framed = _frame_product(a, b)
             if framed is not _NOT_FRAMED:
@@ -261,19 +269,18 @@ class _Expander:
         return op(a, b)
 
     def _derivative(self, expr: Apply) -> tuple[Monomial, ...]:
-        operand, axes = expr.args[0], expr.args[expr.op.arity]
-        along = set(coordinate_factors(axes))  # type: ignore
+        operand, axes = expr.operands[0], expr.axes
+        along = set(expr.coordinates())
         found = []
-        for m in self.expand(operand):  # type: ignore
+        for m in self.expand(operand):
             outside = [f for f in m.factors if not f.free_axes & along]
             inside = [f for f in m.factors if f.free_axes & along]
             parts = inside + ([m.core] if m.core is not None else [])
             if not parts:
                 continue  # the derivative of a constant
-            body = parts[0]
-            for part in parts[1:]:
-                body = OPS.mul(body, part)
-            found.append(self.settle(m.coef, outside, expr.op(body, axes)))
+            found.append(
+                self.settle(m.coef, outside, expr.op(reduce(OPS.mul, parts), axes))
+            )
         return tuple(found)
 
 
@@ -290,7 +297,7 @@ def _frame(core: Expr) -> tuple[Expr | None, FrameVector | None]:
     if isinstance(core, FrameVector):
         return None, core
     if isinstance(core, Apply) and core.op is OPS.mul:
-        first, second = core.args
+        first, second = core.operands
         if isinstance(second, FrameVector) and not isinstance(first, FrameVector):
             return first, second  # type: ignore
         if isinstance(first, FrameVector) and not isinstance(second, FrameVector):
@@ -310,12 +317,6 @@ def _frame_product(a: Expr, b: Expr):
     if s is None or r is None:
         return r if s is None else s
     return OPS.mul(s, r)
-
-
-def _all_zero(value: object) -> bool:
-    if isinstance(value, tuple):
-        return all(_all_zero(v) for v in value)
-    return value == 0
 
 
 def expand(

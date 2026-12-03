@@ -2,12 +2,21 @@
 
 What a variable is made of comes from `Variable` itself: `x[0].whole` is x, and
 `(x * t).quantities` is (x, t). This module adds what the equations require of a
-coordinate, and `coordinate_factors`, which stands each component for its coordinate.
+coordinate, `coordinate_factors`, which stands each component for its coordinate,
+and `axes_text`, the form messages print coordinates in.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from qewton.config.variables import Variable
+
+
+def axes_text(axes: Iterable[Variable]) -> str:
+    """Coordinates as messages show them: their names, sorted and comma-separated,
+    e.g. "t, x"."""
+    return ", ".join(sorted(str(axis.name) for axis in axes))
 
 
 def check_coordinate(var: object) -> Variable:

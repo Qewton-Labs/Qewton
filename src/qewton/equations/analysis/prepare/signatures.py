@@ -10,9 +10,9 @@ Inputs are declared, never inferred. The analysis adds only what it can know:
 the shape (see `infer_shapes`), the sets, and a warning for an input
 that no constraint makes use of.
 
-A function that is coupled to a varying one (u depends on a varying nu, so u
-has a value per instance too) is not marked here. That is a statement
-about the coupling of the equations, which comes with the structure analysis.
+`inherited_batch` lists the batch axes an unknown takes from varying data it couples
+to (u depends on a varying nu, so u has a value per instance too); they come from
+the structure analysis (see `build_inherited_batch_axes`).
 """
 
 from __future__ import annotations
@@ -26,13 +26,12 @@ from qewton.equations.diagnostics import Diagnostic, warning
 from qewton.equations.analysis.prepare.infer import Inference
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import FunctionSymbol
+from qewton.equations.expr.ops import Shape
 from qewton.equations.expr.wrappers import Integral, Restrict
 from qewton.equations.geometry.coordinates import coordinate_factors
 from qewton.equations.geometry.sets import Product, SetNode, factors, is_subset
 from qewton.equations.model.problem import Problem
 from qewton.equations.model.task import Role, Task
-
-Shape = tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -55,6 +54,15 @@ class Signature:
     role: Role
     shape_assumed: bool = False
     inherited_batch: tuple[Variable, ...] = ()
+
+    @property
+    def bulk(self) -> tuple[SetNode, ...]:
+        """The sets of lowest codimension the function is evaluated on, where it
+        lives in full; () if it is evaluated nowhere (no equation uses it)."""
+        if not self.evaluated_on:
+            return ()
+        lowest = self.evaluated_on[0].codim
+        return tuple(s for s in self.evaluated_on if s.codim == lowest)
 
     def __str__(self) -> str:
         inputs = [str(a.name) for a in self.axes]

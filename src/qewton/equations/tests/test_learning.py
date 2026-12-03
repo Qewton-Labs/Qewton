@@ -50,13 +50,14 @@ class TestTask:
         task = learn(inputs=[h], outputs=[u])
         assert task.batch_axes[h].name == "sample_"
 
-    def test_samples_are_carried_along_unchecked(self):
+    def test_samples_are_read_as_samples(self):
         inputs = np.zeros((10, 50, 1))
         outputs = np.ones((10, 50, 1))
         task = learn(inputs={f: inputs, g: None}, outputs={u: outputs})
-        assert task.mapping.samples == {f: inputs, u: outputs}
-        assert not task.values  # the task's value checks do not see them yet
-        assert "samples of f, u" in str(task)
+        samples = task.mapping.samples
+        assert set(samples) == {f, u} and samples[u].source is outputs
+        assert not task.values  # the samples are no values of the task
+        assert "10 samples of f, u" in str(task)
 
     def test_outputs_sampled_on_part_of_where_they_live(self):
         task = learn(inputs=[f], outputs=[u], on={u: Boundary(Omega)}, noisy=True)
@@ -73,12 +74,13 @@ class TestTask:
             ),
             ({"inputs": [f], "outputs": []}, ValueError, "at least one output"),
             ({"inputs": ["f"], "outputs": [u]}, TypeError, "functions as keys"),
-            ({"inputs": "f", "outputs": [u]}, TypeError, "list of functions"),
+            ({"inputs": "f", "outputs": [u]}, TypeError, "must be a list or a dict"),
             (
-                {"inputs": [f], "outputs": [u], "on": {f: Omega}},
+                {"inputs": [f], "outputs": [u], "on": {g: Omega}},
                 TaskError,
-                "outputs only",
+                "inputs and outputs only",
             ),
+            ({"inputs": [f], "outputs": [u], "on": {f: "Omega"}}, TypeError, "on a set"),
         ],
     )
     def test_mistakes_are_refused(self, arguments, error, message):

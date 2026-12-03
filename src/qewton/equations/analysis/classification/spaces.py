@@ -25,31 +25,41 @@ another unknown enters as a divergence term, is in L2. Its gradient moves onto t
 function as the adjoint of that divergence: mixed Darcy has u in H(div) and p in L2.
 
 The strongest space over all equations wins, in the order L2 < H(div), H(curl) < H1 <
-H2 < ...; H(div) and H(curl) together give H1. Time derivatives are ignored. The weak
-form (M8) decides what is really used.
+H2 < ...; H(div) and H(curl) together give H1. Time derivatives are ignored.
+`compile.weak_form` decides the spaces that are used (`WeakProblem.spaces`).
 """
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import ClassVar
 
 from qewton.config.variables import Variable
 from qewton.equations.analysis.classification.facts import Fact
 from qewton.equations.analysis.classification.rows import Region, Row
-from qewton.equations.analysis.classification.traces import TraceKind
+from qewton.equations.analysis.classification.traces import TraceKind, vector_count
 from qewton.equations.analysis.structure.structure import signed_terms
 from qewton.equations.expr.apply import Apply
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.ops import OPS, Operator
-from qewton.equations.geometry.coordinates import coordinate_factors
+
+
+class SpaceKind(str, Enum):
+    """The family of a function space: Sobolev (H, with L2 = H⁰), H(div) or H(curl)."""
+
+    H = "H"
+    DIV = "div"
+    CURL = "curl"
 
 
 class FunctionSpace:
     """L2 (`sobolev(0)`), Hᵏ (`sobolev(k)`), H(div) or H(curl).
 
-    Spaces are unique objects, so `space is FunctionSpace.H1` works. `value` is the
-    printed name.
+    `FunctionSpace(kind, order)` takes a `SpaceKind` (or its value "H", "div",
+    "curl") and the derivative order; H(div) and H(curl) have order 1. Spaces are
+    unique objects, so `space is FunctionSpace.H1` works. `value` is the printed
+    name.
     """
 
     L2: ClassVar[FunctionSpace]
@@ -58,17 +68,19 @@ class FunctionSpace:
     H_DIV: ClassVar[FunctionSpace]
     H_CURL: ClassVar[FunctionSpace]
 
-    _cache: ClassVar[dict[tuple[str, int], FunctionSpace]] = {}
+    _cache: ClassVar[dict[tuple[SpaceKind, int], FunctionSpace]] = {}
     __slots__ = ("kind", "order")
 
-    kind: str
+    kind: SpaceKind
     order: int
 
-    def __new__(cls, kind: str, order: int) -> FunctionSpace:
-        if kind not in ("H", "div", "curl"):
-            raise ValueError(f"Unknown kind of function space: {kind!r}.")
-        if order < 0 or (kind != "H" and order != 1):
-            raise ValueError(f"No function space {kind!r} of order {order}.")
+    def __new__(cls, kind: SpaceKind | str, order: int) -> FunctionSpace:
+        try:
+            kind = SpaceKind(kind)
+        except ValueError:
+            raise ValueError(f"Unknown kind of function space: {kind!r}.") from None
+        if order < 0 or (kind is not SpaceKind.H and order != 1):
+            raise ValueError(f"No function space {kind.value!r} of order {order}.")
         key = (kind, order)
         found = cls._cache.get(key)
         if found is None:
@@ -91,9 +103,10 @@ class FunctionSpace:
 
     @property
     def value(self) -> str:
-        if self.kind == "div":
+        """The printed name: L2, H1, H2, ..., H(div) or H(curl)."""
+        if self.kind is SpaceKind.DIV:
             return "H(div)"
-        if self.kind == "curl":
+        if self.kind is SpaceKind.CURL:
             return "H(curl)"
         return "L2" if self.order == 0 else f"H{self.order}"
 
@@ -104,50 +117,41 @@ class FunctionSpace:
         return self.value
 
     @property
-    def highest_order(self) -> int:
-        """The highest spatial derivative order of a function in it: 1 for H1."""
-        return self.order
-
-    @property
     def rank(self) -> int:
         """Orders the spaces by strength: L2 < H(div), H(curl) < H1 < H2 < ..."""
-        return 2 * self.order - (1 if self.kind != "H" else 0)
+        return 2 * self.order - (1 if self.kind is not SpaceKind.H else 0)
 
     def stronger(self, other: FunctionSpace) -> FunctionSpace:
-        """The weaker of the spaces that are contained in both."""
-        if {self.kind, other.kind} == {"div", "curl"}:
+        """The higher-ranked of the two spaces (see `rank`); H(div) with H(curl)
+        gives H1, the weakest space contained in both."""
+        if {self.kind, other.kind} == {SpaceKind.DIV, SpaceKind.CURL}:
             return FunctionSpace.H1
         return self if self.rank >= other.rank else other
 
     def is_essential(self, order: int, kind: TraceKind) -> bool:
-        """Whether a trace of this order and kind is essential for this space."""
-        if self.kind == "div":
+        """Whether a trace of derivative order `order` and kind `kind` is essential
+        for this space, so a condition stating it is imposed on the space."""
+        if self.kind is SpaceKind.DIV:
             return order == 0 and kind is not TraceKind.TANGENTIAL
-        if self.kind == "curl":
+        if self.kind is SpaceKind.CURL:
             return order == 0 and kind is not TraceKind.NORMAL
         return order < self.order
 
     def conditions(self, components: int, dim: int) -> int:
         """How many boundary conditions per point a function of `components`
         components on a domain of dimension `dim` needs."""
-        vectors = max(1, components // max(dim, 1))
-        if self.kind == "div":
-            return vectors
-        if self.kind == "curl":
-            return vectors * (dim - 1)
+        if self.kind is SpaceKind.DIV:
+            return vector_count(components, dim)
+        if self.kind is SpaceKind.CURL:
+            return vector_count(components, dim) * (dim - 1)
         return self.order * components
 
 
 FunctionSpace.L2 = FunctionSpace.sobolev(0)
 FunctionSpace.H1 = FunctionSpace.sobolev(1)
 FunctionSpace.H2 = FunctionSpace.sobolev(2)
-FunctionSpace.H_DIV = FunctionSpace("div", 1)
-FunctionSpace.H_CURL = FunctionSpace("curl", 1)
-
-
-def highest_order(space: FunctionSpace) -> int:
-    """The highest spatial derivative order a function in `space` has: 1 for H1."""
-    return space.highest_order
+FunctionSpace.H_DIV = FunctionSpace(SpaceKind.DIV, 1)
+FunctionSpace.H_CURL = FunctionSpace(SpaceKind.CURL, 1)
 
 
 _BY_OPERATOR = {OPS.div: FunctionSpace.H_DIV, OPS.curl: FunctionSpace.H_CURL}
@@ -160,8 +164,7 @@ def _operators(
     found: set[Operator] = set()
     for child in expr.children():
         if isinstance(expr, Apply) and expr.op.takes_axes and child == symbol:
-            axes = coordinate_factors(expr.axes)  # type: ignore
-            if any(axis != time for axis in axes):
+            if any(axis != time for axis in expr.coordinates()):
                 found.add(expr.op)
         found |= _operators(child, symbol, time)
     return found
@@ -179,10 +182,6 @@ def _needed(
     if len(operators) == 1:
         return _BY_OPERATOR.get(operators.pop(), FunctionSpace.H1)
     return FunctionSpace.H1
-
-
-def _top_order(row: Row, time: Variable | None) -> int:
-    return max((row.space_order(s, time) for s in row.orders), default=0)
 
 
 def _gradient_term(term: Expr, symbol: FunctionSymbol) -> bool:
@@ -205,7 +204,7 @@ def _divergence_term(term: Expr, unknowns: frozenset) -> bool:
 def _dual_mixed(rows: list[Row], time: Variable | None) -> set[FunctionSymbol]:
     """The scalar unknowns that only enter first-order equations as gradient terms,
     in a system with a divergence term of another unknown (see the module text)."""
-    first_order = [r for r in rows if _top_order(r, time) == 1]
+    first_order = [r for r in rows if r.top_space_order(time) == 1]
     unknowns = frozenset(s for r in first_order for s in r.orders)
     has_divergence = any(
         _divergence_term(term, unknowns)
@@ -218,7 +217,7 @@ def _dual_mixed(rows: list[Row], time: Variable | None) -> set[FunctionSymbol]:
     found = set()
     for symbol in unknowns:
         if symbol.shape != () or any(
-            symbol in r.orders and _top_order(r, time) != 1 for r in rows
+            symbol in r.orders and r.top_space_order(time) != 1 for r in rows
         ):
             continue
         terms = [
@@ -241,7 +240,7 @@ def function_spaces(rows: tuple[Row, ...], time: Variable | None) -> tuple[Fact,
     spaces: dict[FunctionSymbol, FunctionSpace] = {}
     where: dict[FunctionSymbol, list[int]] = {}
     for row in bulk:
-        top = _top_order(row, time)
+        top = row.top_space_order(time)
         for symbol in row.orders:
             if symbol in mixed:
                 need = FunctionSpace.L2

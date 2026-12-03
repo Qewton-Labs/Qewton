@@ -1,4 +1,4 @@
-"""Compilers from the strong form to other representations; so far the weak form.
+"""Compiles a task's strong form into its weak form.
 
     weak = weak_form(task)
 

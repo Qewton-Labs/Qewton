@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from qewton.config.variables import Variable
 from qewton.equations.analysis.prepare.infer import infer_shapes
+from qewton.equations.expr.ops import Shape
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.geometry.coordinates import coordinate_factors
 from qewton.equations.geometry.sets import (
@@ -23,8 +24,6 @@ from qewton.equations.geometry.sets import (
 
 if TYPE_CHECKING:
     from qewton.equations.model.problem import Problem
-
-Shape = tuple[int, ...]
 
 
 @dataclass(frozen=True)

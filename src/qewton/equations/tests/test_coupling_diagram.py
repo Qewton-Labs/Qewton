@@ -15,6 +15,7 @@ from qewton.equations import (
     plot_coupling,
 )
 from qewton.equations.fixtures import heat, stokes
+from qewton.equations.model.task import Role
 
 
 def _named(problem, name):
@@ -28,7 +29,7 @@ def test_stokes_diagram_has_data_sets_unknowns_and_coordinates():
 
     assert diagram.columns["equations"] == ("c1", "c2")
     assert diagram.columns["unknowns"] == ("p[0]", "u[0]", "u[1]")
-    assert diagram.roles[("data", "f")] == "fixed"
+    assert diagram.roles[("data", "f")] is Role.FIXED
     assert diagram.columns["sets"]
     assert diagram.columns["coordinates"]
     assert {e.kind for e in diagram.edges} >= {

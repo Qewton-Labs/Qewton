@@ -8,31 +8,38 @@ draws it with matplotlib. Five columns, left to right:
 - equations: one node per (normalized) constraint, standing for all its components;
 - unknowns: the unknown components of the coupling graph;
 - data: the fixed and varying functions occurring in the equations;
-- sets: where the equations are posed and the unknowns are defined;
+- sets: where the equations are posed and the functions are evaluated;
 - coordinates: the coordinates the sets live in.
 
-Edge kinds: `occurs` (equation to data function), `contains` (equation to unknown
-component, `matched` if the matching pairs them), `posed` (equation to set), `on`
-(unknown or data function to a set it is evaluated on) and `in` (set to coordinate).
+Edge kinds, each stored as (left node, right node) in column order:
+
+- `contains`: equation → unknown component (`matched` if the matching pairs them);
+- `occurs`: equation → data function;
+- `posed`: equation → set it holds on;
+- `on`: unknown component or data function → set it is evaluated on;
+- `in`: set → coordinate.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.analysis.prepare.signatures import evaluation_sets
 from qewton.equations.geometry.sets import Domain, SetNode, Slice
-from qewton.equations.geometry.coordinates import coordinate_factors
 from qewton.equations.model.task import Role, Task
 
 COLUMNS = ("equations", "unknowns", "data", "sets", "coordinates")
+
+# A node is (column, label), e.g. ("unknowns", "u[0]").
 Node = tuple[str, str]
 
 
 @dataclass(frozen=True)
 class Edge:
-    """A link between neighbouring columns."""
+    """A link of kind `kind` (see the module docstring) from `left` to `right`, with
+    `left` in an earlier column than `right`."""
 
     kind: str
     left: Node
@@ -42,184 +49,206 @@ class Edge:
 
 @dataclass(frozen=True)
 class CouplingDiagram:
-    """Nodes per column in drawing order, the edges, and the role of each data node."""
+    """The nodes of each column in drawing order, the edges, and the role of each
+    unknown component and data function."""
 
     columns: dict[str, tuple[str, ...]]
     edges: tuple[Edge, ...]
-    roles: dict[Node, str]
+    roles: dict[Node, Role]
 
 
-def _data_nodes(task: Task, constraint, roles: dict[Node, str]) -> list[Node]:
-    found = []
-    for symbol in sorted(constraint.symbols(), key=lambda s: str(s.variable.name)):
-        if task.roles[symbol] is not Role.UNKNOWN:
-            node = ("data", str(symbol.variable.name))
-            roles[node] = task.roles[symbol].value
-            found.append(node)
-    return found
+@dataclass
+class _DiagramBuilder:
+    """Collects the nodes and edges of the diagram of one analysed task."""
 
+    ctx: AnalysisContext
+    columns: dict[str, list[str]] = field(
+        default_factory=lambda: {name: [] for name in COLUMNS}
+    )
+    edges: list[Edge] = field(default_factory=list)
+    roles: dict[Node, Role] = field(default_factory=dict)
+    sets: dict[str, SetNode] = field(default_factory=dict)
 
-def _set_coordinates(domain: SetNode) -> list[str]:
-    """The coordinates a set lives in, in the order of its factors."""
-    if isinstance(domain, Slice):
-        found = [domain.axis.whole.name]
-    elif isinstance(domain, Domain):
-        found = [axis.whole.name for axis in coordinate_factors(domain.ambient)]
-    else:
-        found = [name for part in domain.built_from() for name in _set_coordinates(part)]
-    return list(dict.fromkeys(str(f) for f in found))
+    def build(self) -> CouplingDiagram:
+        graph = self.ctx.coupling
+        self.columns["unknowns"] = [str(unknown) for unknown in graph.unknowns]
+        for unknown in graph.unknowns:
+            self.roles[("unknowns", str(unknown))] = Role.UNKNOWN
+        for index, constraint in enumerate(self.ctx.problem.constraints):
+            self._add_constraint(f"c{index + 1}", constraint)
+        for equation, unknown in graph.edges:
+            self.add(
+                "contains",
+                ("equations", f"c{equation.constraint + 1}"),
+                ("unknowns", str(unknown)),
+                (equation, unknown) in graph.matching,
+            )
+        self._add_evaluations()
+        for label in list(self.columns["sets"]):
+            for axis in _coordinates_of(self.sets[label]):
+                self.add("in", ("sets", label), ("coordinates", axis))
+        return CouplingDiagram(
+            {name: tuple(nodes) for name, nodes in self.columns.items()},
+            tuple(self.edges),
+            self.roles,
+        )
 
-
-def _evaluated_on(ctx: AnalysisContext, data: list[str]):
-    """(unknown component or data node, set) for every set a function is evaluated on."""
-    graph = ctx.coupling
-    evaluated = evaluation_sets(ctx.problem)
-    for symbol, sets in evaluated.items():
-        nodes: list[Node] = [
-            ("unknowns", str(u)) for u in graph.unknowns if u.symbol == symbol
-        ] or [("data", str(symbol.variable.name))]
-        if nodes[0][0] == "data" and nodes[0][1] not in data:
-            continue
-        for domain in sorted(sets, key=str):
-            for node in nodes:
-                yield node, domain
-
-
-def coupling_diagram(task: Task) -> CouplingDiagram:
-    """The nodes and edges of the extended coupling graph of a task."""
-    ctx = AnalysisContext(task)
-    columns: dict[str, list[str]] = {name: [] for name in COLUMNS}
-    edges: list[Edge] = []
-    roles: dict[Node, str] = {}
-    columns["unknowns"] = [str(unknown) for unknown in ctx.coupling.unknowns]
-
-    domains: dict[str, SetNode] = {}
-
-    def add(kind: str, left: Node, right: Node, matched: bool = False) -> None:
-        for name, label in (left, right):
-            if label not in columns[name]:
-                columns[name].append(label)
+    def add(self, kind: str, left: Node, right: Node, matched: bool = False) -> None:
+        """Add an edge, and its nodes if they are new."""
+        for column, label in (left, right):
+            if label not in self.columns[column]:
+                self.columns[column].append(label)
         edge = Edge(kind, left, right, matched)
-        if edge not in edges:
-            edges.append(edge)
+        if edge not in self.edges:
+            self.edges.append(edge)
 
-    for index, constraint in enumerate(ctx.problem.constraints):
-        columns["equations"].append(f"c{index + 1}")
-        for node in _data_nodes(task, constraint, roles):
-            add("occurs", ("equations", f"c{index + 1}"), node)
-        for domain in constraint.sets():
-            domains[str(domain)] = domain
-            add("posed", ("sets", str(domain)), ("equations", f"c{index + 1}"))
-    for equation, unknown in ctx.coupling.edges:
-        add(
-            "contains",
-            ("equations", f"c{equation.constraint + 1}"),
-            ("unknowns", str(unknown)),
-            (equation, unknown) in ctx.coupling.matching,
+    def _add_constraint(self, label: str, constraint) -> None:
+        task = self.ctx.task
+        self.columns["equations"].append(label)
+        for symbol in sorted(constraint.symbols(), key=lambda s: s.name):
+            role = task.roles[symbol]
+            if role is not Role.UNKNOWN:
+                node = ("data", symbol.name)
+                self.roles[node] = role
+                self.add("occurs", ("equations", label), node)
+        for where in constraint.sets():
+            self.sets[str(where)] = where
+            self.add("posed", ("equations", label), ("sets", str(where)))
+
+    def _add_evaluations(self) -> None:
+        """An `on` edge from every unknown component and every drawn data function to
+        each set it is evaluated on."""
+        task = self.ctx.task
+        for symbol, sets in evaluation_sets(self.ctx.problem).items():
+            if task.roles[symbol] is Role.UNKNOWN:
+                nodes = [
+                    ("unknowns", str(u))
+                    for u in self.ctx.coupling.unknowns
+                    if u.symbol == symbol
+                ]
+            elif symbol.name in self.columns["data"]:
+                nodes = [("data", symbol.name)]
+            else:
+                continue
+            for where in sorted(sets, key=str):
+                self.sets[str(where)] = where
+                for node in nodes:
+                    self.add("on", node, ("sets", str(where)))
+
+
+def _coordinates_of(where: SetNode) -> list[str]:
+    """The names of the coordinates a set lives in, in the order of its factors."""
+    if isinstance(where, Slice):
+        found = [where.axis.whole.name]
+    elif isinstance(where, Domain):
+        found = [where.ambient.name]
+    else:
+        found = [name for part in where.built_from() for name in _coordinates_of(part)]
+    return list(dict.fromkeys(str(name) for name in found))
+
+
+def coupling_diagram(task: Task | AnalysisContext) -> CouplingDiagram:
+    """The nodes and edges of the extended coupling graph of a task."""
+    return _DiagramBuilder(AnalysisContext.of(task)).build()
+
+
+class CouplingPlot:
+    """Draws a `CouplingDiagram` with matplotlib: one column of boxes per kind of
+    node, coloured by column or role, and the edges styled by kind."""
+
+    column_colors = {
+        "equations": "tab:orange",
+        "unknowns": "tab:green",
+        "data": "tab:purple",
+        "sets": "tab:red",
+        "coordinates": "tab:gray",
+    }
+    role_colors = {
+        Role.UNKNOWN: "tab:green",
+        Role.FIXED: "tab:purple",
+        Role.VARYING: "tab:pink",
+    }
+    # kind: (colour, line style, width, legend label)
+    edge_styles = {
+        "contains": ("0.75", "-", 1.0, "contains unknown"),
+        "occurs": ("0.55", "--", 1.0, "contains data"),
+        "posed": ("tab:red", ":", 1.3, "equation posed on"),
+        "on": ("tab:green", "-", 0.8, "evaluated on"),
+        "in": ("tab:red", "-", 0.8, "set lives in"),
+    }
+    matched = ("tab:blue", 2.8)
+
+    def __init__(self, diagram: CouplingDiagram) -> None:
+        self.diagram = diagram
+        self.position: dict[Node, tuple[float, float]] = {}
+        for x, name in enumerate(COLUMNS):
+            labels = diagram.columns[name]
+            for i, label in enumerate(labels):
+                self.position[(name, label)] = (x, 1 - (i + 0.5) / len(labels))
+
+    def draw(self, ax: Any = None) -> Any:
+        """Draw onto the matplotlib Axes `ax`, or a new figure's; return the Axes."""
+        import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+
+        if ax is None:
+            _, ax = plt.subplots(figsize=(12, 5))
+        self._edges(ax)
+        self._nodes(ax)
+        for x, name in enumerate(COLUMNS):
+            ax.text(x, 1.06, name, ha="center", weight="bold")
+        self._legend(ax)
+        ax.set_xlim(-0.5, len(COLUMNS) - 0.5)
+        ax.set_ylim(-0.05, 1.12)
+        ax.axis("off")
+        return ax
+
+    def _edges(self, ax: Any) -> None:
+        for edge in self.diagram.edges:
+            (x0, y0), (x1, y1) = self.position[edge.left], self.position[edge.right]
+            color, style, width, _ = self.edge_styles[edge.kind]
+            if edge.matched:
+                color, width = self.matched
+            ax.plot([x0, x1], [y0, y1], color=color, ls=style, lw=width, zorder=1)
+
+    def _nodes(self, ax: Any) -> None:
+        for (name, label), (x, y) in self.position.items():
+            role = self.diagram.roles.get((name, label))
+            ax.text(
+                x,
+                y,
+                f"{label}\n[{role.value}]" if role else label,
+                ha="center",
+                va="center",
+                fontsize=8,
+                color="white",
+                weight="bold",
+                zorder=3,
+                bbox={
+                    "boxstyle": "round,pad=0.4",
+                    "fc": self.role_colors.get(role, self.column_colors[name]),
+                    "ec": "none",
+                },
+            )
+
+    def _legend(self, ax: Any) -> None:
+        from matplotlib.lines import Line2D  # pylint: disable=import-outside-toplevel
+
+        color, width = self.matched
+        handles = [Line2D([0], [0], color=color, lw=width, label="matching")]
+        handles += [
+            Line2D([0], [0], color=color, ls=style, lw=width, label=label)
+            for color, style, width, label in self.edge_styles.values()
+        ]
+        ax.legend(
+            handles=handles,
+            loc="lower center",
+            bbox_to_anchor=(0.5, -0.1),
+            ncol=3,
+            frameon=False,
         )
-    for unknown in ctx.coupling.unknowns:
-        roles[("unknowns", str(unknown))] = "unknown"
-    for node, domain in _evaluated_on(ctx, columns["data"]):
-        domains[str(domain)] = domain
-        add("on", node, ("sets", str(domain)))
-    for label in columns["sets"]:
-        for axis in _set_coordinates(domains[label]):
-            add("in", ("sets", label), ("coordinates", axis))
-    return CouplingDiagram(
-        {name: tuple(nodes) for name, nodes in columns.items()}, tuple(edges), roles
-    )
 
 
-_COLUMN_STYLE = {
-    "sets": ("tab:red", "sets"),
-    "equations": ("tab:orange", "equations"),
-    "unknowns": ("tab:green", "unknowns"),
-    "data": ("tab:purple", "data"),
-    "coordinates": ("tab:gray", "coordinates"),
-}
-_ROLE_COLOR = {"unknown": "tab:green", "fixed": "tab:purple", "varying": "tab:pink"}
-_EDGE_STYLE = {
-    "occurs": ("0.55", "--", 1.0),
-    "posed": ("tab:red", ":", 1.3),
-    "on": ("tab:green", "-", 0.8),
-    "in": ("tab:red", "-", 0.8),
-    "depends": ("0.7", "-", 1.0),
-    "contains": ("0.75", "-", 1.0),
-}
-
-
-def _positions(diagram: CouplingDiagram) -> dict[Node, tuple[float, float]]:
-    position = {}
-    for x, name in enumerate(COLUMNS):
-        count = len(diagram.columns[name])
-        for i, label in enumerate(diagram.columns[name]):
-            position[(name, label)] = (x, 1 - (i + 0.5) / count)
-    return position
-
-
-def plot_coupling(task: Task, ax=None):
-    """Draw `coupling_diagram(task)` and return the matplotlib axes."""
-    # pylint: disable=import-outside-toplevel
-    import matplotlib.pyplot as plt
-    from matplotlib.lines import Line2D
-
-    diagram = coupling_diagram(task)
-    if ax is None:
-        _, ax = plt.subplots(figsize=(12, 5))
-    position = _positions(diagram)
-    _draw_edges(ax, diagram, position)
-    _draw_nodes(ax, diagram, position)
-    for x, name in enumerate(COLUMNS):
-        ax.text(x, 1.06, _COLUMN_STYLE[name][1], ha="center", weight="bold")
-    _draw_legend(ax, Line2D)
-    ax.set_xlim(-0.5, len(COLUMNS) - 0.5)
-    ax.set_ylim(-0.05, 1.12)
-    ax.axis("off")
-    return ax
-
-
-def _draw_edges(ax, diagram, position) -> None:
-    for edge in diagram.edges:
-        (x0, y0), (x1, y1) = position[edge.left], position[edge.right]
-        color, style, width = _EDGE_STYLE[edge.kind]
-        if edge.matched:
-            color, width = "tab:blue", 2.8
-        ax.plot([x0, x1], [y0, y1], color=color, ls=style, lw=width, zorder=1)
-
-
-def _draw_nodes(ax, diagram, position) -> None:
-    for (name, label), (x, y) in position.items():
-        role = diagram.roles.get((name, label))
-        ax.text(
-            x,
-            y,
-            f"{label}\n[{role}]" if role else label,
-            ha="center",
-            va="center",
-            fontsize=8,
-            color="white",
-            weight="bold",
-            zorder=3,
-            bbox={
-                "boxstyle": "round,pad=0.4",
-                "fc": _ROLE_COLOR.get(role, _COLUMN_STYLE[name][0]),
-                "ec": "none",
-            },
-        )
-
-
-def _draw_legend(ax, line_class) -> None:
-    ax.legend(
-        handles=[
-            line_class([0], [0], color="tab:blue", lw=2.8, label="matching"),
-            line_class([0], [0], color="0.75", label="contains unknown"),
-            line_class([0], [0], color="0.55", ls="--", label="contains data"),
-            line_class([0], [0], color="tab:red", ls=":", label="equation posed on"),
-            line_class([0], [0], color="tab:green", lw=0.8, label="unknown defined on"),
-            line_class([0], [0], color="tab:red", lw=0.8, label="set lives in"),
-        ],
-        loc="lower center",
-        bbox_to_anchor=(0.5, -0.1),
-        ncol=3,
-        frameon=False,
-    )
+def plot_coupling(task: Task | AnalysisContext, ax: Any = None) -> Any:
+    """Draw the coupling diagram of a task onto the matplotlib Axes `ax` (a new
+    figure if None) and return the Axes."""
+    return CouplingPlot(coupling_diagram(task)).draw(ax)

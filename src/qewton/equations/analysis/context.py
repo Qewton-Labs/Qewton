@@ -32,7 +32,15 @@ from qewton.equations.analysis.classification.classify import (
 )
 from qewton.equations.analysis.classification.pairing import pair
 from qewton.equations.analysis.classification.rows import Region, Row, build_rows
-from qewton.equations.analysis.classification.traces import condition_traces
+from qewton.equations.analysis.classification.spaces import (
+    FunctionSpace,
+    function_spaces,
+)
+from qewton.equations.analysis.classification.traces import (
+    ConditionTraces,
+    conditions_traces,
+)
+from qewton.equations.analysis.layouts import SampleLayouts, build_sample_layouts
 from qewton.equations.analysis.prepare.infer import Inference, infer_shapes
 from qewton.equations.analysis.prepare.normalization import Normalized, normalize
 from qewton.equations.analysis.prepare.signatures import Signatures, build_signatures
@@ -59,11 +67,24 @@ from qewton.equations.model.problem import Problem
 from qewton.equations.model.task import Role, Task
 
 
+# One property per analysis result, so the count grows with the analysis.
 @dataclass(frozen=True, eq=False)
-class AnalysisContext:
+class AnalysisContext:  # pylint: disable=too-many-public-methods
     """Everything the analysis finds out about one task, computed on demand."""
 
     task: Task
+
+    @classmethod
+    def of(cls, task: Task | AnalysisContext) -> AnalysisContext:
+        """The analysis of `task`, or `task` itself if it is already one; lets
+        shortcuts take either and reuse the results computed so far."""
+        if isinstance(task, AnalysisContext):
+            return task
+        if isinstance(task, Task):
+            return cls(task)
+        raise TypeError(
+            f"Expected a Task or an AnalysisContext, got {type(task).__name__}."
+        )
 
     # Prepare: check the problem and bring it into the form the passes expect.
 
@@ -84,8 +105,12 @@ class AnalysisContext:
 
     @cached_property
     def inference(self) -> Inference:
-        """The output shape of every function; undeclared shapes are inferred."""
-        return infer_shapes(self.problem)
+        """The output shape of every function; undeclared shapes are inferred.
+
+        Inferred on the problem as written: in the residual form u − v = 0 of the
+        normalized problem, a shape that follows from u = v is no longer implied,
+        since the scalar 0 fits any shape."""
+        return infer_shapes(self.task.problem)
 
     @cached_property
     def signatures(self) -> Signatures:
@@ -103,6 +128,8 @@ class AnalysisContext:
                 *validate(self.task.problem),
                 *self.normalized.diagnostics,
                 *self.signatures.diagnostics,
+                *self.batching.diagnostics,
+                *self.sample_layouts.diagnostics,
             )
         )
 
@@ -110,6 +137,12 @@ class AnalysisContext:
     def ok(self) -> bool:
         """Whether no pass found an error."""
         return not errors(self.diagnostics)
+
+    @property
+    def classifiable(self) -> bool:
+        """Whether the equations can be classified: the checks found no error, and
+        there are equations and unknowns."""
+        return self.ok and bool(self.problem.constraints) and bool(self.task.unknowns)
 
     # Structure: what the equations look like and how the unknowns couple.
 
@@ -143,7 +176,7 @@ class AnalysisContext:
             self.problem,
             self.task.unknowns,
             self.task.batch_axes,
-            self._owners,
+            self.owners,
             self.task.mapping,
         )
 
@@ -161,6 +194,12 @@ class AnalysisContext:
     def batching(self) -> Batching:
         """One entry per parameter axis: where and how it enters, whom it reaches."""
         return build_batching(self.task, self.inherited_batch_axes, self.batch_placement)
+
+    @cached_property
+    def sample_layouts(self) -> SampleLayouts:
+        """How the samples of each function are laid out: values, a grid or points,
+        and where; read from their shapes, not their values."""
+        return build_sample_layouts(self.task, self.signatures)
 
     @cached_property
     def training_modes(self) -> dict[FunctionSymbol, TrainingMode]:
@@ -187,37 +226,47 @@ class AnalysisContext:
         return pair(bulk, self.task.unknowns, self._sizes, self.problem.time)
 
     @cached_property
-    def _owners(self) -> dict[int, FunctionSymbol]:
-        """The unknown each constraint is about: the partner of a bulk equation, the
-        principal unknown of a condition (see `traces`)."""
+    def condition_traces(self) -> dict[int, ConditionTraces]:
+        """The traces and principal unknown of every constraint that is not a bulk
+        equation, by index; see `conditions_traces`."""
+        spaces = {
+            f.subject: f.value for f in function_spaces(self.rows, self.problem.time)
+        }
+        rank = {u: spaces.get(u, FunctionSpace.H1).rank for u in self.task.unknowns}
         unknowns = frozenset(self.task.unknowns)
+        return conditions_traces(self.rows, unknowns, self.problem.time, rank)
+
+    @cached_property
+    def owners(self) -> dict[int, FunctionSymbol]:
+        """The unknown each constraint is about, by index: the partner of a bulk
+        equation (see `pairing`), the principal unknown of any other constraint (see
+        `condition_traces`)."""
         found = dict(self.pairing)
-        for row in self.rows:
-            if row.region is Region.BULK or not row.orders:
-                continue
-            try:
-                traces = condition_traces(row.constraint, unknowns, self.problem.time)
-            except ValueError:
-                continue
+        for index, traces in self.condition_traces.items():
             if traces.unknown is not None:
-                found[row.index] = traces.unknown
+                found[index] = traces.unknown
         return found
 
     @cached_property
     def classification(self) -> Classification:
         """Equation and block types, condition kinds and counts, function spaces."""
         return build_classification(
-            self.problem, self.rows, self.coupling, self._sizes, self.pairing
+            self.problem,
+            self.rows,
+            self.coupling,
+            self._sizes,
+            self.pairing,
+            self.condition_traces,
         )
 
     @cached_property
     def suggestions(self) -> tuple[Suggestion, ...]:
-        """The suggestions of every registered rule; see `analysis/suggest`."""
+        """The suggestions of every registered rule; see `analysis/suggestions`."""
         return suggest(self)
 
     def report(self) -> str:
-        """A readable summary: the task, signatures, normalized problem, batching,
-        classification, suggestions and diagnostics.
+        """A readable summary: the task, signatures, normalized problem, data,
+        batching, classification, suggestions and diagnostics.
 
         Classification and suggestions are left out if the checks found an error or
         the task has no unknowns, since both assume a valid problem to solve. A task
@@ -231,10 +280,12 @@ class AnalysisContext:
             lines += _section("Normalized", str(self.problem).splitlines())
         else:
             lines += _section("Equations", ["none: the analysis looks at the data"])
+        if self.sample_layouts:
+            lines += _section("Data", str(self.sample_layouts).splitlines())
         if self.batching:
             lines += _section("Batching", str(self.batching).splitlines())
         if self.ok and self.task.unknowns:
-            if equations:
+            if self.classifiable:
                 lines += _section("Classification", str(self.classification).splitlines())
             suggestions = [str(s) for s in self.suggestions]
             lines += _section("Suggestions", suggestions or ["none"])
@@ -283,6 +334,11 @@ def batch_placement(task: Task) -> tuple[BatchPlacement, ...]:
 def batching(task: Task) -> Batching:
     """One entry per parameter axis of `task`, ordered by axis name."""
     return AnalysisContext(task).batching
+
+
+def sample_layouts(task: Task) -> SampleLayouts:
+    """How the samples of each function of a learning task are laid out."""
+    return AnalysisContext(task).sample_layouts
 
 
 def training_modes(task: Task) -> dict[FunctionSymbol, TrainingMode]:

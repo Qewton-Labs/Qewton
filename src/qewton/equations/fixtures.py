@@ -1,10 +1,10 @@
 """Canonical problems used in tests, notebooks and documentation."""
 
-from .model.constraints import Complementary, Eq
-from .expr.api import div, dot, dt, grad, jump, lap, mean, shift, trace
-from .expr.leaves import FunctionSymbol, Normal
-from .expr.wrappers import Restrict
-from .geometry.sets import (
+from qewton.equations.model.constraints import Complementary, Eq
+from qewton.equations.expr.api import div, dot, dt, grad, jump, lap, mean, shift, trace
+from qewton.equations.expr.leaves import FunctionSymbol, Normal
+from qewton.equations.expr.wrappers import Restrict
+from qewton.equations.geometry.sets import (
     Boundary,
     Domain,
     Interface,
@@ -14,8 +14,8 @@ from .geometry.sets import (
     Product,
     Slice,
 )
-from .model.problem import Problem
-from ..config.variables import Variable
+from qewton.equations.model.problem import Problem
+from qewton.config.variables import Variable
 
 
 def poisson() -> Problem:

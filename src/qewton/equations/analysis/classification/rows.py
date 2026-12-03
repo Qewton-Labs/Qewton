@@ -9,7 +9,11 @@ from math import prod
 
 from qewton.config.variables import Variable
 from qewton.equations.analysis.prepare.infer import constraint_shape
-from qewton.equations.analysis.structure.structure import Orders, constraint_orders
+from qewton.equations.analysis.structure.structure import (
+    Orders,
+    constraint_orders,
+    spatial_order,
+)
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.wrappers import Integral, Restrict
@@ -17,6 +21,7 @@ from qewton.equations.geometry.sets import (
     Interface,
     SetNode,
     Slice,
+    factor_along,
     factors,
     lies_on_boundary,
 )
@@ -63,13 +68,6 @@ def _only_integrated(expr: Expr, unknowns: frozenset) -> bool:
     return all(_only_integrated(c, unknowns) for c in expr.children())
 
 
-def _time_factor(on: SetNode | None, time: Variable | None) -> SetNode | None:
-    """The factor of a set that carries the time coordinate."""
-    if time is None:
-        return None
-    return next((f for f in factors(on) if time in f.axes), None)
-
-
 def _region(
     constraint: Constraint,
     time: Variable | None,
@@ -91,7 +89,7 @@ def _region(
         return Region.GLOBAL
     # The history of a delay equation: u itself prescribed on a time set before the
     # interval the equations hold on, alone or times a spatial domain.
-    held = _time_factor(on, time)
+    held = factor_along(on, time)
     if (
         held is not None
         and held not in evolution
@@ -112,12 +110,21 @@ class Row:
     components: int
 
     def space_order(self, symbol: FunctionSymbol, time: Variable | None) -> int:
-        """The highest derivative order of `symbol` along the non-time axes."""
-        found = self.orders.get(symbol, {})
-        return max((o for axis, o in found.items() if axis != time), default=0)
+        """The highest derivative order of `symbol` along the coordinates other than
+        `time` (the problem's time coordinate, or None)."""
+        return spatial_order(self.orders.get(symbol, {}), time)
 
     def time_order(self, symbol: FunctionSymbol, time: Variable | None) -> int:
+        """The derivative order of `symbol` along `time`; 0 without time."""
         return self.orders.get(symbol, {}).get(time, 0) if time is not None else 0
+
+    def top_space_order(self, time: Variable | None) -> int:
+        """The highest spatial derivative order over the unknowns of the row."""
+        return max((self.space_order(s, time) for s in self.orders), default=0)
+
+    def top_time_order(self, time: Variable | None) -> int:
+        """The highest time derivative order over the unknowns of the row."""
+        return max((self.time_order(s, time) for s in self.orders), default=0)
 
 
 def build_rows(
@@ -133,10 +140,10 @@ def build_rows(
     unknowns = frozenset(unknowns)
     time = problem.time
     evolution = frozenset(
-        _time_factor(c.on, time)
+        factor_along(c.on, time)
         for c in problem.constraints
         if not all(_only_restricted(s, c.on, unknowns) for s in c.sides)  # type: ignore
-        and _time_factor(c.on, time) is not None
+        and factor_along(c.on, time) is not None
     )
     result = []
     for index, constraint in enumerate(problem.constraints):

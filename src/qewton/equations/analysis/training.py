@@ -29,9 +29,8 @@ def _covered(task: Task, table: Signatures, symbol: FunctionSymbol) -> bool:
     data = task.observed[symbol]
     if data.on is None:
         return True
-    sets = table[symbol].evaluated_on
-    lowest = min((s.codim for s in sets), default=0)
-    return all(is_subset(s, data.on) for s in sets if s.codim == lowest)
+    # Without equations the function is evaluated nowhere: the data covers it.
+    return all(is_subset(s, data.on) for s in table[symbol].bulk)
 
 
 def build_training_modes(

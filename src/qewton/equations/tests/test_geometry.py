@@ -226,7 +226,7 @@ class TestSetQueries:
         lifted = Product(Gamma_D, Interval)
         assert factors(lifted) == (Gamma_D, Interval)
         assert factors(Omega) == (Omega,) and factors(None) == ()
-        assert with_factors([lifted, Omega]) == {lifted, Gamma_D, Interval, Omega}
+        assert with_factors([lifted, Omega]) == (lifted, Gamma_D, Interval, Omega)
         assert boundary_of(lifted) == dO and boundary_of(Omega) is None
         assert spatial_domain(lifted, t) == Gamma_D
         assert lies_on_boundary(Gamma_D) and not lies_on_boundary(Part("S", Omega))

@@ -7,13 +7,14 @@ from dataclasses import dataclass
 
 from qewton.config.variables import Variable
 from qewton.equations.expr.base import Axes, Expr, SymbolShapes
-from qewton.equations.expr.ops import Linearity, Shape, ShapeError, Solver
+from qewton.equations.expr.ops import Linearity, Shape, ShapeError, Solver, value_shape
 from qewton.equations.geometry.coordinates import (
     check_coordinate,
     check_coordinate_product,
     coordinate_factors,
 )
 from qewton.equations.geometry.sets import SetNode, has_normal, set_free_axes
+from qewton.equations.numbers import is_integer, is_real, plain
 
 
 @dataclass(frozen=True, eq=False)
@@ -53,8 +54,9 @@ class FunctionSymbol(Expr):
             check_coordinate_product(self.inputs)
 
     @property
-    def name(self) -> str | None:
-        return self.variable.name
+    def name(self) -> str:
+        """The name of the function, e.g. "u"."""
+        return str(self.variable.name)
 
     def coordinates(self) -> tuple[Variable, ...]:
         return coordinate_factors(self.inputs) if self.inputs is not None else ()
@@ -63,13 +65,9 @@ class FunctionSymbol(Expr):
         return (self,)
 
     def _shape(self, shapes: SymbolShapes) -> Shape | None:
-        dim = self.variable.dim
-        if dim is None:
+        if self.variable.dim is None:
             return shapes.get(self)
-        # dim 1 is a scalar, n a vector of n components, a tuple a tensor.
-        if isinstance(dim, tuple):
-            return dim
-        return () if dim == 1 else (dim,)
+        return value_shape(self.variable.dim)
 
     def _free_axes(self) -> Axes:
         return frozenset(self.coordinates())
@@ -84,21 +82,34 @@ class FunctionSymbol(Expr):
 
 @dataclass(frozen=True)
 class Coord(Expr):
-    """The coordinate function x -> x_i, component `component` of `variable`."""
+    """The coordinate function x -> x_i: component `component` (from 0) of the
+    coordinate `variable`.
+
+    A component variable such as `x[1]` is stored as its coordinate and index, so
+    `Coord(x[1], 0) == Coord(x, 1)`.
+    """
 
     variable: Variable
     component: int
 
     def __post_init__(self):
         check_coordinate(self.variable)
-        assert isinstance(
-            self.variable.dim, int
-        ), f"Expected an integer component, got {type(self.component).__name__}."
+        if not is_integer(self.component):
+            raise TypeError(
+                f"Expected an integer component, got {type(self.component).__name__}."
+            )
         if not 0 <= self.component < self.variable.dim:
             raise ValueError(
                 f"Component {self.component} is out of range for {self.variable.name!r} "
                 f"with dim {self.variable.dim}."
             )
+        whole = self.variable.whole
+        if whole is not self.variable:
+            position = next(i for i, c in enumerate(whole.children) if c is self.variable)
+            object.__setattr__(self, "variable", whole)
+            object.__setattr__(self, "component", position + int(self.component))
+        else:
+            object.__setattr__(self, "component", int(self.component))
 
     def coordinates(self) -> tuple[Variable, ...]:
         return (self.variable.whole,)
@@ -114,25 +125,57 @@ class Coord(Expr):
 class Const(Expr):
     """A number, vector or matrix with fixed values, such as -Δu = 1.0 or g = (0, -9.81).
 
-    Lists are stored as tuples, so constants hash and compare by value. The shape
-    follows the nesting: () for a number, (n,) for a vector, (n, m) for a matrix.
-    Data supplied later, such as a coefficient matrix, is a FunctionSymbol instead.
+    `value` is a number or nested lists or tuples of numbers (Python or numpy). It is
+    stored as nested tuples of Python numbers, so constants hash and compare by value.
+    The shape follows the nesting: () for a number, (n,) for a vector, (n, m) for a
+    matrix. Data supplied later, such as a coefficient matrix, is a FunctionSymbol
+    instead.
     """
 
     value: float | tuple
 
     def __post_init__(self):
-        # Frozen dataclass: store the normalized value.
         object.__setattr__(self, "value", self._freeze(self.value))
         self._value_shape(self.value)  # raises for ragged nesting
 
+    @classmethod
+    def full(cls, shape: Shape, value: float) -> Const:
+        """The constant of the given shape with every entry `value`."""
+        if not shape:
+            return cls(value)
+        return cls(cls._filled(shape, value))
+
+    @classmethod
+    def identity(cls, n: int) -> Const:
+        """The n × n identity matrix."""
+        return cls(
+            tuple(tuple(1.0 if i == j else 0.0 for j in range(n)) for i in range(n))
+        )
+
+    @property
+    def is_zero(self) -> bool:
+        """Whether every entry is zero."""
+        return self._all(self.value, lambda v: v == 0)
+
+    @staticmethod
+    def _filled(shape: Shape, value: float) -> float | tuple:
+        if not shape:
+            return value
+        return tuple(Const._filled(shape[1:], value) for _ in range(shape[0]))
+
+    @staticmethod
+    def _all(value: float | tuple, test) -> bool:
+        if isinstance(value, tuple):
+            return all(Const._all(item, test) for item in value)
+        return test(value)
+
     @staticmethod
     def _freeze(value: object) -> float | tuple:
-        """The value as nested tuples of numbers."""
-        if isinstance(value, bool) or not isinstance(value, (int, float, list, tuple)):
+        """The value as nested tuples of Python numbers."""
+        if is_real(value):
+            return plain(value)  # type: ignore[arg-type]
+        if not isinstance(value, (list, tuple)):
             raise TypeError(f"A constant must be numbers in nested lists, got {value!r}.")
-        if isinstance(value, (int, float)):
-            return value
         if not value:
             raise ValueError("A constant vector or matrix cannot be empty.")
         return tuple(Const._freeze(item) for item in value)
@@ -175,10 +218,7 @@ class FrameVector(Expr):
                 f"got {len(axes)}."
             )
         (axis,) = axes
-        dim = axis.dim
-        if isinstance(dim, tuple):
-            return dim
-        return (dim,) if dim is not None else ()
+        return (axis.dim,)
 
     def _free_axes(self) -> Axes:
         return set_free_axes(self.of)
@@ -211,8 +251,8 @@ class Tangent(FrameVector):
 def as_expr(value: object) -> Expr:
     """Return `value` as an expression.
 
-    Python numbers, lists and tuples become a Const. A one-dimensional coordinate
-    becomes its Coord.
+    Python and numpy numbers, lists and tuples become a Const. A one-dimensional
+    coordinate, or a component such as `x[0]`, becomes its Coord.
     """
     if isinstance(value, Expr):
         return value
@@ -223,6 +263,6 @@ def as_expr(value: object) -> Expr:
                 "for one of its components."
             )
         return Coord(value, 0)
-    if isinstance(value, (int, float, list, tuple)) and not isinstance(value, bool):
-        return Const(value) if not isinstance(value, list) else Const(tuple(value))
+    if is_real(value) or isinstance(value, (list, tuple)):
+        return Const(value)
     raise TypeError(f"Cannot use {value!r} in an expression.")

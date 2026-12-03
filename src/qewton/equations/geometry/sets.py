@@ -10,8 +10,8 @@ Sets are made from geometries, or written down without one. `domain(geometry)` g
 the set of a geometry, named like it; `boundary_parts(Omega)` and `subdomains(Omega)`
 give the parts its markers name, each carrying its marker id, and a problem that uses
 them knows the partition they form (`marker_partitions`). The geometry and the marker
-ids stay out of equality: a set is its name and structure, so a problem written
-symbolically equals the same problem built from a mesh, and the analysis does not
+ids stay out of equality: a set is its name and structure, so a set written
+symbolically equals the same set built from a mesh, and the analysis does not
 depend on how a set is discretized.
 """
 
@@ -24,8 +24,8 @@ from typing import Sequence
 
 from qewton.config.variables import Variable
 from qewton.equations.geometry.coordinates import check_coordinate
+from qewton.equations.numbers import is_real
 from qewton.equations.geometry.markers import (
-    Marker,
     cell_markers,
     covers_boundary,
     covers_cells,
@@ -59,13 +59,43 @@ class SetNode(Printable, ABC):
         built from nothing."""
         return ()
 
+    @property
+    def label(self) -> str:
+        """An ASCII identifier for the set, e.g. "dOmega" for ∂Omega; used to name
+        things after it, such as the batch axis of a varying set."""
+        return str(self)
+
+    def marked_parts(self) -> tuple[Part, ...]:
+        """The parts of this set named by the markers of a mesh: the subdomains of
+        a domain, the boundary parts of a domain's boundary; () for other sets."""
+        return ()
+
+    def covered_by_markers(self, ids: set[int]) -> bool:
+        """Whether the mesh markers `ids` cover this set entirely (see
+        `marked_parts`); False for sets without a marked mesh."""
+        del ids
+        return False
+
+    def facet_parts(self, boundary: Boundary) -> tuple[Part, ...]:
+        """The parts of `boundary`, the boundary of this set, named by the facet
+        markers of its mesh; () without a marked mesh."""
+        del boundary
+        return ()
+
+    def facets_covered_by(self, ids: set[int]) -> bool:
+        """Whether the facet markers `ids` cover the boundary of this set; False
+        without a marked mesh."""
+        del ids
+        return False
+
     def __mul__(self, other: object) -> SetNode:
         if not isinstance(other, SetNode):
             return NotImplemented
         return Product(self, other)
 
 
-def _check_set(obj: object) -> SetNode:
+def check_set(obj: object) -> SetNode:
+    """Return `obj` if it is a set, otherwise raise TypeError."""
     if not isinstance(obj, SetNode):
         raise TypeError(f"Expected a set, got {type(obj).__name__}.")
     return obj
@@ -117,6 +147,26 @@ class Domain(SetNode):
     def codim(self) -> int:
         return 0
 
+    @property
+    def label(self) -> str:
+        return self.name
+
+    def marked_parts(self) -> tuple[Part, ...]:
+        if self.geometry is None:
+            return ()
+        return _parts(cell_markers(self.geometry), self)
+
+    def covered_by_markers(self, ids: set[int]) -> bool:
+        return self.geometry is not None and covers_cells(self.geometry, ids)
+
+    def facet_parts(self, boundary: Boundary) -> tuple[Part, ...]:
+        if self.geometry is None:
+            return ()
+        return _parts(facet_markers(self.geometry), boundary)
+
+    def facets_covered_by(self, ids: set[int]) -> bool:
+        return self.geometry is not None and covers_boundary(self.geometry, ids)
+
 
 @dataclass(frozen=True)
 class Boundary(SetNode):
@@ -125,7 +175,7 @@ class Boundary(SetNode):
     of: SetNode
 
     def __post_init__(self):
-        _check_set(self.of)
+        check_set(self.of)
 
     @property
     def axes(self) -> frozenset[Variable]:
@@ -137,6 +187,16 @@ class Boundary(SetNode):
 
     def built_from(self) -> tuple[SetNode, ...]:
         return (self.of,)
+
+    @property
+    def label(self) -> str:
+        return f"d{self.of.label}"
+
+    def marked_parts(self) -> tuple[Part, ...]:
+        return self.of.facet_parts(self)
+
+    def covered_by_markers(self, ids: set[int]) -> bool:
+        return self.of.facets_covered_by(ids)
 
 
 @dataclass(frozen=True)
@@ -152,7 +212,7 @@ class Part(SetNode):
     marker: int | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
-        _check_set(self.of)
+        check_set(self.of)
 
     @property
     def axes(self) -> frozenset[Variable]:
@@ -164,6 +224,10 @@ class Part(SetNode):
 
     def built_from(self) -> tuple[SetNode, ...]:
         return (self.of,)
+
+    @property
+    def label(self) -> str:
+        return self.name
 
 
 @dataclass(frozen=True)
@@ -188,7 +252,7 @@ class Interface(SetNode):
             raise ValueError("An interface needs two different subdomains.")
         if self.first.of != self.second.of:
             raise ValueError("The two subdomains of an interface must share one parent.")
-        if isinstance(self.first.of, Boundary):
+        if lies_on_boundary(self.first):
             raise ValueError(
                 "Interfaces lie between subdomains, not between boundary parts."
             )
@@ -204,13 +268,18 @@ class Interface(SetNode):
     def built_from(self) -> tuple[SetNode, ...]:
         return (self.first, self.second)
 
+    @property
+    def label(self) -> str:
+        return f"{self.first.label}_{self.second.label}"
+
 
 @dataclass(frozen=True, init=False)
 class Product(SetNode):
     """A product of sets on disjoint coordinates, e.g. Omega x I.
 
     Write `Product(Omega, I)`, `Product((Omega, I))` or `Omega * I`. Nested products
-    are flattened, so `(A * B) * C == Product(A, B, C)`.
+    are flattened, so `(A * B) * C == Product(A, B, C)`. A product of one factor is
+    allowed but is a different set than the factor itself.
     """
 
     factors: tuple[SetNode, ...]
@@ -220,7 +289,7 @@ class Product(SetNode):
             given = tuple(given[0])
         flat: list[SetNode] = []
         for factor in given:
-            _check_set(factor)
+            check_set(factor)
             flat.extend(factor.factors if isinstance(factor, Product) else (factor,))
         object.__setattr__(self, "factors", tuple(flat))
         self.__post_init__()
@@ -230,7 +299,7 @@ class Product(SetNode):
             raise ValueError("A product needs at least one factor.")
         seen: frozenset[Variable] = frozenset()
         for factor in self.factors:
-            _check_set(factor)
+            check_set(factor)
             shared = seen & factor.axes
             if shared:
                 names = list(v.name for v in shared)
@@ -247,6 +316,10 @@ class Product(SetNode):
 
     def built_from(self) -> tuple[SetNode, ...]:
         return self.factors
+
+    @property
+    def label(self) -> str:
+        return "_".join(factor.label for factor in self.factors)
 
 
 @dataclass(frozen=True)
@@ -271,13 +344,25 @@ class Slice(SetNode):
     def codim(self) -> int:
         return 1
 
+    @property
+    def label(self) -> str:
+        return f"{self.axis.name}{self.value:g}".replace("-", "m").replace(".", "p")
+
 
 @dataclass(frozen=True)
 class Partition(Printable):
-    """Declares that `parts` cover `whole` without overlap, checked by validate."""
+    """Declares that `parts` (a sequence of `Part`s) cover `whole` without overlap;
+    `validate` checks it against the problem."""
 
     whole: SetNode
     parts: tuple[Part, ...]
+
+    def __post_init__(self):
+        check_set(self.whole)
+        object.__setattr__(self, "parts", tuple(self.parts))
+        for part in self.parts:
+            if not isinstance(part, Part):
+                raise TypeError(f"A partition consists of parts, got {part!r}.")
 
 
 @dataclass(frozen=True)
@@ -288,8 +373,9 @@ class Periodic(Printable):
     functions agree there. For a box [0, L] x [0, H] with Gamma_L at x_1 = 0 and
     Gamma_R at x_1 = L, Periodic(Gamma_L, Gamma_R, x, (L, 0)) says
     Gamma_R = Gamma_L + (L, 0).
-    The condition on the functions is still written as a constraint, with a shift.
-    `offset` is a number for a one-dimensional axis and a tuple otherwise.
+    It declares geometry only; the condition on the functions is a separate
+    constraint, written with `shift`. `offset` is a number for a one-dimensional axis
+    and a tuple of numbers otherwise.
     """
 
     first: SetNode
@@ -298,8 +384,8 @@ class Periodic(Printable):
     offset: float | tuple[float, ...]
 
     def __post_init__(self):
-        _check_set(self.first)
-        _check_set(self.second)
+        check_set(self.first)
+        check_set(self.second)
         check_coordinate(self.axis)
         if self.first == self.second:
             raise ValueError("A set cannot be periodic with itself.")
@@ -313,9 +399,7 @@ class Periodic(Printable):
             tuple(self.offset) if isinstance(self.offset, (list, tuple)) else self.offset
         )
         values = offset if isinstance(offset, tuple) else (offset,)
-        if not all(
-            isinstance(v, (int, float)) and not isinstance(v, bool) for v in values
-        ):
+        if not all(is_real(v) for v in values):
             raise TypeError(f"The offset must be numbers, got {self.offset!r}.")
         expected = 1 if self.axis.dim == 1 else self.axis.dim
         if len(values) != expected or (isinstance(offset, tuple) != (self.axis.dim != 1)):
@@ -358,30 +442,30 @@ def factors(region: SetNode | None) -> tuple[SetNode, ...]:
     return () if region is None else (region,)
 
 
-def with_factors(sets: Iterable[SetNode]) -> set[SetNode]:
-    """The sets, together with the factors of every product among them."""
-    return {found for node in sets for found in (node, *factors(node))}
+def with_factors(sets: Iterable[SetNode]) -> tuple[SetNode, ...]:
+    """The sets, together with the factors of every product among them, in order of
+    first appearance and without repeats."""
+    return tuple(
+        dict.fromkeys(found for node in sets for found in (node, *factors(node)))
+    )
+
+
+def unwrap_parts(region: SetNode | None) -> SetNode | None:
+    """The set a (possibly nested) part is a part of: the domain of a subdomain, the
+    boundary of a boundary part; any other set stays."""
+    while isinstance(region, Part):
+        region = region.of
+    return region
 
 
 def lies_on_boundary(region: SetNode) -> bool:
     """Whether `region` is a boundary, or a part of one; a part of a domain is not."""
-    while isinstance(region, Part):
-        region = region.of
-    return isinstance(region, Boundary)
+    return isinstance(unwrap_parts(region), Boundary)
 
 
 def has_normal(region: SetNode) -> bool:
     """Whether `region` has a normal: a boundary, an interface, or a part of either."""
-    while isinstance(region, Part):
-        region = region.of
-    return isinstance(region, (Boundary, Interface))
-
-
-def base_domain(region: SetNode | None) -> SetNode | None:
-    """The domain a subdomain (a `Part` of a domain) belongs to; other sets stay."""
-    while isinstance(region, Part):
-        region = region.of
-    return region
+    return isinstance(unwrap_parts(region), (Boundary, Interface))
 
 
 def interface_of(region: SetNode | None) -> Interface | None:
@@ -392,11 +476,18 @@ def interface_of(region: SetNode | None) -> Interface | None:
 def boundary_of(region: SetNode | None) -> Boundary | None:
     """The boundary a constraint set lies on, e.g. d(Omega) for Gamma x I."""
     for factor in factors(region):
-        if isinstance(factor, Boundary):
-            return factor
-        if isinstance(factor, Part) and isinstance(factor.of, Boundary):
-            return factor.of
+        found = unwrap_parts(factor)
+        if isinstance(found, Boundary):
+            return found
     return None
+
+
+def factor_along(region: SetNode | None, axis: Variable | None) -> SetNode | None:
+    """The factor of a set that lives in the coordinate `axis` (e.g. the time
+    interval of Omega x I for t); None if there is none or `axis` is None."""
+    if axis is None:
+        return None
+    return next((f for f in factors(region) if axis in f.axes), None)
 
 
 def spatial_domain(region: SetNode | None, time: Variable | None) -> SetNode | None:
@@ -455,41 +546,35 @@ def domain(geometry: Geometry, name: str | None = None) -> SetNode:
     return Domain(name or geometry.name, geometry=geometry)
 
 
-def _geometry(of: SetNode) -> Geometry:
+def _parts(found, whole: SetNode) -> tuple[Part, ...]:
+    """One `Part` of `whole` per marker in `found`, carrying its id."""
+    return tuple(Part(m.name, whole, marker=m.id) for m in found)
+
+
+def _with_geometry(of: SetNode) -> Domain:
     if not isinstance(of, Domain) or of.geometry is None:
         raise ValueError(f"{of} has no geometry, so it has no markers.")
-    return of.geometry
-
-
-def _parts(found: tuple[Marker, ...], whole: SetNode) -> tuple[Part, ...]:
-    return tuple(Part(m.name, whole, marker=m.id) for m in found)
+    return of
 
 
 def boundary_parts(of: Domain) -> tuple[Part, ...]:
     """The parts of the boundary of `of` that the facet markers of its mesh name,
-    each a `Part` of `Boundary(of)` carrying its marker id."""
-    found = facet_markers(_geometry(of))
+    each a `Part` of `Boundary(of)` carrying its marker id. Raises ValueError if `of`
+    has no geometry or its geometry no facet markers."""
+    found = Boundary(_with_geometry(of)).marked_parts()
     if not found:
         raise ValueError(f"The geometry of {of.name} has no boundary markers.")
-    return _parts(found, Boundary(of))
+    return found
 
 
 def subdomains(of: Domain) -> tuple[Part, ...]:
     """The subdomains of `of` that the cell markers of its mesh name, each a `Part`
-    of `of` carrying its marker id."""
-    found = cell_markers(_geometry(of))
+    of `of` carrying its marker id. Raises ValueError if `of` has no geometry or its
+    geometry no cell markers."""
+    found = _with_geometry(of).marked_parts()
     if not found:
         raise ValueError(f"The geometry of {of.name} has no subdomain markers.")
-    return _parts(found, of)
-
-
-def _marked_parts(whole: SetNode) -> tuple[Part, ...]:
-    """The marker parts of a domain's boundary, or of a domain; () if none."""
-    if isinstance(whole, Boundary) and isinstance(whole.of, Domain) and whole.of.geometry:
-        return _parts(facet_markers(whole.of.geometry), whole)
-    if isinstance(whole, Domain) and whole.geometry is not None:
-        return _parts(cell_markers(whole.geometry), whole)
-    return ()
+    return found
 
 
 def marker_of(part: Part) -> int | None:
@@ -497,7 +582,7 @@ def marker_of(part: Part) -> int | None:
     mesh of its domain (so a part written by hand binds to the mesh too)."""
     if part.marker is not None:
         return part.marker
-    return next((p.marker for p in _marked_parts(part.of) if p.name == part.name), None)
+    return next((p.marker for p in part.of.marked_parts() if p.name == part.name), None)
 
 
 def marker_partitions(sets: Iterable[SetNode]) -> tuple[Partition, ...]:
@@ -507,21 +592,12 @@ def marker_partitions(sets: Iterable[SetNode]) -> tuple[Partition, ...]:
     partition its whole (the boundary, or the domain) if they cover it all.
     """
     found: dict[SetNode, Partition] = {}
-    ordered = dict.fromkeys(f for node in sets for f in (node, *factors(node)))
-    for node in ordered:
+    for node in with_factors(sets):
         if not isinstance(node, Part) or node.of in found or marker_of(node) is None:
             continue
-        parts = _marked_parts(node.of)
-        ids = {p.marker for p in parts}
-        whole = node.of
-        geometry = (whole.of if isinstance(whole, Boundary) else whole).geometry  # type: ignore
-        covered = (
-            covers_boundary(geometry, ids)
-            if isinstance(whole, Boundary)
-            else covers_cells(geometry, ids)
-        )
-        if covered:
-            found[whole] = Partition(whole, parts)
+        parts = node.of.marked_parts()
+        if node.of.covered_by_markers({p.marker for p in parts}):  # type: ignore[misc]
+            found[node.of] = Partition(node.of, parts)
     return tuple(found.values())
 
 

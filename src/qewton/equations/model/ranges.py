@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from qewton.equations.numbers import is_real
+
 SCALES = ("linear", "log")
 
 
@@ -31,7 +33,7 @@ class Range:
 
     def __post_init__(self):
         for bound in (self.low, self.high):
-            if isinstance(bound, bool) or not isinstance(bound, (int, float)):
+            if not is_real(bound):
                 raise TypeError(f"A range needs numbers as bounds, got {bound!r}.")
             if not math.isfinite(bound):
                 raise ValueError(f"A range needs finite bounds, got {bound!r}.")

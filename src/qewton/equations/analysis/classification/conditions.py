@@ -37,37 +37,39 @@ whose time derivative only appears in the flow equation, needs none. Initial dat
 any other order is surplus.
 
 Missing or surplus conditions are warnings, not errors: a problem may leave them out
-on purpose, as the Stokes fixture does.
+on purpose, e.g. to fix them later in the solver.
+
+A boundary or interface condition without an unknown, such as g|Γ = 0 for data g,
+is a relation between data (DATA): it is neither counted nor used by the weak form.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
+from typing import NamedTuple
 
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic, info, warning
-from qewton.equations.analysis.classification.equations import PdeType
 from qewton.equations.analysis.classification.facts import Fact
 from qewton.equations.analysis.classification.rows import Region, Row
-from qewton.equations.analysis.classification.spaces import FunctionSpace
+from qewton.equations.analysis.classification.spaces import SpaceKind, FunctionSpace
 from qewton.equations.analysis.classification.traces import (
     ConditionTraces,
     TraceKind,
-    condition_traces,
     occurrences,
 )
 from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.expr.monomials import Monomial, expand, to_expr
+from qewton.equations.expr.monomials import Monomial, expand, proportional, to_expr
 from qewton.equations.geometry.coordinates import coordinate_factors
 from qewton.equations.geometry.sets import (
     Boundary,
     Interface,
     Part,
     SetNode,
-    base_domain,
+    unwrap_parts,
     boundary_of,
     factors,
     interface_of,
@@ -78,6 +80,9 @@ from qewton.equations.model.problem import Problem
 
 
 class ConditionKind(Enum):
+    """The kind of a constraint that is not a bulk equation (see the module
+    docstring)."""
+
     DIRICHLET = "Dirichlet"
     NEUMANN = "Neumann"
     ROBIN = "Robin"
@@ -86,6 +91,29 @@ class ConditionKind(Enum):
     INTERFACE_FLUX = "interface flux"
     INITIAL = "initial"
     GLOBAL = "global"
+    DATA = "data only"
+
+
+class Count(NamedTuple):
+    """The conditions given and needed on one boundary part, interface or initial
+    order; compares equal to the tuple (given, needed)."""
+
+    given: int
+    needed: int
+
+    def __str__(self) -> str:
+        return f"({self.given}, {self.needed})"
+
+
+@dataclass(frozen=True)
+class Counted:
+    """One count: its fact (value a `Count`), the warnings for unknowns whose
+    conditions are off, and `missing`, the conditions needed but not given, summed
+    per unknown (a surplus for one unknown does not offset a deficit of another)."""
+
+    fact: Fact
+    notes: list[Diagnostic] = field(default_factory=list)
+    missing: int = 0
 
 
 def spatial_dim(symbol: FunctionSymbol, time: Variable | None) -> int:
@@ -99,8 +127,9 @@ def spatial_dim(symbol: FunctionSymbol, time: Variable | None) -> int:
 class ConditionData:
     """What the classification knows about one condition that is not a bulk equation.
 
-    `traces` are its terms and principal unknown, `kind` its kind and `components`
-    the number of scalar conditions it states for its principal unknown. `contact`
+    `traces` are its terms and principal unknown, `kind` its kind, `why` the reason
+    for the kind, and `components` the number of scalar conditions it states for its
+    principal unknown. `contact`
     holds, for an equality a · b = 0 whose factors are the non-negative sides of two
     inequalities on the same set ((u·n - g) σₙ = 0 next to u·n ≤ g and σₙ ≤ 0), the
     sides a and b: it is a complementarity written out, not an equality condition.
@@ -109,11 +138,13 @@ class ConditionData:
     row: Row
     traces: ConditionTraces
     kind: ConditionKind
+    why: str
     components: int
     contact: tuple[tuple[Monomial, ...], ...] = ()
 
     @property
     def unknown(self) -> FunctionSymbol | None:
+        """The principal unknown, None for a condition on data only."""
         return self.traces.unknown
 
     @property
@@ -123,7 +154,10 @@ class ConditionData:
 
 
 class Context:
-    """The data the condition passes share: rows, spaces, sizes and the time."""
+    """The data the condition passes share: the normalized problem and its rows, the
+    first-guess space of each unknown (`spaces`; H1 for one in no bulk equation),
+    the number of components of each unknown (`sizes`), the traces of each
+    condition by constraint index, and the time."""
 
     def __init__(
         self,
@@ -131,18 +165,22 @@ class Context:
         rows: tuple[Row, ...],
         spaces: Mapping[FunctionSymbol, FunctionSpace],
         sizes: Mapping[FunctionSymbol, int],
+        traces: Mapping[int, ConditionTraces],
     ) -> None:
         self.problem = problem
         self.rows = rows
         self.spaces = spaces
         self.sizes = sizes
+        self.traces = traces
         self.time = problem.time
         self.unknowns = frozenset(sizes)
 
     def space(self, symbol: FunctionSymbol) -> FunctionSpace:
+        """The space of `symbol`; H1 if it is in no bulk equation."""
         return self.spaces.get(symbol, FunctionSpace.H1)
 
     def bulk_order(self, symbol: FunctionSymbol) -> int:
+        """The highest spatial order of `symbol` in a bulk equation."""
         return max(
             (
                 r.space_order(symbol, self.time)
@@ -157,7 +195,9 @@ class Context:
         a transport equation: it needs data only where the flow enters, which is
         not counted (see `transport_notes`)."""
         space = self.space(symbol)
-        return space.kind == "H" and space.order > 0 and self.bulk_order(symbol) < 2
+        return (
+            space.kind is SpaceKind.H and space.order > 0 and self.bulk_order(symbol) < 2
+        )
 
     def need(self, symbol: FunctionSymbol) -> int:
         """Boundary conditions per point; none for transport-like unknowns."""
@@ -174,9 +214,9 @@ def _is_periodic(row: Row, problem: Problem) -> bool:
 
 
 def _trace_kind(traces: ConditionTraces, context: Context) -> ConditionKind:
-    """DIRICHLET, NEUMANN or ROBIN, from the traces of the principal unknown."""
-    if traces.unknown is None:
-        return ConditionKind.DIRICHLET
+    """DIRICHLET, NEUMANN or ROBIN, from the traces of the principal unknown (which
+    the caller ensures exists)."""
+    assert traces.unknown is not None
     space = context.space(traces.unknown)
     essential = {space.is_essential(o.order, o.kind) for o in traces.of(traces.unknown)}
     if essential == {True, False}:
@@ -206,6 +246,8 @@ def _kind_and_reason(
 ) -> tuple[ConditionKind, str]:
     if row.region in _BY_REGION:
         return _BY_REGION[row.region]
+    if traces.unknown is None:
+        return ConditionKind.DATA, "it has no unknown: a relation between data"
     kind = _trace_kind(traces, context)
     if row.region is Region.INTERFACE:
         return _interface_kind(kind)
@@ -227,10 +269,8 @@ def _boundary_kind(
 ) -> tuple[ConditionKind, str]:
     if _is_periodic(row, context.problem):
         return ConditionKind.PERIODIC, "its set is declared periodic"
-    if traces.unknown is None:
-        return kind, "it has no unknown"
-    space = context.space(traces.unknown)
-    name = traces.unknown.variable.name
+    space = context.space(traces.unknown)  # type: ignore[arg-type]
+    name = traces.unknown.name  # type: ignore[union-attr]
     return kind, f"it states {_word(kind)} traces of {name} in {space.value}"
 
 
@@ -244,14 +284,14 @@ def _word(kind: ConditionKind) -> str:
 
 def condition_data(context: Context) -> tuple[ConditionData, ...]:
     """The kind, traces and size of each constraint that is not a bulk equation."""
-    rank = {s: context.space(s).rank for s in context.unknowns}
     found = []
     for row in context.rows:
         if row.region is Region.BULK:
             continue
-        traces = condition_traces(row.constraint, context.unknowns, context.time, rank)
-        kind, _ = _kind_and_reason(row, traces, context)
-        found.append(ConditionData(row, traces, kind, _components(row, traces, context)))
+        traces = context.traces[row.index]
+        kind, why = _kind_and_reason(row, traces, context)
+        components = _components(row, traces, context)
+        found.append(ConditionData(row, traces, kind, why, components))
     return _with_contacts(found)
 
 
@@ -280,31 +320,20 @@ def _product_of(
     """The two `bounds` whose product the equality states, or ()."""
     keep = frozenset(item.row.orders)
     constraint = item.row.constraint
-    try:
-        stated = expand(constraint.lhs - constraint.rhs, keep)
-    except ValueError:
-        return ()
+    stated = expand(constraint.lhs - constraint.rhs, keep)
     for i, first in enumerate(bounds):
         for second in bounds[i + 1 :]:
-            try:
-                product = expand(to_expr(first) * to_expr(second), keep)
-            except ValueError:
-                continue
-            if _proportional(stated, product):
+            product = expand(to_expr(first) * to_expr(second), keep)
+            if proportional(stated, product):
                 return (first, second)
     return ()
 
 
-def condition_kinds(
-    data: tuple[ConditionData, ...], context: Context
-) -> tuple[Fact, ...]:
+def condition_kinds(data: tuple[ConditionData, ...]) -> tuple[Fact, ...]:
     """One fact per constraint that is not a bulk equation: its kind."""
-    facts = []
-    for item in data:
-        kind, why = _kind_and_reason(item.row, item.traces, context)
-        constraint = item.row.constraint
-        facts.append(Fact("condition", constraint, kind, why, (item.row.index,)))
-    return tuple(facts)
+    return tuple(
+        Fact("condition", i.row.constraint, i.kind, i.why, (i.row.index,)) for i in data
+    )
 
 
 def _domains(context: Context) -> dict[SetNode, list[FunctionSymbol]]:
@@ -313,7 +342,7 @@ def _domains(context: Context) -> dict[SetNode, list[FunctionSymbol]]:
     for row in context.rows:
         if row.region is not Region.BULK:
             continue
-        domain = base_domain(spatial_domain(row.constraint.on, context.time))
+        domain = unwrap_parts(spatial_domain(row.constraint.on, context.time))
         if domain is None:
             continue
         symbols = found.setdefault(domain, [])
@@ -342,17 +371,6 @@ def _nonnegative(item: ConditionData) -> list[tuple[Monomial, ...]]:
     return [expand(difference, keep)]
 
 
-def _proportional(first: tuple[Monomial, ...], second: tuple[Monomial, ...]) -> bool:
-    """Whether two sums of monomials are multiples of each other."""
-    if not first or len(first) != len(second):
-        return False
-    by_key = {m.key: m.coef for m in second}
-    if set(by_key) != {m.key for m in first}:
-        return False
-    ratios = {round(m.coef / by_key[m.key], 12) for m in first}
-    return len(ratios) == 1
-
-
 def _given(items: Iterable[ConditionData]) -> int:
     """The conditions stated: equalities and complementarities with their components;
     an inequality too, unless it is a side of a complementarity, as u ≥ 0 is of
@@ -367,7 +385,7 @@ def _given(items: Iterable[ConditionData]) -> int:
         rel = item.row.constraint.rel
         if rel in (Relation.LE, Relation.GE):
             (bound,) = _nonnegative(item)
-            if any(_proportional(bound, side) for side in stated):
+            if any(proportional(bound, side) for side in stated):
                 continue
         total += item.components
     return total
@@ -377,8 +395,8 @@ def _count(
     rule: str,
     subject: object,
     per_unknown: list[tuple[str, list[ConditionData], int]],
-) -> tuple[Fact, list[Diagnostic]]:
-    """One count fact for `subject` with the totals, and a warning for each unknown
+) -> Counted:
+    """One count for `subject` with the totals, and a warning for each unknown
     whose conditions (`used`) are not the `need` it has.
 
     `per_unknown` holds (name, used, need) for each unknown counted on `subject`.
@@ -397,15 +415,15 @@ def _count(
         for name, h, n, _ in counted
         if h != n
     ]
-    return Fact(rule, subject, (have, need), why, indices), notes
+    missing = sum(max(0, n - h) for _, h, n, _ in counted)
+    return Counted(Fact(rule, subject, Count(have, need), why, indices), notes, missing)
 
 
-def boundary_counts(
-    data: tuple[ConditionData, ...], context: Context
-) -> tuple[tuple[Fact, ...], tuple[Diagnostic, ...]]:
-    """Compare the boundary conditions given for each unknown with those it needs."""
-    facts: list[Fact] = []
-    notes: list[Diagnostic] = []
+def boundary_counts(data: tuple[ConditionData, ...], context: Context) -> list[Counted]:
+    """Compare the boundary conditions given for each unknown with those it needs, on
+    each part of the boundary of each domain. A boundary without any condition gets
+    one warning instead of one per unknown."""
+    found: list[Counted] = []
     for domain, symbols in _domains(context).items():
         boundary = Boundary(domain)
         here = [
@@ -420,13 +438,16 @@ def boundary_counts(
             if not context.transport(s)
             and (context.need(s) or any(i.unknown == s for i in here))
         ]
-        if counted and not here:
-            notes.append(warning(f"No boundary conditions on {boundary}.", boundary))
-        elif counted:
-            for fact, found in _part_counts(boundary, counted, here, context):
-                facts.append(fact)
-                notes.extend(found)
-    return tuple(facts), tuple(notes)
+        if not counted:
+            continue
+        results = _part_counts(boundary, counted, here, context)
+        if not here:
+            results = [replace(r, notes=[]) for r in results]
+            results[0].notes.append(
+                warning(f"No boundary conditions on {boundary}.", boundary)
+            )
+        found += results
+    return found
 
 
 def _part_counts(
@@ -434,7 +455,7 @@ def _part_counts(
     counted: list[FunctionSymbol],
     here: list[ConditionData],
     context: Context,
-) -> list[tuple[Fact, list[Diagnostic]]]:
+) -> list[Counted]:
     """A count for each part of `boundary` (or the whole), over the unknowns."""
     problem = context.problem
     wholes = [p.parts for p in problem.partitions if p.whole == boundary]
@@ -468,23 +489,19 @@ def _sides(interface: Interface, context: Context) -> tuple[set, set]:
     return sides[0], sides[1]
 
 
-def interface_counts(
-    data: tuple[ConditionData, ...], context: Context
-) -> tuple[tuple[Fact, ...], tuple[Diagnostic, ...]]:
+def interface_counts(data: tuple[ConditionData, ...], context: Context) -> list[Counted]:
     """Value and flux conditions for unknowns on both sides of each interface, and
     conditions of any kind for unknowns on one side."""
-    results = [
+    return [
         found
         for interface in context.problem.interfaces
         for found in _interface_counts(interface, data, context)
     ]
-    notes = tuple(n for _, found in results for n in found)
-    return tuple(f for f, _ in results), notes
 
 
 def _interface_counts(
     interface: Interface, data: tuple[ConditionData, ...], context: Context
-) -> list[tuple[Fact, list[Diagnostic]]]:
+) -> list[Counted]:
     first, second = _sides(interface, context)
     needing = [s for s in context.sizes if context.need(s)]
     shared = [s for s in needing if s in first and s in second]
@@ -532,19 +549,12 @@ def _time_orders(
     return orders
 
 
-def _initial_unknown(row: Row, time: Variable | None) -> FunctionSymbol | None:
-    """The unknown an initial condition is about: the one of highest time order."""
-    if not row.orders:
-        return None
-    return max(row.orders, key=lambda s: row.time_order(s, time))
-
-
 def _initial_data(context: Context) -> dict[tuple[FunctionSymbol, int], list[Row]]:
     """The initial conditions given for each unknown and time order."""
     given: dict[tuple[FunctionSymbol, int], list[Row]] = {}
     for row in context.rows:
         if row.region is Region.INITIAL:
-            symbol = _initial_unknown(row, context.time)
+            symbol = context.traces[row.index].unknown
             if symbol is not None:
                 order = row.time_order(symbol, context.time)
                 given.setdefault((symbol, order), []).append(row)
@@ -553,19 +563,22 @@ def _initial_data(context: Context) -> dict[tuple[FunctionSymbol, int], list[Row
 
 def _initial_count(
     symbol: FunctionSymbol, order: int, rows: list[Row], need: int
-) -> tuple[Fact, Diagnostic | None]:
+) -> Counted:
     have = sum(r.components for r in rows)
-    subject = f"{symbol.variable.name}, order {order}"
+    subject = f"{symbol.name}, order {order}"
     why = f"{have} given, {need} needed"
-    fact = Fact("initial_count", subject, (have, need), why, tuple(r.index for r in rows))
-    return fact, (None if have == need else warning(f"On {subject}: {why}.", subject))
+    indices = tuple(r.index for r in rows)
+    fact = Fact("initial_count", subject, Count(have, need), why, indices)
+    notes = [] if have == need else [warning(f"On {subject}: {why}.", subject)]
+    return Counted(fact, notes, max(0, need - have))
 
 
 def initial_counts(
     context: Context, partner: Mapping[int, FunctionSymbol]
-) -> tuple[tuple[Fact, ...], tuple[Diagnostic, ...]]:
+) -> list[Counted]:
     """Compare the initial data given per unknown and time order with what is needed:
-    the orders below the unknown's time order, and none of the others."""
+    the orders below the unknown's time order, and none of the others. `partner`
+    maps each bulk equation's index to the unknown it is paired with."""
     tops = _time_orders(context, partner)
     given = _initial_data(context)
     results = []
@@ -576,8 +589,7 @@ def initial_counts(
             need = size if order < top else 0
             rows = given.get((symbol, order), [])
             results.append(_initial_count(symbol, order, rows, need))
-    notes = tuple(n for _, n in results if n is not None)
-    return tuple(f for f, _ in results), notes
+    return results
 
 
 def _fixes_value(row: Row, symbol: FunctionSymbol, context: Context) -> bool:
@@ -619,20 +631,31 @@ def constant_notes(
     return tuple(notes)
 
 
-def transport_notes(
-    equations: tuple[Fact, ...], rows: tuple[Row, ...], problem: Problem
-) -> tuple[Diagnostic, ...]:
-    """Remind that a transport equation needs inflow data, and that it is not checked."""
-    if not any(f.value is PdeType.HYPERBOLIC_TRANSPORT for f in equations):
+def transport_notes(context: Context) -> tuple[Diagnostic, ...]:
+    """Remind that transported unknowns (see `Context.transport`) need data only
+    where the flow enters, which is not checked; warn if there is none at all."""
+    moved = [
+        s
+        for s in context.sizes
+        if context.transport(s)
+        and any(r.region is Region.BULK and s in r.orders for r in context.rows)
+    ]
+    if not moved:
         return ()
-    if problem.periodic or any(r.region is Region.BOUNDARY for r in rows):
+    names = ", ".join(s.name for s in moved)
+    if context.problem.periodic or any(r.region is Region.BOUNDARY for r in context.rows):
         return (
             info(
-                "Transport equation: boundary data is only needed where the flow enters; "
-                "the flow direction is not checked."
+                f"Transport equation for {names}: boundary data is only needed where "
+                "the flow enters; the flow direction is not checked."
             ),
         )
-    return (warning("Transport equation without inflow boundary data or periodicity."),)
+    return (
+        warning(
+            f"Transport equation for {names} without inflow boundary data or "
+            "periodicity."
+        ),
+    )
 
 
 def essential_traces(items: Iterable[ConditionData], symbol: FunctionSymbol) -> Counter:

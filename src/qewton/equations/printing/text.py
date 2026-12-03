@@ -1,21 +1,18 @@
 """Readable text for expressions, sets, constraints and problems.
 
-    pretty(-api.div(nu * api.grad(u, x), x))  gives  "-∇_x·(nu·∇_x u)"
+    pretty(-div(nu * grad(u, x), x))  gives  "−∇_x·(nu·∇_x u)"
 
-Operators are printed by precedence, so parentheses appear only where they are needed.
+`TextPrinter` holds the notation: one method per node or set class, and tables for
+the operators. Operators are printed by precedence, so parentheses appear only where
+they are needed. `pretty` is the printer used by `str()` on every symbolic object.
 """
 
 from __future__ import annotations
 
-from functools import singledispatch
+from functools import singledispatchmethod
+from typing import ClassVar
 
 from qewton.config.variables import Variable
-from qewton.equations.model.constraints import (
-    Constraint,
-    PendingConstraint,
-    Relation,
-)
-from qewton.equations.expr.ops import OPS, Operator
 from qewton.equations.expr.apply import Apply
 from qewton.equations.expr.base import Expr
 from qewton.equations.expr.leaves import (
@@ -25,11 +22,12 @@ from qewton.equations.expr.leaves import (
     FunctionSymbol,
     Normal,
 )
+from qewton.equations.expr.ops import OPS, Operator
 from qewton.equations.expr.wrappers import Index, Integral, Restrict, Shift
 from qewton.equations.geometry.sets import (
     Boundary,
-    Interface,
     Domain,
+    Interface,
     Part,
     Partition,
     Periodic,
@@ -37,280 +35,311 @@ from qewton.equations.geometry.sets import (
     SetNode,
     Slice,
 )
+from qewton.equations.model.constraints import Constraint, PendingConstraint, Relation
 from qewton.equations.model.problem import Problem
 from qewton.equations.printable import Printable
 
 # Precedence levels, loosest binding first.
 ADD, MUL, NEG, POW, ATOM = 1, 2, 3, 4, 5
 
-_RELATIONS = {
-    Relation.EQ: "=",
-    Relation.LE: "≤",
-    Relation.GE: "≥",
-    Relation.COMPLEMENTARITY: "⊥",
-}
-# Derivative operators written before their operand, as (symbol, separator). Other
-# operators without an entry here or in _OPERATORS print as `name(arguments)`.
-_DERIVATIVES = {
-    OPS.grad: ("∇", " "),
-    OPS.div: ("∇", "·"),
-    OPS.curl: ("∇", "×"),
-    OPS.lap: ("Δ", " "),
-}
-_PRECEDENCE = {
-    OPS.add: ADD,
-    OPS.sub: ADD,
-    OPS.mul: MUL,
-    OPS.pow: POW,
-    OPS.neg: NEG,
-    **dict.fromkeys(_DERIVATIVES, NEG),
-}
 _SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 _SUPERSCRIPT = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
+_MINUS = "−"
 
 
-def _number(value: float) -> str:
-    return f"{value:g}".replace("-", "\u2212")
+class TextPrinter:
+    """Prints symbolic objects as one-line text with mathematical notation.
 
+    `print(obj)` takes an expression, a coordinate, a set, a constraint (also one
+    without a set yet), a partition, a periodic declaration or a problem, and raises
+    TypeError for anything else. Operators in `prefix` are written before their
+    operand (∇_x u, Δ_x u); `d` is written as a quotient (∂u/∂t); other operators
+    without a rule print as `name(arguments)`.
+    """
 
-def _const(value: float | tuple) -> str:
-    if not isinstance(value, tuple):
-        return _number(value)
-    if value and isinstance(value[0], tuple):
-        return "[" + ", ".join(_const(item) for item in value) + "]"
-    return "(" + ", ".join(_const(item) for item in value) + ")"
+    relations: ClassVar[dict[Relation, str]] = {
+        Relation.EQ: "=",
+        Relation.LE: "≤",
+        Relation.GE: "≥",
+        Relation.COMPLEMENTARITY: "⊥",
+    }
+    # Derivatives written before their operand, as (symbol, separator).
+    prefix: ClassVar[dict[Operator, tuple[str, str]]] = {
+        OPS.grad: ("∇", " "),
+        OPS.div: ("∇", "·"),
+        OPS.curl: ("∇", "×"),
+        OPS.lap: ("Δ", " "),
+    }
+    # Operators with their own notation: the method that writes them.
+    written: ClassVar[dict[Operator, str]] = {
+        OPS.add: "_sum",
+        OPS.sub: "_difference",
+        OPS.neg: "_negation",
+        OPS.mul: "_product",
+        OPS.pow: "_power",
+        OPS.d: "_partial",
+    }
+    precedence: ClassVar[dict[Operator, int]] = {
+        OPS.add: ADD,
+        OPS.sub: ADD,
+        OPS.mul: MUL,
+        OPS.d: MUL,  # a quotient
+        OPS.pow: POW,
+        OPS.neg: NEG,
+        **dict.fromkeys(prefix, NEG),
+    }
 
+    @singledispatchmethod
+    def print(self, obj: object) -> str:
+        """The text of `obj`."""
+        raise TypeError(f"Nothing to print for {type(obj).__name__}.")
 
-def _is_negative(value: object) -> bool:
-    return isinstance(value, (int, float)) and value < 0
+    # region Expressions
+    @print.register(Expr)
+    @print.register(Variable)
+    def _print_expr(self, expr: Expr | Variable) -> str:
+        return self.node(expr)
 
+    @singledispatchmethod
+    def node(self, expr: object) -> str:
+        """The text of one expression node."""
+        raise TypeError(f"Nothing to print for {type(expr).__name__}.")
 
-def _prec(expr: Expr) -> int:
-    if isinstance(expr, Const) and _is_negative(expr.value):
-        return NEG
-    if not isinstance(expr, Apply):
-        return ATOM
-    return _PRECEDENCE.get(expr.op, ATOM)
-
-
-def _operand(expr: Expr, minimum: int) -> str:
-    """Print `expr`, in parentheses if it binds looser than `minimum`."""
-    text = _expr(expr)
-    return f"({text})" if _prec(expr) < minimum else text
-
-
-def _component(coord: Coord) -> str:
-    var = coord.variable
-    if var.dim == 1:
+    @node.register
+    def _variable(self, var: Variable) -> str:
         return str(var.name)
-    return str(var.name) + str(coord.component + 1).translate(_SUBSCRIPT)
 
+    @node.register
+    def _function(self, expr: FunctionSymbol) -> str:
+        return expr.name
 
-def _sum(args: tuple) -> str:
-    return f"{_operand(args[0], ADD)} + {_operand(args[1], ADD + 1)}"
+    @node.register
+    def _coord(self, expr: Coord) -> str:
+        var = expr.variable
+        if var.dim == 1:
+            return str(var.name)
+        return str(var.name) + str(expr.component + 1).translate(_SUBSCRIPT)
 
+    @node.register
+    def _const(self, expr: Const) -> str:
+        return self.value(expr.value)
 
-def _difference(args: tuple) -> str:
-    return f"{_operand(args[0], ADD)} − {_operand(args[1], ADD + 1)}"
-
-
-def _negation(args: tuple) -> str:
-    return f"−{_operand(args[0], NEG)}"
-
-
-def _is_reciprocal(expr: Expr) -> bool:
-    return isinstance(expr, Apply) and expr.op is OPS.pow and expr.args[1] == Const(-1)
-
-
-def _product(args: tuple) -> str:
-    first, second = args
-    if _is_reciprocal(second):
-        return f"{_operand(first, MUL)} / {_operand(second.args[0], MUL + 1)}"
-    return f"{_operand(first, MUL)}·{_operand(second, MUL + 1)}"
-
-
-def _power(args: tuple) -> str:
-    base, exponent = args
-    base_text = _operand(base, ATOM)
-    if isinstance(exponent, Const) and isinstance(exponent.value, int):
-        return base_text + str(exponent.value).translate(_SUPERSCRIPT)
-    return f"{base_text}^{_operand(exponent, ATOM)}"
-
-
-def _partial(args: tuple) -> str:
-    operand, axis = args
-    return f"∂{_operand(operand, ATOM)}/∂{axis.name}"
-
-
-_OPERATORS = {
-    OPS.add: _sum,
-    OPS.sub: _difference,
-    OPS.neg: _negation,
-    OPS.mul: _product,
-    OPS.pow: _power,
-    OPS.d: _partial,
-}
-
-
-def _derivative(op: Operator, args: tuple) -> str:
-    symbol, separator = _DERIVATIVES[op]
-    operand, axes = args
-    return f"{symbol}_{axes.name}{separator}{_operand(operand, ATOM)}"
-
-
-def _apply(expr: Apply) -> str:
-    op, args = expr.op, expr.args
-    if op in _OPERATORS:
-        return _OPERATORS[op](args)
-    if op in _DERIVATIVES:
-        return _derivative(op, args)
-    return f"{op.name}({', '.join(_expr(arg) for arg in args)})"
-
-
-def _leaf(expr: Expr | Variable) -> str:
-    if isinstance(expr, Variable):
-        return str(expr.name)
-    if isinstance(expr, FunctionSymbol):
-        return str(expr.name)
-    if isinstance(expr, Coord):
-        return _component(expr)
-    if isinstance(expr, Const):
-        return _const(expr.value)
-    if isinstance(expr, FrameVector):
+    @node.register
+    def _frame(self, expr: FrameVector) -> str:
         letter = "n" if isinstance(expr, Normal) else "τ"
-        return f"{letter}_{{{_set(expr.of)}}}"
-    raise TypeError(f"Nothing to print for {type(expr).__name__}.")
+        return f"{letter}_{{{self.set(expr.of)}}}"
+
+    @node.register
+    def _restricted(self, expr: Restrict) -> str:
+        return f"{self.operand(expr.expr, ATOM)}|_{{{self.set(expr.on)}}}"
+
+    @node.register
+    def _integral(self, expr: Integral) -> str:
+        return f"∫_{{{self.set(expr.over)}}} {self.operand(expr.expr, ATOM)}"
+
+    @node.register
+    def _shift(self, expr: Shift) -> str:
+        name, offset = expr.axis.name, expr.offset
+        if isinstance(offset, Const) and self._negative(offset):
+            moved = f"{name} {_MINUS} {self.value(-offset.value)}"  # type: ignore
+        else:
+            moved = f"{name} + {self.operand(offset, ADD + 1)}"
+        return f"{self.operand(expr.expr, ATOM)}({moved})"
+
+    @node.register
+    def _indexed(self, expr: Index) -> str:
+        """`A[0, 1]` for a chain of indices, `u[0]` for one."""
+        indices = []
+        inner: Expr = expr
+        while isinstance(inner, Index):
+            indices.append(str(inner.index))
+            inner = inner.expr
+        return f"{self.operand(inner, ATOM)}[{', '.join(reversed(indices))}]"
+
+    @node.register
+    def _apply(self, expr: Apply) -> str:
+        op, args = expr.op, expr.args
+        written = self.written.get(op)
+        if written is not None:
+            return getattr(self, written)(*args)
+        if op in self.prefix:
+            symbol, separator = self.prefix[op]
+            operand, axes = args
+            return f"{symbol}_{axes.name}{separator}{self.operand(operand, ATOM)}"
+        return f"{op.name}({', '.join(self.node(arg) for arg in args)})"
+
+    def _sum(self, first: Expr, second: Expr) -> str:
+        return f"{self.operand(first, ADD)} + {self.right(second, ADD + 1)}"
+
+    def _difference(self, first: Expr, second: Expr) -> str:
+        return f"{self.operand(first, ADD)} {_MINUS} {self.right(second, ADD + 1)}"
+
+    def _negation(self, operand: Expr) -> str:
+        return f"{_MINUS}{self.operand(operand, NEG)}"
+
+    def _partial(self, operand: Expr, axis: Variable) -> str:
+        return f"∂{self.operand(operand, ATOM)}/∂{axis.name}"
+
+    def _product(self, first: Expr, second: Expr) -> str:
+        if self._reciprocal(second):
+            base = second.args[0]  # type: ignore[attr-defined]
+            return f"{self.operand(first, MUL)} / {self.operand(base, MUL + 1)}"
+        # A quotient ∂u/∂t on the right of a product reads as one factor.
+        minimum = MUL if self._quotient(second) else MUL + 1
+        return f"{self.operand(first, MUL)}·{self.right(second, minimum)}"
+
+    def _power(self, base: Expr, exponent: Expr) -> str:
+        base_text = self.operand(base, ATOM)
+        if isinstance(exponent, Const) and isinstance(exponent.value, int):
+            return base_text + str(exponent.value).translate(_SUPERSCRIPT)
+        return f"{base_text}^{self.operand(exponent, ATOM)}"
+
+    def operand(self, expr: Expr, minimum: int) -> str:
+        """`expr` in parentheses if it binds looser than the level `minimum`."""
+        text = self.node(expr)
+        return f"({text})" if self.level(expr) < minimum else text
+
+    def right(self, expr: Expr, minimum: int) -> str:
+        """The right operand of +, − or ·: also in parentheses if it starts with a
+        minus sign, so that u·(−2) and u − (−v) stay readable."""
+        text = self.operand(expr, minimum)
+        if self._signed(expr) and not text.startswith("("):
+            return f"({text})"
+        return text
+
+    def level(self, expr: Expr) -> int:
+        """The precedence level of `expr` (see ADD ... ATOM)."""
+        if isinstance(expr, Const) and self._negative(expr):
+            return NEG
+        if not isinstance(expr, Apply):
+            return ATOM
+        return self.precedence.get(expr.op, ATOM)
+
+    @staticmethod
+    def _negative(expr: Const) -> bool:
+        return not isinstance(expr.value, tuple) and expr.value < 0
+
+    def _signed(self, expr: Expr) -> bool:
+        if isinstance(expr, Const):
+            return self._negative(expr)
+        return isinstance(expr, Apply) and expr.op is OPS.neg
+
+    @staticmethod
+    def _quotient(expr: Expr) -> bool:
+        return isinstance(expr, Apply) and expr.op is OPS.d
+
+    @staticmethod
+    def _reciprocal(expr: Expr) -> bool:
+        return (
+            isinstance(expr, Apply) and expr.op is OPS.pow and expr.args[1] == Const(-1)
+        )
+
+    def value(self, value: float | tuple) -> str:
+        """A number, or nested tuples of numbers as a vector (…) or matrix […]."""
+        if not isinstance(value, tuple):
+            return f"{value:g}".replace("-", _MINUS)
+        inner = ", ".join(self.value(item) for item in value)
+        return f"[{inner}]" if value and isinstance(value[0], tuple) else f"({inner})"
+
+    # endregion
+
+    # region Sets
+    @print.register(SetNode)
+    def _print_set(self, node: SetNode) -> str:
+        return self.set(node)
+
+    @singledispatchmethod
+    def set(self, node: object) -> str:
+        """The text of a set."""
+        raise TypeError(f"Nothing to print for {type(node).__name__}.")
+
+    @set.register(Domain)
+    @set.register(Part)
+    def _named(self, node: Domain | Part) -> str:
+        return node.name
+
+    @set.register
+    def _boundary(self, node: Boundary) -> str:
+        inner = self.set(node.of)
+        return f"∂{inner}" if isinstance(node.of, (Domain, Part)) else f"∂({inner})"
+
+    @set.register
+    def _interface(self, node: Interface) -> str:
+        return f"{self.set(node.first)} | {self.set(node.second)}"
+
+    @set.register
+    def _product_set(self, node: Product) -> str:
+        return " × ".join(
+            f"({self.set(f)})" if isinstance(f, Product) else self.set(f)
+            for f in node.factors
+        )
+
+    @set.register
+    def _slice(self, node: Slice) -> str:
+        return f"{{{node.axis.name} = {self.value(node.value)}}}"
+
+    # endregion
+
+    # region Constraints and problems
+    def relation(self, lhs: Expr, rel: Relation, rhs: Expr) -> str:
+        """`lhs rel rhs`, e.g. "−Δ_x u = f"."""
+        return f"{self.node(lhs)} {self.relations[rel]} {self.node(rhs)}"
+
+    @print.register
+    def _constraint(self, constraint: Constraint) -> str:
+        label = f"{constraint.name}: " if constraint.name else ""
+        where = "globally" if constraint.on is None else f"on {self.set(constraint.on)}"
+        relation = self.relation(constraint.lhs, constraint.rel, constraint.rhs)
+        return f"{label}{relation} {where}"
+
+    @print.register
+    def _pending(self, pending: PendingConstraint) -> str:
+        return f"{self.relation(pending.lhs, pending.rel, pending.rhs)}  (no set yet)"
+
+    @print.register
+    def _partition(self, partition: Partition) -> str:
+        parts = " ⊔ ".join(self.set(part) for part in partition.parts)
+        return f"{self.set(partition.whole)} = {parts}"
+
+    @print.register
+    def _periodic(self, periodic: Periodic) -> str:
+        return (
+            f"{self.set(periodic.second)} = {self.set(periodic.first)} + "
+            f"{self.value(periodic.offset)} along {periodic.axis.name}"
+        )
+
+    @print.register
+    def _problem(self, problem: Problem) -> str:
+        lines = ["constraints:" if problem.constraints else "constraints: none"]
+        lines += [
+            f"  {number}. {self.print(constraint)}"
+            for number, constraint in enumerate(problem.constraints, start=1)
+        ]
+        if problem.functions:
+            names = ", ".join(f.name for f in problem.functions)
+            lines.append(f"functions without equations: {names}")
+        sections = (
+            ("partitions", problem.partitions),
+            ("periodic", problem.periodic),
+            ("interfaces", problem.interfaces),
+        )
+        for title, entries in sections:
+            if entries:
+                lines.append(f"{title}:")
+                lines += [f"  {self.print(entry)}" for entry in entries]
+        if problem.time is not None:
+            lines.append(f"time: {problem.time.name}")
+        return "\n".join(lines)
+
+    # endregion
 
 
-def _shifted(shift: Shift) -> str:
-    name, offset = shift.axis.name, shift.offset
-    if isinstance(offset, Const) and _is_negative(offset.value):
-        return f"{name} \u2212 {_const(-offset.value)}"  # type: ignore
-    return f"{name} + {_operand(offset, ADD + 1)}"
+_PRINTER = TextPrinter()
 
 
-def _indexed(expr: Index) -> str:
-    """`A[0, 1]` for a chain of indices, `u[0]` for one."""
-    indices = []
-    while isinstance(expr, Index):
-        indices.append(str(expr.index))
-        expr = expr.expr
-    return f"{_operand(expr, ATOM)}[{', '.join(reversed(indices))}]"
-
-
-def _restricted(expr: Restrict) -> str:
-    return f"{_operand(expr.expr, ATOM)}|_{{{_set(expr.on)}}}"
-
-
-def _shift_text(expr: Shift) -> str:
-    return f"{_operand(expr.expr, ATOM)}({_shifted(expr)})"
-
-
-def _integral(expr: Integral) -> str:
-    return f"∫_{{{_set(expr.over)}}} {_operand(expr.expr, ATOM)}"
-
-
-_PRINTERS = {
-    Apply: _apply,
-    Index: _indexed,
-    Restrict: _restricted,
-    Shift: _shift_text,
-    Integral: _integral,
-}
-
-
-def _expr(expr: Expr | Variable) -> str:
-    printer = _PRINTERS.get(type(expr))
-    return printer(expr) if printer else _leaf(expr)
-
-
-def _factor(factor: SetNode) -> str:
-    return f"({_set(factor)})" if isinstance(factor, Product) else _set(factor)
-
-
-def _set(s: SetNode) -> str:
-    if isinstance(s, (Domain, Part)):
-        return s.name
-    if isinstance(s, Boundary):
-        inner = _set(s.of)
-        return f"∂{inner}" if isinstance(s.of, (Domain, Part)) else f"∂({inner})"
-    if isinstance(s, Interface):
-        return f"{_set(s.first)} | {_set(s.second)}"
-    if isinstance(s, Product):
-        return " × ".join(_factor(factor) for factor in s.factors)
-    if isinstance(s, Slice):
-        return f"{{{s.axis.name} = {_number(s.value)}}}"
-    raise TypeError(f"Nothing to print for {type(s).__name__}.")
-
-
-def _constraint(constraint: Constraint) -> str:
-    label = f"{constraint.name}: " if constraint.name else ""
-    where = "globally" if constraint.on is None else f"on {_set(constraint.on)}"
-    return (
-        f"{label}{_expr(constraint.lhs)} {_RELATIONS[constraint.rel]} "
-        f"{_expr(constraint.rhs)} {where}"
-    )
-
-
-def _pending(pending: PendingConstraint) -> str:
-    return (
-        f"{_expr(pending.lhs)} {_RELATIONS[pending.rel]} {_expr(pending.rhs)}"
-        "  (no set yet)"
-    )
-
-
-def _partition(partition: Partition) -> str:
-    parts = " ⊔ ".join(_set(part) for part in partition.parts)
-    return f"{_set(partition.whole)} = {parts}"
-
-
-def _periodic(periodic: Periodic) -> str:
-    offset = _const(periodic.offset)
-    return (
-        f"{_set(periodic.second)} = {_set(periodic.first)} + {offset} "
-        f"along {periodic.axis.name}"
-    )
-
-
-def _problem(problem: Problem) -> str:
-    lines = ["constraints:" if problem.constraints else "constraints: none"]
-    lines += [
-        f"  {number}. {_constraint(constraint)}"
-        for number, constraint in enumerate(problem.constraints, start=1)
-    ]
-    if problem.functions:
-        names = ", ".join(str(f.variable.name) for f in problem.functions)
-        lines.append(f"functions without equations: {names}")
-    if problem.partitions:
-        lines.append("partitions:")
-        lines += [f"  {_partition(partition)}" for partition in problem.partitions]
-    if problem.periodic:
-        lines.append("periodic:")
-        lines += [f"  {_periodic(declaration)}" for declaration in problem.periodic]
-    if problem.interfaces:
-        lines.append("interfaces:")
-        lines += [f"  {_set(interface)}" for interface in problem.interfaces]
-    if problem.time is not None:
-        lines.append(f"time: {problem.time.name}")
-    return "\n".join(lines)
-
-
-def _variable(var: Variable) -> str:
-    return str(var.name)
-
-
-@singledispatch
 def pretty(obj: object) -> str:
     """Readable text for an expression, set, constraint, partition or problem."""
-    raise TypeError(f"Nothing to print for {type(obj).__name__}.")
+    return _PRINTER.print(obj)
 
 
-pretty.register(Expr, _expr)
-pretty.register(SetNode, _set)
-pretty.register(Constraint, _constraint)
-pretty.register(PendingConstraint, _pending)
-pretty.register(Partition, _partition)
-pretty.register(Periodic, _periodic)
-pretty.register(Problem, _problem)
-pretty.register(Variable, _variable)
 Printable.printer = staticmethod(pretty)

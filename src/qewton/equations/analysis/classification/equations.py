@@ -81,9 +81,7 @@ def equation_types(rows: tuple[Row, ...], time: Variable | None) -> tuple[Fact, 
     for row in rows:
         if row.region is not Region.BULK:
             continue
-        symbols = row.orders
-        t = max((row.time_order(s, time) for s in symbols), default=0)
-        s = max((row.space_order(s, time) for s in symbols), default=0)
+        t, s = row.top_time_order(time), row.top_space_order(time)
         why = f"highest time order {t}, highest space order {s}"
         facts.append(Fact("pde_type", row.constraint, pde_type(t, s), why, (row.index,)))
     return tuple(facts)
@@ -102,26 +100,21 @@ def relations(rows: tuple[Row, ...]) -> tuple[Fact, ...]:
     return tuple(facts)
 
 
-def _symbols_in(row: Row) -> set[FunctionSymbol]:
-    """The unknowns of the row's constraint."""
-    return {s for s in row.constraint.symbols() if s in row.orders}
-
-
 def _saddle_multiplier(
     block: CouplingBlock, by_index: dict[int, Row]
 ) -> FunctionSymbol | None:
-    """An unknown missing from some equations, fewer than the others have components.
+    """An unknown absent from at least one, but fewer, scalar equations of the block
+    than the other unknowns have components.
 
     Such an unknown acts as a Lagrange multiplier: the equations without it are
-    constraints on the other unknowns, e.g. div u = 0 in the Stokes system.
+    constraints on the other unknowns, e.g. div u = 0 in the Stokes system. The
+    first such unknown, in order of the block's components, is returned.
     """
-    symbols = {u.symbol for u in block.unknowns}
+    symbols = block.symbols
     if len(symbols) < 2:
         return None
     for q in symbols:
-        free = sum(
-            1 for e in block.equations if q not in _symbols_in(by_index[e.constraint])
-        )
+        free = sum(1 for e in block.equations if q not in by_index[e.constraint].orders)
         others = sum(1 for u in block.unknowns if u.symbol != q)
         if 0 < free < others:
             return q
@@ -142,7 +135,7 @@ def block_types(
         bulk = [kinds[i] for i in indices if i in kinds]
         if not bulk:
             continue
-        names = ", ".join(sorted({str(u.symbol.variable.name) for u in block.unknowns}))
+        names = ", ".join(sorted(s.name for s in block.symbols))
         multiplier = _saddle_multiplier(block, by_index)
         if multiplier is not None:
             why = f"{multiplier.variable.name} only appears in some of the equations"
