@@ -65,34 +65,31 @@ reported node, so that `value_of` sees its values).
 
 ### D3 Derivatives with respect to inputs (R16)
 
-- *Derivative nodes* (`derivatives.py`) are a kind of node with a `mode`
-  argument. The plan stores, per derivative step and place, its path: the
-  steps that depend on the source of x and that the source of u depends on
-  (in plan order, across GraphNodes). At run time the step receives u, x
-  and f: x -> u, a replay of the path (D2) where every value not depending
-  on x is taken as computed.
-- A derivative step on the path of another one is replayed through its
-  operator (nested derivatives, e.g. a gradient of a gradient).
-- `mode="auto"` (default) chooses from the sizes in the configurations at
-  setup: reverse if u has fewer components than x, else forward (laplacian:
-  forward over reverse). An explicit mode overrides it.
-- torch, reverse mode: differentiates the values (as today); the plan
-  calls `grad.track` on the outputs that are differentiated with respect to
-  (sets `requires_grad`). JAX, TF and all forward modes replay the path;
-  within a compiled step XLA computes the replayed forward pass once.
-- Nodes that must not be replayed (random or stateful in training: Dropout,
-  BatchNorm) declare it (`replayable = False`); a path containing one fails
-  at setup if its mode replays.
-- The plan checks at setup that u depends on x (else ValueError).
-- `GradientTracking` is removed; `PINNPipeline` no longer inserts it.
-  Residuals using a library's autograd directly (`track_residual=False`)
-  are backend-specific.
-- Custom operators: a derivative node gets f and x and may use any
-  primitive (`vjp`, `jvp`, `vmap`-like batching), e.g. stochastic trace
-  estimators.
-
-Spikes: see SPEC findings (values equal to today's within float32
-rounding; torch not slower; JAX/TF compiled).
+- *Primitives* (`backends/grad.py`, per backend): `vjp(f, x, u)` (u and
+  its pullback), `jvp(f, x, t)`, `track(x)`, `replays(mode)` and
+  `auto_mode(order, x_size, u_size)`. `u` is passed when the value is at
+  hand; torch then differentiates its autograd graph and computes nothing
+  again, other backends (and torch without u) evaluate f.
+- *Operators* (`algorithms/building_blocks/derivatives.py`): every
+  differential operator is a `DifferentialOperator` node that composes its
+  derivative once from the primitives (Jacobian and Hessian per mode in the
+  base class). `differentiation` is a `DifferentiationMode` of its order
+  (`REVERSE`/`FORWARD`, `REVERSE_OVER_REVERSE`/`FORWARD_OVER_REVERSE`) or
+  `AUTO`, which the backend resolves from the sizes in the configurations
+  (torch: the reverse modes on values).
+- *Paths* (`graphs/plan.py`): `plan_steps` turns every operator step into a
+  `DerivativeStep` with its `path` (`Plan.between(x, u)`) and resolved
+  mode. Evaluating it gives the node f: x -> u, a replay of the path on
+  the current values; a derivative on the path of another one is replayed
+  through its own f (nested derivatives). The places differentiated with
+  respect to are tracked (`grad.track`) once their value is there.
+- *Checks* when a graph is planned (ValueError): u depends on x; a mode
+  that replays has only `REPLAYABLE` nodes on its path; x is floating; a
+  node that `DIFFERENTIATES_INPUTS` itself (a residual with a library's
+  autograd, `PINNConstraint(track_residual=False)`) uses a backend that
+  differentiates values. Operators reject modes of the other order.
+- `GradientTracking` and `TrackingObject.track_gradient` are removed; the
+  tracker's derivative methods take an optional `differentiation`.
 
 ### D4 Training (R2, R3, R5, R12)
 
@@ -117,23 +114,26 @@ rounding; torch not slower; JAX/TF compiled).
 - Distributed training (R15): gradients are reduced across devices inside
   `do_optimization_step` (DDP, `tf.distribute`, JAX sharding).
 
-### D5 What can be compiled: node traits and regions
+### D5 What can be compiled: node properties and regions
 
-Every node class declares how it may be executed (class attributes,
-defaults in brackets):
+What a node declares about itself is one register, `Node.properties`, a
+set of `NodeProperty` (`graphs/node_properties.py`); each property knows
+how a container (GraphNode) gets it from its inner nodes (`TRACEABLE`,
+`REPLAYABLE`: every inner node; `STATEFUL`, `DIFFERENTIATES_INPUTS`: any).
+Further properties (e.g. `INVERTIBLE`, `LINEAR`) join when something
+reads them.
 
-| Trait | Meaning | Examples of `False` |
+| Property | Meaning | Default |
 |---|---|---|
-| `traceable` (True) | runs inside `jit`/`tf.function`: no Python decisions on values, no `.item()`, no foreign library | samplers with caches, FEM solves, NumPy/SciPy code |
-| `replayable` (True) | may run again on the same inputs with the same result and no effect (D3) | Dropout, BatchNorm in training |
-| `stateful` (False) | changes state of its own while running; the state is then an explicit input and output of the run (carried by the backend), never a Python attribute mutated during a traced run | BatchNorm statistics, EMA, solver handles |
+| `TRACEABLE` | runs inside `jit`/`tf.function`: no Python decisions on values, no `.item()`, no foreign library | yes |
+| `REPLAYABLE` | may run again on the same inputs with the same result and no effect (D3) | yes |
+| `STATEFUL` | changes state of its own while running; the state is then an explicit input and output of the run (carried by the backend), never a Python attribute mutated during a traced run | no |
+| `DIFFERENTIATES_INPUTS` | differentiates its outputs w.r.t. its inputs itself (a residual using a library's autograd); the plan prepares its inputs (D3) | no |
 
-Declared today: `DataNode` (not traceable, not replayable, stateful),
-`PlotNode` and `FunctionWrappingNode` (not traceable, not replayable),
-`FunctionalBatchNorm` (stateful, replayable outside training). A
-`GraphNode` derives its traits from its inner nodes. Caches of computed
-values (e.g. the grid of `GridEmbeddingND`) must not keep values of a
-traced run (W8).
+Declared today: `DataNode` {`STATEFUL`}, `PlotNode` and
+`FunctionWrappingNode` {}, `FunctionalBatchNorm` {`TRACEABLE`, `STATEFUL`,
+and `REPLAYABLE` outside training}. Caches of computed values (e.g. the
+grid of `GridEmbeddingND`) must not keep values of a traced run (W8).
 
 The plan splits the steps into *regions*: maximal runs of traceable steps
 are compiled as one function each, the other steps run eagerly between

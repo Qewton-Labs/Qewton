@@ -27,7 +27,7 @@ from qewton.graphs.nodes import (
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
-from qewton.graphs.plan import Plan, Step, value_at
+from qewton.graphs.plan import Plan, Step, plan_steps, value_at
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -991,7 +991,9 @@ class Graph(Serializable):
         value (see :meth:`_source`).
         """
         self._rebuild(refine=True)
-        self._steps = Plan(self._list_steps(()))
+        self._steps = plan_steps(
+            self._list_steps(()), lambda place: self.config_of(place[1], within=place[0])
+        )
 
     def _list_steps(self, path: tuple) -> list[Step]:
         from qewton.graphs.control_nodes.graph_node import GraphNode
@@ -2093,121 +2095,130 @@ class TrackingObject:
         as_variable_node = AsVariable(variable)
         return as_variable_node(self)
 
-    def track_gradient(self):
-        """Track enabling gradient computation with respect to this value."""
-        from qewton.algorithms.building_blocks.derivatives import GradientTracking
-
-        track_node = GradientTracking()
-        return track_node(self)
-
-    def gradient(self, with_respect_to):
+    def gradient(self, with_respect_to, differentiation=None):
         """Track the gradient of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Gradient
 
-        grad_node = Gradient()
-        return grad_node(self, with_respect_to)
+        return _differential_operator(Gradient, differentiation)(self, with_respect_to)
 
-    def normal_derivative(self, normals, with_respect_to):
+    def normal_derivative(self, normals, with_respect_to, differentiation=None):
         """Track the normal derivative of this value.
 
         Args:
             normals (TrackingObject): The normal vectors.
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import NormalDerivative
 
-        norm_der_node = NormalDerivative()
-        return norm_der_node(self, normals, with_respect_to)
+        return _differential_operator(NormalDerivative, differentiation)(self, normals, with_respect_to)
 
-    def laplacian(self, with_respect_to):
+    def laplacian(self, with_respect_to, differentiation=None):
         """Track the Laplacian of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Laplacian
 
-        lap_node = Laplacian()
-        return lap_node(self, with_respect_to)
+        return _differential_operator(Laplacian, differentiation)(self, with_respect_to)
 
-    def jac(self, with_respect_to):
+    def jac(self, with_respect_to, differentiation=None):
         """Track the Jacobian of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Jacobian
 
-        jac_node = Jacobian()
-        return jac_node(self, with_respect_to)
+        return _differential_operator(Jacobian, differentiation)(self, with_respect_to)
 
-    def div(self, with_respect_to):
+    def div(self, with_respect_to, differentiation=None):
         """Track the divergence of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Divergence
 
-        div_node = Divergence()
-        return div_node(self, with_respect_to)
+        return _differential_operator(Divergence, differentiation)(self, with_respect_to)
 
-    def hessian(self, with_respect_to):
+    def hessian(self, with_respect_to, differentiation=None):
         """Track the Hessian of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Hessian
 
-        hes_node = Hessian()
-        return hes_node(self, with_respect_to)
+        return _differential_operator(Hessian, differentiation)(self, with_respect_to)
 
-    def sym_grad(self, with_respect_to):
+    def sym_grad(self, with_respect_to, differentiation=None):
         """Track the symmetric gradient of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import SymmetricGradient
 
-        sym_grad_node = SymmetricGradient()
-        return sym_grad_node(self, with_respect_to)
+        return _differential_operator(SymmetricGradient, differentiation)(self, with_respect_to)
 
-    def rot(self, with_respect_to):
+    def rot(self, with_respect_to, differentiation=None):
         """Track the rotation (curl) of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Rotation
 
-        rot_node = Rotation()
-        return rot_node(self, with_respect_to)
+        return _differential_operator(Rotation, differentiation)(self, with_respect_to)
 
-    def matrix_div(self, with_respect_to):
+    def matrix_div(self, with_respect_to, differentiation=None):
         """Track the row-wise divergence of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import MatrixDivergence
 
-        matrix_div_node = MatrixDivergence()
-        return matrix_div_node(self, with_respect_to)
-
+        return _differential_operator(MatrixDivergence, differentiation)(self, with_respect_to)
 
 # endregion
+
+
+def _differential_operator(cls, differentiation):
+    """A differential operator of class `cls` in mode `differentiation`
+    (None: the faster mode of the backend)."""
+    from qewton.backends.grad import DifferentiationMode
+
+    return cls(differentiation=differentiation or DifferentiationMode.AUTO)

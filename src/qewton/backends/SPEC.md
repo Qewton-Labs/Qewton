@@ -91,6 +91,7 @@ Tests of a backend that is not installed are skipped.
 - `TorchBackend.build_tensor` shares memory with a NumPy array (`torch.as_tensor`): an optimizer updating a parameter in place changes the array it was built from. JAX and TF always copy.
 - The order of independent nodes in `sorted_nodes` differs between builds of the same model (e.g. branch and trunk of a DeepONet), so two builds seeded alike get different weights per layer (R11).
 - Importing TensorFlow before Qewton still crashes torch's Triton; loading Triton with the torch backend helps only if Qewton comes first (TASKS W11).
+- PINN training (2D Poisson, FCN 3×64, 4096 points, Adam, CUDA) with derivatives over paths (W6): 10.75 ms per step, the last commit 10.85 ms. Before, torch's `eye` (index assignment with a host sync) made it 3.5 % slower; replaced by `torch.eye`.
 - Loading TensorFlow before Triton also happens through test modules that import TensorFlow when it is installed (`test_math_bb.py`, `test_fcn.py`, `test_cnn.py`); fixed by importing Triton with the torch backend (0.24 s at import).
 - `TorchGradBackend.laplacian` and others create float32 zeros, so float64 derivatives lose precision.
 - Merging dtypes already rejects torch↔TF, torch↔JAX, NumPy↔JAX (R6), if sources declare their tensor class.

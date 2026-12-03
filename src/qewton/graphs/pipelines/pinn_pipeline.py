@@ -11,7 +11,6 @@ from qewton.algorithms.building_blocks.array_operations import (
 from qewton.config.variables import Variable
 
 
-from qewton.algorithms.building_blocks.derivatives import GradientTracking
 
 from qewton.constraints.base import Constraint
 from qewton.constraints.pinn_constraint import PINNConstraint
@@ -53,11 +52,8 @@ class PINNPipeline(Graph):
     """Graph connecting a sampler, models and a constraint for PINN training.
 
     The output variables of `sampler` are split and joined as needed by
-    the models and the constraint, and every sampled variable a model
-    uses passes through a
-    :class:`~qewton.algorithms.building_blocks.derivatives.GradientTracking`
-    node, so the constraint can differentiate the model outputs with
-    respect to it. Constraint inputs are taken from the sampler outputs
+    the models and the constraint; the constraint differentiates the model
+    outputs with respect to them through the graph. Constraint inputs are taken from the sampler outputs
     and the model outputs. Variables are matched by leaf name. A variable
     is only split where a consumer needs a finer part of it.
 
@@ -148,45 +144,30 @@ class PINNPipeline(Graph):
                     only_model_input_vars.append(pruned)
                     claimed_leaf_names |= pruned.leaf_names
 
-        trackable_ports = self.split_and_join(
+        self.add_node(sampler)
+        available_ports = self.split_and_join(
             sampler.output_ports,
             constrained_in_sampler_out + only_model_input_vars,
             use_dynamic_data_configs=False,
         )
 
-        for i, p in enumerate(trackable_ports):
-            for model in models:
-                found = False
-                for model_p in model.input_ports:
-                    if any(
-                        leaf in p.data_configuration.variables
-                        for leaf in model_p.data_configuration.variables.leaves
-                    ):
-                        tracking = GradientTracking()
-                        self.connect(p, tracking)
-                        trackable_ports[i] = tracking.output_ports[0]
-                        found = True
-                        break
-                if found:
-                    break
-
         # step 2: connect these ports to models where necessary
         for model in models:
             model_in_vars = [p.data_configuration.variables for p in model.input_ports]
             model_in_ports = self.split_and_join(
-                trackable_ports, model_in_vars, use_dynamic_data_configs=True
+                available_ports, model_in_vars, use_dynamic_data_configs=True
             )
             for p_in, model_p in zip(model_in_ports, model.input_ports):
                 self.connect(p_in, model_p)
 
         # step 3: append model outputs
         for model in models:
-            trackable_ports.extend(model.output_ports)
+            available_ports.extend(model.output_ports)
 
         # step 4: connect to constraint
         # TODO: test whether multi-key variables work correctly in constraints
         out_ports = self.split_and_join(
-            trackable_ports, constraint_input_vars, use_dynamic_data_configs=True
+            available_ports, constraint_input_vars, use_dynamic_data_configs=True
         )
         for p_out, p_in in zip(out_ports, self.constraint.input_ports):
             self.connect(p_out, p_in)

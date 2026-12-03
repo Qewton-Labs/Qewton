@@ -1,62 +1,74 @@
 from abc import abstractmethod
+from collections.abc import Callable
+from enum import Enum
 from typing import Any
+
 from qewton.backends.base import Backend, TensorType
 
 
+class DifferentiationMode(Enum):
+    """How a differential operator differentiates.
+
+    First-order operators (gradient, Jacobian, divergence, ...) use
+    `REVERSE` (one pass per output component) or `FORWARD` (one pass per
+    input direction); second-order operators (Laplacian, Hessian) combine
+    two of them. `AUTO` lets the backend choose the faster mode for the
+    sizes of the values (`GradBackend.auto_mode`).
+    """
+
+    AUTO = "auto"
+    REVERSE = "reverse"
+    FORWARD = "forward"
+    REVERSE_OVER_REVERSE = "reverse over reverse"
+    FORWARD_OVER_REVERSE = "forward over reverse"
+
+
+#: The modes of first- and of second-order operators, besides `AUTO`.
+FIRST_ORDER_MODES = (DifferentiationMode.REVERSE, DifferentiationMode.FORWARD)
+SECOND_ORDER_MODES = (DifferentiationMode.REVERSE_OVER_REVERSE, DifferentiationMode.FORWARD_OVER_REVERSE)
+
+
 class GradBackend(Backend[TensorType], protocol=True):
-    """A Backend that implements all differential operators."""
+    """The primitives of automatic differentiation a backend provides.
+
+    A function `f` maps a value x to a value u; both have a batch of points
+    in their leading axes and their components in the trailing ones, and
+    points do not depend on each other. Differential operators
+    (`qewton.algorithms.building_blocks.derivatives`) are built from these
+    primitives once for every backend.
+
+    `u`, where a primitive takes it, is the value f(x) when it is at hand
+    with what the backend needs to differentiate it (e.g. torch's autograd
+    graph), else None; a backend that cannot use it computes f(x) itself.
+    """
 
     @staticmethod
     @abstractmethod
-    def gradient_tracking(inp: Any) -> TensorType:
-        pass
+    def vjp(f: Callable, x: Any, u: Any = None) -> tuple[TensorType, Callable]:
+        """u = f(x) and its pullback, which maps a cotangent of u (the shape
+        of u) to the vector-Jacobian product (the shape of x)."""
 
     @staticmethod
     @abstractmethod
-    def gradient(u: Any, x: Any) -> TensorType:
-        pass
+    def jvp(f: Callable, x: Any, tangent: Any) -> tuple[TensorType, TensorType]:
+        """u = f(x) and the Jacobian-vector product with `tangent` (the
+        shape of x), which has the shape of u."""
 
     @staticmethod
     @abstractmethod
-    def laplacian(u: Any, x: Any) -> TensorType:
-        pass
+    def track(x: Any) -> TensorType:
+        """x prepared for differentiation before values are computed from
+        it (torch: `requires_grad`); unchanged where not needed."""
 
     @staticmethod
     @abstractmethod
-    def normal_derivative(u: Any, normals: Any, x: Any) -> TensorType:
-        pass
+    def replays(mode: DifferentiationMode) -> bool:
+        """Whether differentiating in `mode` evaluates f again, rather than
+        using the values at hand."""
 
     @staticmethod
     @abstractmethod
-    def divergence(u: Any, x: Any) -> TensorType:
-        pass
-
-    @staticmethod
-    @abstractmethod
-    def jacobian(u: Any, x: Any) -> TensorType:
-        pass
-
-    @staticmethod
-    @abstractmethod
-    def partial(u: Any, x: Any) -> TensorType:
-        pass
-
-    @staticmethod
-    @abstractmethod
-    def hessian(u: Any, x: Any) -> TensorType:
-        pass
-
-    @staticmethod
-    @abstractmethod
-    def matrix_divergence(u: Any, x: Any) -> TensorType:
-        pass
-
-    @staticmethod
-    @abstractmethod
-    def rotation(u: Any, x: Any) -> TensorType:
-        pass
-
-    @staticmethod
-    @abstractmethod
-    def symmetric_gradient(u: Any, x: Any) -> TensorType:
-        pass
+    def auto_mode(order: int, x_size: int | None, u_size: int | None) -> DifferentiationMode:
+        """The faster mode in this backend for an operator of `order` (1 or
+        2) on x with `x_size` and u with `u_size` components (None where
+        unknown)."""

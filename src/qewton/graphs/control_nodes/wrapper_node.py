@@ -2,6 +2,7 @@ from typing import Callable
 
 from qewton.backends.base import Backend, TensorType
 from qewton.config.data_configurations import DataConfiguration
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import Node, OutputPort
 
 
@@ -34,12 +35,11 @@ class FunctionWrappingNode(Node):
         backend (type[Backend[TensorType]], optional): The backend type
             for tensor operations. Defaults to Backend.
 
-    The wrapped code is opaque to Qewton, so the node is neither
-    traceable nor replayable.
+    The wrapped code is opaque to Qewton, so the node has no properties
+    (it is neither `TRACEABLE` nor `REPLAYABLE`).
     """
 
-    traceable = False
-    replayable = False
+    properties: frozenset[NodeProperty] = frozenset()
 
     def __init__(
         self,

@@ -2,6 +2,7 @@ from __future__ import annotations
 from typing import Callable
 import inspect
 
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import InputPort, Node, NodeState, OutputPort, Port
 from qewton.backends.selection import backend_or_in_use, use_backend
 from qewton.graphs.graphs import Graph
@@ -191,22 +192,11 @@ class GraphNode(Node[TensorType]):
         return self._graph
 
     @property
-    def traceable(self) -> bool:
-        """Whether every node of the inner graph is traceable."""
-        return all(node.traceable for node in self._inner_nodes())
-
-    @property
-    def replayable(self) -> bool:
-        """Whether every node of the inner graph is replayable."""
-        return all(node.replayable for node in self._inner_nodes())
-
-    @property
-    def stateful(self) -> bool:
-        """Whether a node of the inner graph is stateful."""
-        return any(node.stateful for node in self._inner_nodes())
-
-    def _inner_nodes(self) -> list[Node]:
-        return [] if self._graph is None else list(self._graph.nodes)
+    def properties(self) -> frozenset[NodeProperty]:
+        """The properties the inner nodes give this node (see
+        :meth:`NodeProperty.of_container`)."""
+        inner = [] if self._graph is None else list(self._graph.nodes)
+        return frozenset(prop for prop in NodeProperty if prop.of_container(inner))
 
     @property
     def hyperparameters(self) -> list[HyperParameter]:

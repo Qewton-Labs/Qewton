@@ -175,7 +175,6 @@ def _run(backend, name, check, tmp_path):
         return np.asarray(backend.to_numpy(model(*tensors))), weights, inputs
     if check == "laplacian":
         def traced(x):
-            x = x.track_gradient()
             return model(x).laplacian(x)
 
         return np.asarray(backend.to_numpy(FromFunctionNode(traced, backend=backend)(*tensors))), weights, inputs

@@ -504,17 +504,11 @@ class TorchMathBackend(MathBackend[torch.Tensor]):
         device: Device | str = cpu,
     ) -> torch.Tensor:
         dtype = DTYPES.native(dtype)
-        m_val = M if M is not None else N
-        res = torch.zeros((N, m_val), dtype=dtype, device=get_torch_device(device))
-        if k >= 0:
-            row_idx = torch.arange(0, min(N, m_val - k), device=res.device)
-            col_idx = row_idx + k
-        else:
-            col_idx = torch.arange(0, min(m_val, N + k), device=res.device)
-            row_idx = col_idx - k
-        if len(row_idx) > 0:
-            res[row_idx, col_idx] = 1
-        return res
+        columns = N if M is None else M
+        if k == 0:
+            return torch.eye(N, columns, dtype=dtype, device=get_torch_device(device))
+        ones = torch.ones(N, columns, dtype=dtype, device=get_torch_device(device))
+        return ones.triu(k).tril(k)
 
     @staticmethod
     def arange(

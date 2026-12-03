@@ -2,6 +2,7 @@ from qewton.backends import Backend, TensorType
 from qewton.config.axes import EllipsisAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.dtypes import Number
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import GraphAwareNode, NodeState
 from qewton.visualization.auto import auto_plot
 from qewton.visualization.figure import Figure
@@ -26,12 +27,11 @@ class PlotNode(GraphAwareNode[TensorType]):
     connection is only ever caught at forward() time, via auto_plot's/the
     underlying Plot's own validation.
 
-    Drawing is an effect outside the computation: the node is neither
-    traceable nor replayable.
+    Drawing is an effect outside the computation: the node has no
+    properties (it is neither `TRACEABLE` nor `REPLAYABLE`).
     """
 
-    traceable = False
-    replayable = False
+    properties: frozenset[NodeProperty] = frozenset()
 
     # TODO: enhance this for dash apps etc later
     ellipsis_axes = EllipsisAxes()

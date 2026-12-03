@@ -6,6 +6,7 @@ from abc import abstractmethod
 from typing import TYPE_CHECKING
 
 from qewton.graphs.nodes import NodeState
+from qewton.graphs.node_properties import NodeProperty
 from qewton.backends import Backend, TensorType
 from qewton.config.devices import Device, cpu
 
@@ -66,9 +67,9 @@ class DataNode(Node[TensorType]):
     in the graph. This is a base class and should be subclassed for
     specific data loading implementations.
 
-    A data node is not traceable and not replayable, and it is stateful:
-    every run gives the next batch or new samples, drawn with its own
-    random numbers outside the backend's compiled functions.
+    A data node is only `STATEFUL`: every run gives the next batch or new
+    samples, drawn with its own random numbers outside the backend's
+    compiled functions.
 
     Args:
         batch_size (int | DiscreteHyperparameter | CategoricalHyperparameter):
@@ -87,9 +88,7 @@ class DataNode(Node[TensorType]):
             per batch in testing. Defaults to None, i.e. `batch_size`.
     """
 
-    traceable = False
-    replayable = False
-    stateful = True
+    properties = frozenset({NodeProperty.STATEFUL})
 
     def __init__(
         self,

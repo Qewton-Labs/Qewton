@@ -10,6 +10,7 @@ from qewton.config.variables import Variable
 
 from qewton.constraints.weight_functions import ConstraintWeightFunction
 from qewton.graphs.control_nodes.wrapper_node import FunctionWrappingNode
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.graphs import Graph
 
 from qewton.graphs.control_nodes.graph_node import GraphNode, FromFunctionNode
@@ -100,6 +101,9 @@ class PINNConstraint(Constraint, GraphNode):
             assert callable(residual)
             node_cls = FromFunctionNode if track_residual else FunctionWrappingNode
             self.residual_node = node_cls(residual, backend=backend)
+            if not track_residual:
+                # the residual uses the library's autograd on its inputs
+                self.residual_node.properties = frozenset({NodeProperty.DIFFERENTIATES_INPUTS})
 
             sig = inspect.signature(residual).parameters.values()
             for var, p in zip(sig, self.residual_node.input_ports):

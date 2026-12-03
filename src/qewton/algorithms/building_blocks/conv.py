@@ -22,6 +22,7 @@ from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, NodeState
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.backends.selection import backend_or_in_use
 
@@ -1033,12 +1034,12 @@ class FunctionalBatchNorm(Node[TensorType]):
             Defaults to the backend in use.
     """
 
-    stateful = True
-
     @property
-    def replayable(self) -> bool:
-        """In training, a run updates the running statistics."""
-        return not self.training
+    def properties(self) -> frozenset[NodeProperty]:
+        """`STATEFUL`, and `REPLAYABLE` outside training only: in training,
+        a run updates the running statistics."""
+        replayable = set() if self.training else {NodeProperty.REPLAYABLE}
+        return frozenset({NodeProperty.TRACEABLE, NodeProperty.STATEFUL, *replayable})
 
     def __init__(
         self,

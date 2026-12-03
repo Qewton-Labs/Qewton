@@ -23,6 +23,7 @@ import warnings
 
 from qewton.config.data_configurations import DataConfiguration, DynamicDataConfiguration
 from qewton.config.dtypes import element_dtype_in
+from qewton.graphs.node_properties import DEFAULT_PROPERTIES, NodeProperty
 from qewton.config.variables import Variable
 from qewton.backends import Backend, TensorType
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
@@ -285,15 +286,9 @@ class Node(ABC, Serializable, Generic[TensorType]):
             this node. Empty by default.
         memory_consumption (int): The memory consumption of this node in bytes.
             0 by default.
-        traceable (bool): Whether :meth:`forward` may run inside a compiled
-            function (`jax.jit`, `tf.function`): no Python decisions on values,
-            no conversion of values to Python or NumPy, no other library.
-            True by default.
-        replayable (bool): Whether :meth:`forward` may run again on the same
-            inputs, giving the same result and having no effect (derivatives
-            replay the steps between a variable and a value). True by default.
-        stateful (bool): Whether running changes a state of the node (e.g.
-            statistics or a position in the data). False by default.
+        properties (frozenset[NodeProperty]): What the node declares about
+            itself (:class:`~qewton.graphs.node_properties.NodeProperty`);
+            `TRACEABLE` and `REPLAYABLE` by default.
 
     Notes:
         Subclasses must implement :meth:`forward`. They may override
@@ -306,9 +301,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
     _node_id_counter = 0
     _tracking_phase: bool = False
 
-    traceable: bool = True
-    replayable: bool = True
-    stateful: bool = False
+    properties: frozenset[NodeProperty] = DEFAULT_PROPERTIES
 
     def __init__(
         self,

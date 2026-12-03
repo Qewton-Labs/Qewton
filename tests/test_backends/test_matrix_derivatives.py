@@ -1,12 +1,12 @@
 """Test matrix of derivatives over graphs: operator × field × mode × float dtype × backend.
 
-Each cell traces a function into a graph (`FromFunctionNode`): the input x
-is tracked, a field u is built from Qewton nodes, and a derivative node
+Each cell traces a function into a graph (`FromFunctionNode`): from the input x
+a field u is built from Qewton nodes, and a derivative node
 differentiates it. The graph runs on x, and the result is compared with
 the operator applied to the analytic Jacobian (and Hessian) of the field
 in NumPy. Derivatives are taken through the graph, as every backend must
-support them (PLAN D3). Modes other than the default come with PLAN D3
-(TASKS W6). Fields an operator does not apply to are left out by
+support them (PLAN D3), in every `DifferentiationMode` of the operator and
+in `AUTO`. Fields an operator does not apply to are left out by
 `APPLIES`.
 """
 
@@ -23,6 +23,7 @@ from backend_cases import FLOAT_DTYPES, assert_matches
 from qewton.algorithms.building_blocks.array_operations import ConcatNode, Unflatten
 from qewton.algorithms.building_blocks.derivatives import Partial
 from qewton.algorithms.building_blocks.math import Cos, Sin
+from qewton.backends.grad import FIRST_ORDER_MODES, SECOND_ORDER_MODES, DifferentiationMode
 from qewton.config import dtypes as qd
 from qewton.graphs.control_nodes.graph_node import FromFunctionNode
 
@@ -120,30 +121,35 @@ def _rotation(j):
 
 @dataclass
 class Operator:
-    """`apply(u, x, n)` on tracking objects (n: unit normals) and its
-    reference from the field, x and n in NumPy."""
+    """`apply(u, x, n, mode)` on tracking objects (n: unit normals) in a
+    `DifferentiationMode`, its reference from the field, x and n in NumPy,
+    and its order (which modes it has)."""
 
     apply: Callable
     reference: Callable
+    order: int = 1
+
+    def modes(self) -> list[DifferentiationMode]:
+        return [DifferentiationMode.AUTO, *(FIRST_ORDER_MODES if self.order == 1 else SECOND_ORDER_MODES)]
 
 
 OPERATORS = {
-    "gradient": Operator(lambda u, x, n: u.gradient(x), lambda f, x, n: f.jacobian(x)[:, 0]),
-    "partial": Operator(lambda u, x, n: Partial()(u, x), lambda f, x, n: f.jacobian(x)[:, 0]),
-    "normal_derivative": Operator(lambda u, x, n: u.normal_derivative(n, x),
+    "gradient": Operator(lambda u, x, n, d: u.gradient(x, d), lambda f, x, n: f.jacobian(x)[:, 0]),
+    "partial": Operator(lambda u, x, n, d: Partial(differentiation=d)(u, x), lambda f, x, n: f.jacobian(x)[:, 0]),
+    "normal_derivative": Operator(lambda u, x, n, d: u.normal_derivative(n, x, d),
                                   lambda f, x, n: (f.jacobian(x)[:, 0] * n).sum(-1, keepdims=True)),
-    "laplacian": Operator(lambda u, x, n: u.laplacian(x),
-                          lambda f, x, n: np.trace(f.hessian(x), axis1=1, axis2=2)[:, None]),
-    "hessian": Operator(lambda u, x, n: u.hessian(x), lambda f, x, n: f.hessian(x)),
-    "gradient_of_gradient": Operator(lambda u, x, n: _c(u.gradient(x), 0).gradient(x),
+    "laplacian": Operator(lambda u, x, n, d: u.laplacian(x, d),
+                          lambda f, x, n: np.trace(f.hessian(x), axis1=1, axis2=2)[:, None], order=2),
+    "hessian": Operator(lambda u, x, n, d: u.hessian(x, d), lambda f, x, n: f.hessian(x), order=2),
+    "gradient_of_gradient": Operator(lambda u, x, n, d: _c(u.gradient(x, d), 0).gradient(x, d),
                                      lambda f, x, n: f.hessian(x)[:, 0]),
-    "divergence": Operator(lambda u, x, n: u.div(x),
+    "divergence": Operator(lambda u, x, n, d: u.div(x, d),
                            lambda f, x, n: np.trace(f.jacobian(x), axis1=1, axis2=2)[:, None]),
-    "jacobian": Operator(lambda u, x, n: u.jac(x), lambda f, x, n: f.jacobian(x)),
-    "symmetric_gradient": Operator(lambda u, x, n: u.sym_grad(x),
+    "jacobian": Operator(lambda u, x, n, d: u.jac(x, d), lambda f, x, n: f.jacobian(x)),
+    "symmetric_gradient": Operator(lambda u, x, n, d: u.sym_grad(x, d),
                                    lambda f, x, n: 0.5 * (f.jacobian(x) + f.jacobian(x).transpose(0, 2, 1))),
-    "rotation": Operator(lambda u, x, n: u.rot(x), lambda f, x, n: _rotation(f.jacobian(x))),
-    "matrix_divergence": Operator(lambda u, x, n: u.matrix_div(x),
+    "rotation": Operator(lambda u, x, n, d: u.rot(x, d), lambda f, x, n: _rotation(f.jacobian(x))),
+    "matrix_divergence": Operator(lambda u, x, n, d: u.matrix_div(x, d),
                                   lambda f, x, n: f.jacobian(x).reshape(len(x), 2, 2, 2).diagonal(axis1=2, axis2=3).sum(-1)),
 }
 
@@ -158,7 +164,6 @@ APPLIES = {
     "matrix_divergence": ["matrix_2d"],
 }
 
-MODES = ["default"]
 
 #: (backend name, operator, field, float dtype name) -> reason; strict xfail until fixed.
 KNOWN_DEFECTS: dict[tuple[str, str, str, str], str] = {}
@@ -167,9 +172,10 @@ KNOWN_DEFECTS: dict[tuple[str, str, str, str], str] = {}
 def _cells():
     for op, fields in APPLIES.items():
         for field_name in fields:
-            for mode in MODES:
+            for mode in OPERATORS[op].modes():
                 for dtype in FLOAT_DTYPES:
-                    yield pytest.param(op, field_name, mode, dtype, id=f"{op}-{field_name}-{mode}-{dtype.__name__}")
+                    yield pytest.param(op, field_name, mode, dtype,
+                                       id=f"{op}-{field_name}-{mode.name.lower()}-{dtype.__name__}")
 
 
 def test_every_operator_has_fields():
@@ -190,8 +196,7 @@ def test_derivative(backend, op, field_name, mode, float_dtype, request):
     n = (n / np.linalg.norm(n, axis=-1, keepdims=True)).astype(numpy_type)
 
     def traced(x_in, n_in):
-        x_tracked = x_in.track_gradient()
-        return operator.apply(field.build(x_tracked), x_tracked, n_in)
+        return operator.apply(field.build(x_in), x_in, n_in, mode)
 
     if op != "normal_derivative":
         node = FromFunctionNode(lambda x_in: traced(x_in, None), backend=backend)
