@@ -1,0 +1,33 @@
+"""Features and fingerprints.
+
+A `Fingerprint` is the record of named `Feature`s of one task. Each group of
+features comes from a `FeatureExtractor` subclass; defining one registers it. The
+extractors of this package cover the task, its equations, its geometry and the
+layout of its data.
+"""
+
+from qewton.fingerprint.features.extractor import FeatureExtractor
+from qewton.fingerprint.features.feature import Feature, FeatureError, FeatureKind
+from qewton.fingerprint.features.fingerprint import Fingerprint
+from qewton.fingerprint.features.source import FingerprintSource, Needs
+
+# The built-in extractors, registered in this order.
+from qewton.fingerprint.features.task import TaskFeatures
+from qewton.fingerprint.features.equations import EquationFeatures
+from qewton.fingerprint.features.geometry import DomainKind, GeometryFeatures
+from qewton.fingerprint.features.data import DataLayoutFeatures
+
+__all__ = [
+    "Feature",
+    "FeatureError",
+    "FeatureKind",
+    "FeatureExtractor",
+    "Fingerprint",
+    "FingerprintSource",
+    "Needs",
+    "TaskFeatures",
+    "EquationFeatures",
+    "DomainKind",
+    "GeometryFeatures",
+    "DataLayoutFeatures",
+]
