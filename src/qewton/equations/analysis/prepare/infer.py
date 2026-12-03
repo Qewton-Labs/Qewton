@@ -103,7 +103,7 @@ def _determined(expr: Expr, shapes: Mapping[FunctionSymbol, Shape]) -> Shape:
 
 def _symbols_in_order(problem: Problem) -> list[FunctionSymbol]:
     found = (s for constraint in problem.constraints for s in constraint.symbols())
-    return list(dict.fromkeys(found))
+    return list(dict.fromkeys((*found, *problem.functions)))
 
 
 def _propagate(problem: Problem, solver: _Solver) -> None:

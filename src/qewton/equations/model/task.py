@@ -21,6 +21,7 @@ from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.diagnostics import Diagnostic, warning
 from qewton.equations.geometry.sets import SetNode, depends_on, with_factors
 from qewton.equations.model.observation import Observed
+from qewton.equations.model.ranges import Range
 
 if TYPE_CHECKING:
     from qewton.equations.model.problem import Problem
@@ -36,12 +37,37 @@ class Role(Enum):
     VARYING = "varying"  # known per instance; adds a parameter (batch) axis
 
 
+@dataclass(frozen=True)
+class LearnedMapping:
+    """The mapping a learning task learns: from its `inputs` to its `outputs`.
+
+    `samples` holds the data given for the functions, one entry per sample along the
+    first axis; it is carried along, not read or checked yet.
+    """
+
+    inputs: tuple[FunctionSymbol, ...]
+    outputs: tuple[FunctionSymbol, ...]
+    samples: Mapping[FunctionSymbol, object] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+
+    def __str__(self) -> str:
+        def names(functions):
+            return ", ".join(str(f.variable.name) for f in functions)
+
+        text = f"{names(self.outputs)} from {names(self.inputs) or 'nothing'}"
+        if self.samples:
+            text += f" (samples of {names(self.samples)})"
+        return text
+
+
 @dataclass(frozen=True, eq=False)
 class Task:
     """A problem with roles. Built by `problem.task(...)`.
 
     `roles` covers every function of the problem and every set that was given a value.
-    `values` holds what the user supplied: expressions, numbers, arrays or meshes.
+    `values` holds what the user supplied: expressions, numbers, arrays or meshes, and
+    for a varying function a `Range` its values lie in.
     `batch_axes` maps each varying function or set to the parameter axis created for it.
 
     Sets are fixed unless said otherwise. A set is only listed when it needs a value,
@@ -51,7 +77,9 @@ class Task:
     and so do the other parts of a partition when one part varies; `varies(set)` tells.
 
     `observed` says which unknowns come with samples. It is not a role: an observed
-    function is still an unknown.
+    function is still an unknown. `mapping`, for a task made by `learn`, says which
+    outputs are learned from which inputs: the outputs depend on the inputs through
+    it, whether or not equations say how.
     """
 
     problem: Problem
@@ -60,6 +88,7 @@ class Task:
     batch_axes: Mapping[FunctionSymbol | SetNode, Variable]
     diagnostics: tuple[Diagnostic, ...] = field(default=())
     observed: Mapping[FunctionSymbol, Observed] = field(default_factory=dict)
+    mapping: LearnedMapping | None = None
 
     def with_role(self, role: Role) -> tuple[FunctionSymbol, ...]:
         """The functions that have this role, in order of name."""
@@ -103,8 +132,13 @@ class Task:
             lines.append(f"varying sets: {', '.join(sorted(sets))}")
         for owner, axis in self.batch_axes.items():
             lines.append(f"batch axis of {_name(owner)}: {axis.name}")
+        for key, value in sorted(self.values.items(), key=lambda e: _name(e[0])):
+            if isinstance(value, Range):
+                lines.append(f"range of {_name(key)}: {value}")
         for symbol, data in sorted(self.observed.items(), key=lambda e: _name(e[0])):
             lines.append(f"observed {_name(symbol)}: {data}")
+        if self.mapping is not None:
+            lines.append(f"learns {self.mapping}")
         return "\n".join(lines)
 
 
@@ -150,6 +184,7 @@ def _check_value(
 ) -> None:
     """Check that `value` fits the function `symbol`, and raise a TaskError if not.
 
+    A range gives each instance one number, so it fits a varying scalar function.
     An expression must only use the function's own input coordinates. A number or an
     array must have the declared output shape. If it is sampled over the function's
     inputs, each of those coordinates also needs a mesh, which is given by passing the
@@ -157,10 +192,25 @@ def _check_value(
     and `varying` says the first axis of an array is the batch axis, one entry per
     instance. Array lengths are not compared with the meshes yet.
     """
-    if isinstance(value, Expr):
+    if isinstance(value, Range):
+        _check_range(symbol, varying)
+    elif isinstance(value, Expr):
         _check_expression(symbol, value)
     else:
         _check_array(problem, symbol, np.asarray(value), meshes, varying)
+
+
+def _check_range(symbol: FunctionSymbol, varying: bool) -> None:
+    name = symbol.variable.name
+    if not varying:
+        raise TaskError(
+            f"{name} is given a range of values, so it must be varying, not fixed."
+        )
+    if symbol.shape not in (None, ()):
+        raise TaskError(
+            f"A range gives one number per instance, but {name} has shape "
+            f"{symbol.shape}."
+        )
 
 
 def _check_expression(symbol: FunctionSymbol, value: Expr) -> None:

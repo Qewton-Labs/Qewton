@@ -27,9 +27,10 @@ from qewton.equations.model.task import Task
 class BatchMode(Enum):
     """How a parameter enters: only the source, the operator (affinely or not), an
     inequality (an obstacle or a bound, which moves the active set), the geometry,
-    or nothing."""
+    only as an input of a learned mapping (no equation says how), or nothing."""
 
     SOURCE_ONLY = "source only"
+    MAPPING = "input of the learned mapping"
     INEQUALITY = "inequality"
     OPERATOR_AFFINE = "operator, affine"
     OPERATOR_NONLINEAR = "operator, not separable"
@@ -114,6 +115,9 @@ def build_batching(
         if isinstance(owner, FunctionSymbol):
             own = tuple(p for p in placements if p.symbol is owner)
             mode = _function_mode(own)
+            learned = task.mapping is not None and owner in task.mapping.inputs
+            if mode is BatchMode.UNUSED and learned:
+                mode = BatchMode.MAPPING
         else:
             own, mode = (), BatchMode.GEOMETRY
         entries.append(BatchEntry(axis, owner, mode, own, reaches))

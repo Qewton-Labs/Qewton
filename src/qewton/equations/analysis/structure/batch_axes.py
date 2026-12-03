@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 from qewton.config.variables import Variable
 from qewton.equations.expr.leaves import FunctionSymbol
@@ -83,13 +84,16 @@ def build_inherited_batch_axes(
     unknowns: Sequence[FunctionSymbol],
     batch_axes: BatchAxes,
     owners: Mapping[int, FunctionSymbol] | None = None,
+    mapping: Any = None,
 ) -> dict[FunctionSymbol, tuple[Variable, ...]]:
     """Axes inherited by unknowns that depend on varying functions or sets.
 
     `problem` is the normalized problem, `batch_axes` the parameter axis of each
     varying function or set (`Task.batch_axes`), and `owners` the unknown each
     constraint determines, by index: the partner of a bulk equation, the principal
-    unknown of a condition (see `AnalysisContext`).
+    unknown of a condition (see `AnalysisContext`). `mapping`, the learned mapping
+    of a learning task (`Task.mapping`), makes its outputs depend on its inputs, so
+    the axes of the inputs seed the outputs.
 
     A varying function seeds the owner of each constraint it occurs in. A varying set
     seeds the owners of the constraints whose evaluation set is derived from it,
@@ -106,6 +110,11 @@ def build_inherited_batch_axes(
         return {}
     unknown_set = frozenset(unknowns)
     edges, seeds = _influence(problem, unknown_set, batch_axes, owners or {})
+    if mapping is not None:
+        outputs = set(mapping.outputs) & unknown_set
+        for function in mapping.inputs:
+            if function in batch_axes:
+                seeds.setdefault(batch_axes[function], set()).update(outputs)
     inherited: dict[FunctionSymbol, set[Variable]] = {
         symbol: set() for symbol in unknowns
     }

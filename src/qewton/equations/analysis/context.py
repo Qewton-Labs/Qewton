@@ -140,7 +140,11 @@ class AnalysisContext:
     def inherited_batch_axes(self) -> dict[FunctionSymbol, tuple[Variable, ...]]:
         """The batch axes each unknown inherits from varying data it couples to."""
         return build_inherited_batch_axes(
-            self.problem, self.task.unknowns, self.task.batch_axes, self._owners
+            self.problem,
+            self.task.unknowns,
+            self.task.batch_axes,
+            self._owners,
+            self.task.mapping,
         )
 
     @cached_property
@@ -216,15 +220,22 @@ class AnalysisContext:
         classification, suggestions and diagnostics.
 
         Classification and suggestions are left out if the checks found an error or
-        the task has no unknowns, since both assume a valid problem to solve.
+        the task has no unknowns, since both assume a valid problem to solve. A task
+        without equations (a learning task from data alone) has neither a normalized
+        problem nor a classification to show.
         """
+        equations = bool(self.problem.constraints)
         lines = _section("Task", str(self.task).splitlines() or ["(no roles given)"])
         lines += _section("Signatures", str(self.signatures).splitlines())
-        lines += _section("Normalized", str(self.problem).splitlines())
+        if equations:
+            lines += _section("Normalized", str(self.problem).splitlines())
+        else:
+            lines += _section("Equations", ["none: the analysis looks at the data"])
         if self.batching:
             lines += _section("Batching", str(self.batching).splitlines())
         if self.ok and self.task.unknowns:
-            lines += _section("Classification", str(self.classification).splitlines())
+            if equations:
+                lines += _section("Classification", str(self.classification).splitlines())
             suggestions = [str(s) for s in self.suggestions]
             lines += _section("Suggestions", suggestions or ["none"])
         diagnostics = [str(d) for d in self.diagnostics]

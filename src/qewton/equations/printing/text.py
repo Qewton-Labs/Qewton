@@ -273,11 +273,14 @@ def _periodic(periodic: Periodic) -> str:
 
 
 def _problem(problem: Problem) -> str:
-    lines = ["constraints:"]
+    lines = ["constraints:" if problem.constraints else "constraints: none"]
     lines += [
         f"  {number}. {_constraint(constraint)}"
         for number, constraint in enumerate(problem.constraints, start=1)
     ]
+    if problem.functions:
+        names = ", ".join(str(f.variable.name) for f in problem.functions)
+        lines.append(f"functions without equations: {names}")
     if problem.partitions:
         lines.append("partitions:")
         lines += [f"  {_partition(partition)}" for partition in problem.partitions]

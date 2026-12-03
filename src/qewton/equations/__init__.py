@@ -22,6 +22,10 @@ parts of its boundary:
     Omega = eq.domain(mesh_geometry)               # or eq.domain(circle, "Omega")
     inlet, wall, outlet = eq.boundary_parts(Omega)
 
+A mapping can also be learned from data, without equations or next to known ones:
+
+    task = eq.learn(inputs={f: f_samples, g: g_samples}, outputs={u: u_samples})
+
 The package is layered; each layer builds only on the ones before it, and its
 `__init__.py` lists its public names, which are all available from here:
 

@@ -1,5 +1,7 @@
 """The underlying mathematical problem: constraints,
-boundary partitions and the variables. Partitions are declared, or known from the
+boundary partitions and the variables. `functions` lists functions that appear in no
+constraint, such as the data of a learning task (see `learn`); a problem of functions
+only has no equations at all. Partitions are declared, or known from the
 markers of a mesh whose parts the constraints use (see `marker_partitions`).
 
 A Problem is mathematics only. It assigns no roles (unknown, fixed, varying);
@@ -34,6 +36,7 @@ class Problem(Printable):
     periodic: tuple[Periodic, ...] = ()
     time: Variable | None = None
     interfaces: tuple[Interface, ...] = ()
+    functions: tuple[FunctionSymbol, ...] = ()
 
     def __post_init__(self):
         # Frozen dataclass: store the sequences as tuples, so the problem hashes.
@@ -41,23 +44,10 @@ class Problem(Printable):
         object.__setattr__(self, "partitions", tuple(self.partitions))
         object.__setattr__(self, "periodic", tuple(self.periodic))
         object.__setattr__(self, "interfaces", tuple(self.interfaces))
-        if not self.constraints:
-            raise ValueError("A problem needs at least one constraint.")
-        for constraint in self.constraints:
-            if not isinstance(constraint, Constraint):
-                raise TypeError(
-                    f"Expected a Constraint, got {type(constraint).__name__}. "
-                    "Attach the set with .on(...), e.g. Eq(lhs, rhs).on(Omega)."
-                )
-        for partition in self.partitions:
-            if not isinstance(partition, Partition):
-                raise TypeError(f"Expected a Partition, got {type(partition).__name__}.")
-        for interface in self.interfaces:
-            if not isinstance(interface, Interface):
-                raise TypeError(f"Expected an Interface, got {type(interface).__name__}.")
-        for declaration in self.periodic:
-            if not isinstance(declaration, Periodic):
-                raise TypeError(f"Expected a Periodic, got {type(declaration).__name__}.")
+        object.__setattr__(self, "functions", tuple(dict.fromkeys(self.functions)))
+        if not self.constraints and not self.functions:
+            raise ValueError("A problem needs at least one constraint or function.")
+        _check_types(self)
         if self.time is not None:
             check_coordinate(self.time)
             if self.time.dim != 1:
@@ -93,8 +83,9 @@ class Problem(Printable):
         return overview(self)
 
     def symbols(self) -> frozenset[FunctionSymbol]:
-        """Every function that appears in a constraint."""
-        return frozenset(s for c in self.constraints for s in c.symbols())
+        """Every function: those in a constraint, and the declared `functions`."""
+        found = {s for c in self.constraints for s in c.symbols()}
+        return frozenset(found | set(self.functions))
 
     def sets(self) -> frozenset[SetNode]:
         """Every set the problem refers to: where constraints hold, where expressions are
@@ -117,9 +108,33 @@ class Problem(Printable):
         for constraint in self.constraints:
             for node in constraint.nodes():
                 found.update(node.coordinates())
+        for function in self.functions:
+            found.update(function.coordinates())
         if self.time is not None:
             found.add(self.time.whole)
         return frozenset(found)
+
+
+def _check_types(problem: Problem) -> None:
+    """Every entry of the problem's sequences must be of its kind."""
+    for constraint in problem.constraints:
+        if not isinstance(constraint, Constraint):
+            raise TypeError(
+                f"Expected a Constraint, got {type(constraint).__name__}. "
+                "Attach the set with .on(...), e.g. Eq(lhs, rhs).on(Omega)."
+            )
+    kinds = (
+        (problem.functions, FunctionSymbol),
+        (problem.partitions, Partition),
+        (problem.interfaces, Interface),
+        (problem.periodic, Periodic),
+    )
+    for entries, kind in kinds:
+        for entry in entries:
+            if not isinstance(entry, kind):
+                raise TypeError(
+                    f"Expected a {kind.__name__}, got {type(entry).__name__}."
+                )
 
 
 def _check_axes(constraint: Constraint, time: Variable | None) -> None:
