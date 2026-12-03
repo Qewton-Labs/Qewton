@@ -155,7 +155,7 @@ def set_weights(backend, model, seed=0) -> list[np.ndarray]:
         if dtype in (qd.Complex64, qd.Complex128):
             values = values + 1j * rng.normal(0, 0.5, shape)
         tensor = backend.param.initialize(tensor=backend.build_tensor(values, dtype=dtype))
-        node.set_trainable_parameter(TrainableParameters(node.node_id, tensor))
+        node.set_trainable_parameter(TrainableParameters(node, tensor))
         weights.append(values)
     return weights
 

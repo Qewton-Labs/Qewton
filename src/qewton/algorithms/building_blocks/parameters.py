@@ -1,4 +1,6 @@
 from __future__ import annotations
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Annotated
 
 from qewton.backends.base import DeepLearningBackend, TensorType
@@ -81,11 +83,18 @@ class ParameterNode(Node[TensorType]):
 
     @property
     def trainable_parameters(self):
-        if self.state == NodeState.FIXED:
-            params = []
-        else:
-            params = self._trainable_parameter
-        return TrainableParameters(self.node_id, params)
+        params = None if self.state == NodeState.FIXED else self._trainable_parameter
+        return TrainableParameters(self, params)
+
+    @contextmanager
+    def bound_to(self, value) -> Iterator[None]:
+        """Inside, the node outputs `value` instead of its parameter."""
+        own = self._trainable_parameter
+        self._trainable_parameter = value
+        try:
+            yield
+        finally:
+            self._trainable_parameter = own
 
     @property
     def memory_consumption(self) -> int:
@@ -94,7 +103,7 @@ class ParameterNode(Node[TensorType]):
         return self.backend.memory_consumption(self._trainable_parameter)
 
     def _parameters_to_save(self):
-        return TrainableParameters(self.node_id, self._trainable_parameter)
+        return TrainableParameters(self, self._trainable_parameter)
 
     def to(self, device):
         if not self._state == NodeState.UNINITIALIZED:

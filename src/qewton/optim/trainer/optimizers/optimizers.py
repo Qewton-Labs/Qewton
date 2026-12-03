@@ -12,8 +12,6 @@ class Optimizer:
     for different deep learning backends (e.g., PyTorch, TensorFlow).
     """
 
-    requires_closure = False
-
     def __init__(self, backend: DeepLearningBackend | None = None) -> None:
         """
         Initializes the Optimizer with a specified backend.
@@ -91,4 +89,3 @@ class LBFGS(Optimizer):
         """
         return self.backend.optim.lbfgs
 
-    requires_closure = True

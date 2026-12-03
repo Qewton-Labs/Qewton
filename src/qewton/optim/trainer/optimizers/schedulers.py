@@ -10,8 +10,6 @@ class LR_Scheduler:
     Base class for all learning rate schedulers.
     """
 
-    requires_closure = False
-
     def __init__(self, backend: type[DeepLearningBackend] | None = None) -> None:
         """
         Initializes the learning rate scheduler with a specified backend.

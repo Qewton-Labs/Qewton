@@ -93,26 +93,31 @@ reported node, so that `value_of` sees its values).
 
 ### D4 Training (R2, R3, R5, R12)
 
-- The trainer stays: it hands `do_optimization_step` a function that runs
-  the graphs and returns the losses (today `eval_function`).
-- In every backend a run is available as a function of the parameters
-  (`param.bind`; torch via `torch.func.functional_call`-style binding). It
-  returns the losses by name, not only their sum, so that steps can use
-  gradients per loss (adaptive loss weights), parameter groups with their
-  own optimizer (min-max training, self-adaptive weights), Jacobians in
-  parameter space (Gauss-Newton, natural gradient), closures (LBFGS) and
-  batching over parameters (ensembles).
-- torch: losses, `backward`, `optimizer.step()` (as today).
-- TF: parameters are `tf.Variable`s; a `tf.function` step with
+- The trainer stays. An `OptimizationPhase` builds the backend's optimizer
+  from the parameter values (`trainable_parameters.values()`) and gives
+  the backend's `optimization_step` the losses as a function of the
+  values: `losses_of(values)` binds them into the ParameterNodes
+  (`trainable_parameters.bound(values)`), runs the training step and
+  returns the losses by name.
+- `OptimBackend` (`backends/optim.py`): optimizers and schedulers as
+  mappings of the library (`adam`, `sgd`, `lbfgs`, `step_lr`,
+  `exponential_lr`, `cosine_annealing_lr`), `optimization_step`,
+  `scheduler_step`, `cleanup`.
+- torch: `optimizer.step(closure)` for every optimizer; the closure binds
+  the values (its own leaf tensors), runs, sums the losses and calls
+  `backward`. L-BFGS calls it repeatedly; the losses of the last call are
+  the step's.
+- TF (W10): parameters are `tf.Variable`s; a `tf.function` step with
   `GradientTape` and Keras `apply_gradients`.
-- JAX: parameters are arrays; the step is jitted: bind the parameters into
-  the ParameterNodes (`param.bind`), run, `value_and_grad`, optax update;
-  the updated parameters are written back after the step.
-- Optimizers and schedulers are mappings (`torch.optim`, Keras, optax).
-  LBFGS: torch and optax; not in TF (R7).
-- The step returns the losses; logging reads them after the step.
+- JAX (W9): parameters are arrays; the step is jitted: `value_and_grad` of
+  the summed `losses_of`, optax update; the new values are written back
+  into the ParameterNodes after the step.
+- Losses by name allow steps with gradients per loss (adaptive loss
+  weights), parameter groups with their own optimizer, Jacobians in
+  parameter space (Gauss-Newton, natural gradient) and batching over
+  parameters (ensembles).
 - Distributed training (R15): gradients are reduced across devices inside
-  `do_optimization_step` (DDP, `tf.distribute`, JAX sharding).
+  `optimization_step` (DDP, `tf.distribute`, JAX sharding).
 
 ### D5 What can be compiled: node properties and regions
 
@@ -144,9 +149,10 @@ Randomness inside a compiled region gets its key as an input (JAX).
 ### D6 Parameters (R13)
 
 `ParameterNode` holds the backend's parameter object (torch leaf tensor,
-`tf.Variable`, JAX array) and binds values for one run. Saving stays per
-backend; moving a project to another backend converts the saved arrays
-(later).
+`tf.Variable`, JAX array). `TrainableParameters` know their node; a
+collection gives the values in order and binds other values for a run
+(`bound`, restored afterwards). Saving stays per backend; moving a
+project to another backend converts the saved arrays (later).
 
 ### D7 Control flow on graph level (future)
 

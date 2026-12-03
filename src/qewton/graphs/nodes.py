@@ -613,7 +613,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
     @property
     def trainable_parameters(self) -> _TrainableParameterBase:
-        return TrainableParameters.create_empty(self.node_id)
+        return TrainableParameters.create_empty(self)
 
     @property
     def memory_consumption(self) -> int:
@@ -626,7 +626,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
         return (
             self.trainable_parameters
             if self.state != NodeState.FIXED
-            else TrainableParameters.create_empty(self.node_id)
+            else TrainableParameters.create_empty(self)
         )
 
     def to(self, device):

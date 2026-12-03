@@ -1,102 +1,65 @@
-from typing import Callable
-import torch
 import gc
+from collections.abc import Callable
+from typing import Any
+
+import torch
 
 from qewton.backends.optim import OptimBackend
 
 
 class TorchOptimBackend(OptimBackend[torch.Tensor]):
-    """Torch implementations of optimization algorithms."""
+    """Optimization with `torch.optim`: the parameter values are torch's leaf
+    tensors, differentiated by `backward` and updated in place."""
 
     @staticmethod
-    def adam(*args, **kwargs):
-        return torch.optim.Adam(*args, **kwargs)
+    def adam(parameters: list, lr: float, **options: Any) -> torch.optim.Optimizer:
+        return torch.optim.Adam(parameters, lr, **options)
 
     @staticmethod
-    def sgd(*args, **kwargs):
-        return torch.optim.SGD(*args, **kwargs)
+    def sgd(parameters: list, lr: float, **options: Any) -> torch.optim.Optimizer:
+        return torch.optim.SGD(parameters, lr, **options)
 
     @staticmethod
-    def lbfgs(*args, **kwargs):
-        return torch.optim.LBFGS(*args, **kwargs)
-
-    # lr scheduler creators
-    @staticmethod
-    def step_lr(*args, **kwargs):
-        return torch.optim.lr_scheduler.StepLR(*args, **kwargs)
+    def lbfgs(parameters: list, lr: float, **options: Any) -> torch.optim.Optimizer:
+        return torch.optim.LBFGS(parameters, lr, **options)
 
     @staticmethod
-    def exponential_lr(*args, **kwargs):
-        return torch.optim.lr_scheduler.ExponentialLR(*args, **kwargs)
+    def step_lr(optimizer: Any, step_size: int, gamma: float) -> Any:
+        return torch.optim.lr_scheduler.StepLR(optimizer, step_size, gamma)
 
     @staticmethod
-    def cosine_annealing_lr(*args, **kwargs):
-        return torch.optim.lr_scheduler.CosineAnnealingLR(*args, **kwargs)
-
-    # File contains how each backend should setup the optimizers and do the
-    # optimization step.
-    # This is then used in the training controller to do the optimization step for each
-    # backend in a unified way.
+    def exponential_lr(optimizer: Any, gamma: float) -> Any:
+        return torch.optim.lr_scheduler.ExponentialLR(optimizer, gamma)
 
     @staticmethod
-    def setup_optimizer(optimization_phase, trainer):
-        torch_params = []
-        for param in trainer.trainable_parameters:
-            torch_params.append(param.parameters)
-
-        optimizer_obj = optimization_phase.optimizer(
-            torch_params,  # type: ignore
-            optimization_phase.lr.value,
-            **optimization_phase.optimizer_args,
-        )
-        return optimizer_obj
+    def cosine_annealing_lr(optimizer: Any, T_max: int, eta_min: float = 0.0) -> Any:
+        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max, eta_min)
 
     @staticmethod
-    def do_optimization_step(
-        optimization_phase,
-        eval_function: Callable,
-        step_idx: int,
-        train_state,
-    ):
-        if optimization_phase.optimizer.requires_closure:
-            optimization_phase.optimizer_obj.step(
-                lambda: TorchOptimBackend._closure(
-                    optimization_phase, eval_function, step_idx, train_state
-                )
-            )
-            total_loss = TorchOptimBackend._closure(
-                optimization_phase, eval_function, step_idx, train_state
-            )
-        else:
-            total_loss = TorchOptimBackend._closure(
-                optimization_phase, eval_function, step_idx, train_state
-            )
-            optimization_phase.optimizer_obj.step()
+    def optimization_step(
+        optimizer: torch.optim.Optimizer, values: list, losses_of: Callable[[list], dict]
+    ) -> dict[str, torch.Tensor]:
+        last: dict[str, torch.Tensor] = {}
 
-        train_state.total_train_loss = total_loss.item()  # type: ignore
+        def closure() -> torch.Tensor:
+            optimizer.zero_grad()
+            last.clear()
+            last.update(losses_of(values))
+            total = sum(last.values())
+            total.backward()
+            return total
+
+        # every torch optimizer takes the closure; L-BFGS calls it repeatedly
+        optimizer.step(closure)
+        return dict(last)
 
     @staticmethod
-    def _closure(
-        optimization_phase,
-        eval_function: Callable,
-        step_idx: int,
-        train_state,
-    ):
-        from qewton.optim.base import EvaluationPhase
-
-        optimization_phase.optimizer_obj.zero_grad()
-        eval_function(step_idx)
-
-        total_loss = 0.0
-        for loss_value in train_state.losses[EvaluationPhase.TRAIN].values():
-            total_loss += loss_value
-
-        total_loss.backward()  # type: ignore
-        return total_loss
+    def scheduler_step(scheduler: Any) -> None:
+        scheduler.step()
 
     @staticmethod
-    def _cleanup():
+    def cleanup() -> None:
         gc.collect()
-        torch.cuda.empty_cache()
         if torch.cuda.is_available():
+            torch.cuda.empty_cache()
             torch.cuda.ipc_collect()
