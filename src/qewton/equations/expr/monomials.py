@@ -22,12 +22,6 @@ kept: it selects one side of an interface, and the traces of u from the two side
 an interface differ. Other nodes
 (sin, powers, integrals, shifts) are kept whole, with their children rewritten in the
 same form. Monomials with the same factors and core are added, and zero ones dropped.
-
-The unit vectors of one boundary are orthonormal: n·n = τ·τ = 1 and n·τ = 0, and the
-tangential part of s n vanishes, so (p n)·n = p, (p n)·τ = 0 and
-tangential(ν∂ₙu − p n, n) = ν tangential(∂ₙu, n).
-
-So ν ∂ₙu|_Γ, (ν∇u)|_{Γ×I}·n and ∇u·(ν n) all give the monomial 1 · ν · (∇u·n).
 """
 
 from __future__ import annotations

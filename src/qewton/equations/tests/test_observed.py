@@ -5,7 +5,6 @@ import pytest
 
 from qewton.equations import (
     AnalysisContext,
-    Category,
     Domain,
     Eq,
     FunctionSymbol,
@@ -18,8 +17,6 @@ from qewton.equations import (
     dt,
     integral,
     lap,
-    suggest,
-    training_modes,
 )
 
 
@@ -39,20 +36,20 @@ def test_a_task_without_samples_is_physics_informed():
     problem, u, *_ = heat_problem()
     task = problem.task(unknown=[u])
     assert task.observed == {}
-    assert training_modes(task) == {u: TrainingMode.PHYSICS_INFORMED}
+    assert AnalysisContext(task).training_modes == {u: TrainingMode.PHYSICS_INFORMED}
 
 
 def test_samples_everywhere_or_on_the_bulk_are_data_driven():
     problem, u, _, bulk, _ = heat_problem()
     for data in (FunctionData(), FunctionData(on=bulk)):
         task = problem.task(unknown={u: data})
-        assert training_modes(task)[u] is TrainingMode.DATA_DRIVEN
+        assert AnalysisContext(task).training_modes[u] is TrainingMode.DATA_DRIVEN
 
 
 def test_samples_on_the_initial_slice_only_are_hybrid():
     problem, u, _, _, start = heat_problem()
     task = problem.task(unknown={u: FunctionData(on=start)})
-    assert training_modes(task)[u] is TrainingMode.HYBRID
+    assert AnalysisContext(task).training_modes[u] is TrainingMode.HYBRID
 
 
 def test_the_task_prints_its_data():
@@ -77,34 +74,9 @@ def test_function_data_validates_its_arguments():
         FunctionData(noisy=1)  # type: ignore[arg-type]
 
 
-def test_a_plain_forward_task_gets_no_learning_suggestion():
-    problem, u, *_ = heat_problem()
-    task = problem.task(unknown=[u])
-    assert not [s for s in suggest(task) if s.category is Category.LEARNING]
-
-
-def test_operator_learning_suggestions_follow_the_data():
-    problem, u, nu, bulk, _ = heat_problem()
-    varying = {nu: np.ones((4,))}
-    pinn = problem.task(unknown=[u], varying=varying)
-    (found,) = [s for s in suggest(pinn) if s.category is Category.LEARNING]
-    assert found.rule == "PhysicsInformed"
-    assert "varying inputs" in found.method
-
-    data = FunctionData(on=bulk, noisy=True)
-    supervised = problem.task(unknown={u: data}, varying=varying)
-    (found,) = [s for s in suggest(supervised) if s.category is Category.LEARNING]
-    assert found.rule == "SupervisedSurrogate"
-    assert "operator learning" in found.method
-    assert "noisy" in found.why
-    assert found.evidence[0].rule == "training_mode"
-
-
-def test_observed_unknown_without_batch_gets_a_surrogate_and_shows_in_the_report():
+def test_an_observed_unknown_shows_in_the_report():
     problem, u, _, bulk, _ = heat_problem()
     task = problem.task(unknown={u: FunctionData(on=bulk)})
-    (found,) = [s for s in suggest(task) if s.category is Category.LEARNING]
-    assert "regression" in found.method
     assert "observed u" in AnalysisContext(task).report()
 
 
@@ -133,7 +105,7 @@ class TestDataLater:
         assert len(task.data[self.nu].samples) == 5 and task.data[self.nu].noisy
         task.set_data(self.u, FunctionData(on=self.bulk))
         assert task.observed == {self.u: FunctionData(on=self.bulk)}
-        assert training_modes(task)[self.u] is TrainingMode.DATA_DRIVEN
+        assert AnalysisContext(task).training_modes[self.u] is TrainingMode.DATA_DRIVEN
 
     def test_data_given_later_is_checked(self):
         task = self.problem.task(unknown=[self.u], varying=[self.nu])
@@ -146,8 +118,8 @@ class TestDataLater:
         task = self.problem.task(unknown=[self.u])
         ctx = AnalysisContext(task)
         task.set_data(self.u, FunctionData())
-        assert training_modes(ctx)[self.u] is TrainingMode.PHYSICS_INFORMED
-        assert training_modes(task)[self.u] is TrainingMode.DATA_DRIVEN
+        assert ctx.training_modes[self.u] is TrainingMode.PHYSICS_INFORMED
+        assert AnalysisContext(task).training_modes[self.u] is TrainingMode.DATA_DRIVEN
 
     def test_observations_are_per_instance_when_something_varies(self):
         task = self.problem.task(unknown=[self.u], varying=[self.nu])

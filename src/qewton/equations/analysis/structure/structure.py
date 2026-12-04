@@ -28,7 +28,6 @@ from qewton.equations.expr.wrappers import Integral, Shift
 from qewton.equations.expr.ops import OPS, Linearity
 from qewton.equations.model.constraints import Constraint
 from qewton.equations.model.problem import Problem
-from qewton.equations.model.task import Task
 
 Orders = dict[Variable, int]
 
@@ -72,20 +71,6 @@ def constraint_orders(constraint: Constraint) -> dict[FunctionSymbol, Orders]:
 def spatial_order(orders: Orders, time: Variable | None) -> int:
     """The highest order in `orders` along a coordinate other than `time`."""
     return max((o for axis, o in orders.items() if axis != time), default=0)
-
-
-def unknown_orders(task: Task) -> tuple[dict[FunctionSymbol, Orders], ...]:
-    """For each constraint of the task's problem as written (not normalized), the
-    orders of the unknowns in it.
-
-    Constraints without an unknown give {}. Functions that are not unknowns are left
-    out.
-    """
-    unknowns = set(task.unknowns)
-    return tuple(
-        {s: o for s, o in constraint_orders(c).items() if s in unknowns}
-        for c in task.problem.constraints
-    )
 
 
 def build_decoupled_axes(

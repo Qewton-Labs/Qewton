@@ -24,7 +24,7 @@ from typing import Sequence
 
 from qewton.config.variables import Variable
 from qewton.equations.geometry.coordinates import check_coordinate
-from qewton.equations.numbers import is_real
+from qewton.equations.scalars import is_real
 from qewton.equations.geometry.markers import (
     cell_markers,
     covers_boundary,

@@ -16,7 +16,7 @@ from qewton.equations import (
     dt,
     integral,
 )
-from qewton.equations.analysis.context import signatures
+from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.fixtures import delay, heat, periodic_poisson, poisson
 
 x = Variable("x", dim=2)
@@ -26,14 +26,14 @@ I = Domain("I", ambient=t)
 
 
 def sig(problem, name, task=None):
-    result = signatures(task or problem.task())
+    result = AnalysisContext(task or problem.task()).signatures
     symbol = next(s for s in result.table if s.variable.name == name)
     return result[symbol]
 
 
 def test_every_function_has_a_signature():
     p = poisson()
-    result = signatures(p.task())
+    result = AnalysisContext(p.task()).signatures
     assert set(result.table) == p.symbols()
     assert len(list(result)) == 5
 
@@ -109,13 +109,13 @@ def test_delay_history_is_evaluated_on_its_interval():
 class TestUnusedInputs:
     def test_fixtures_are_clean(self):
         for make in (poisson, heat, delay, periodic_poisson):
-            assert signatures(make().task()).diagnostics == ()
+            assert AnalysisContext(make().task()).signatures.diagnostics == ()
 
     def test_an_input_no_constraint_can_use_is_warned(self):
         # No interval is declared, so nothing lifts the constraint to hold in time.
         q = FunctionSymbol(Variable("q", dim=1), x * t)
         problem = Problem((Eq(q, 0).on(Omega),), time=t)
-        found = signatures(problem.task()).diagnostics
+        found = AnalysisContext(problem.task()).signatures.diagnostics
         assert [d.severity for d in found] == [Severity.WARNING]
         assert "depend on t" in found[0].message
 
@@ -123,10 +123,10 @@ class TestUnusedInputs:
         q = FunctionSymbol(Variable("q", dim=1), x * t)
         start = Product((Omega, Slice(t, 0.0)))
         problem = Problem((Eq(Restrict(q, start), 0).on(start),), time=t)
-        assert signatures(problem.task()).diagnostics == ()
+        assert AnalysisContext(problem.task()).signatures.diagnostics == ()
 
 
 def test_the_report_prints_one_line_per_function():
-    text = str(signatures(poisson().task()))
+    text = str(AnalysisContext(poisson().task()).signatures)
     assert text.count("\n") == 4
     assert "u : x → ℝ  [fixed]  on Omega, Gamma_D, Gamma_N" in text

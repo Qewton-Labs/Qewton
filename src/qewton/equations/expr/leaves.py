@@ -14,7 +14,7 @@ from qewton.equations.geometry.coordinates import (
     coordinate_factors,
 )
 from qewton.equations.geometry.sets import SetNode, has_normal, set_free_axes
-from qewton.equations.numbers import is_integer, is_real, plain
+from qewton.equations.scalars import is_integer, is_real, plain
 
 
 @dataclass(frozen=True, eq=False)

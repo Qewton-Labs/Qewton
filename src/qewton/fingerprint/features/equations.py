@@ -6,9 +6,11 @@ from collections.abc import Iterator
 
 from qewton.equations.analysis.classification.rows import Region
 from qewton.equations.analysis.context import AnalysisContext
+from qewton.equations.model.constraints import Relation
 from qewton.equations.analysis.structure.structure import nonlocal_axes
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
+from qewton.fingerprint.features.names import EquationFeature
 from qewton.fingerprint.features.source import FingerprintSource, Needs
 
 
@@ -20,29 +22,15 @@ class EquationFeatures(FeatureExtractor):
     that are not bulk equations.
     """
 
-    group = "equations"
     needs = (Needs.EQUATIONS,)
-    produces = (
-        "constraints",
-        "pde_types",
-        "blocks",
-        "coupled",
-        "linear",
-        "space_order",
-        "time_order",
-        "nonlocal",
-        "inequalities",
-        "conditions",
-        "condition_kinds",
-        "conditions_missing",
-        "function_spaces",
-        "batch_modes",
-    )
+    produces = tuple(EquationFeature)
 
     def extract(self, source: FingerprintSource) -> Iterator[Feature]:
         ctx = source.ctx
         yield self.feature(
-            "constraints", len(ctx.problem.constraints), "normalized constraints"
+            EquationFeature.CONSTRAINTS,
+            len(ctx.problem.constraints),
+            "normalized constraints",
         )
         yield from self._structure(ctx)
         yield from self._conditions(ctx)
@@ -54,7 +42,7 @@ class EquationFeatures(FeatureExtractor):
         bulk = [row for row in ctx.rows if row.region is Region.BULK]
         indices = {row.index for row in bulk}
         yield self.feature(
-            "pde_types",
+            EquationFeature.PDE_TYPES,
             classification.pde_types,
             "; ".join(f"{b.subject}: {b.type.value}" for b in classification.blocks),
         )
@@ -64,11 +52,13 @@ class EquationFeatures(FeatureExtractor):
             if any(e.constraint in indices for e in b.equations)
         ]
         yield self.feature(
-            "blocks", len(blocks), "strongly coupled blocks of bulk equations"
+            EquationFeature.BLOCKS,
+            len(blocks),
+            "strongly coupled blocks of bulk equations",
         )
         coupled = any(len(b.symbols) > 1 for b in blocks)
         yield self.feature(
-            "coupled",
+            EquationFeature.COUPLED,
             coupled,
             (
                 "a block couples several unknowns"
@@ -77,7 +67,7 @@ class EquationFeatures(FeatureExtractor):
             ),
         )
         yield self.feature(
-            "linear",
+            EquationFeature.LINEAR,
             not ctx.nonlinear,
             (
                 "an unknown enters nonlinearly"
@@ -86,10 +76,12 @@ class EquationFeatures(FeatureExtractor):
             ),
         )
         space = max((r.top_space_order(time) for r in bulk), default=0)
-        yield self.feature("space_order", space, "highest space derivative of an unknown")
+        yield self.feature(
+            EquationFeature.SPACE_ORDER, space, "highest space derivative of an unknown"
+        )
         temporal = max((r.top_time_order(time) for r in bulk), default=0)
         yield self.feature(
-            "time_order", temporal, "highest time derivative of an unknown"
+            EquationFeature.TIME_ORDER, temporal, "highest time derivative of an unknown"
         )
         unknowns = frozenset(ctx.task.unknowns)
         nonlocal_rows = [
@@ -98,7 +90,7 @@ class EquationFeatures(FeatureExtractor):
             if any(nonlocal_axes(side, unknowns) for side in r.constraint.sides)
         ]
         yield self.feature(
-            "nonlocal",
+            EquationFeature.NONLOCAL,
             bool(nonlocal_rows),
             (
                 f"integrals or shifts of unknowns in equations {nonlocal_rows}"
@@ -111,31 +103,50 @@ class EquationFeatures(FeatureExtractor):
         """Inequalities, conditions, function spaces and batch modes."""
         classification = ctx.classification
         yield self.feature(
-            "inequalities",
+            EquationFeature.INEQUALITIES,
             bool(classification.relations),
             f"{len(classification.relations)} inequalities or complementarities",
         )
+        complementarity = [
+            r for r in classification.relations if r.relation is Relation.COMPLEMENTARITY
+        ]
+        contact = [c for c in classification.conditions if c.contact]
+        yield self.feature(
+            EquationFeature.COMPLEMENTARITY,
+            bool(complementarity or contact),
+            f"{len(complementarity) + len(contact)} complementarities",
+        )
         kinds = [c.kind for c in classification.conditions]
         yield self.feature(
-            "conditions", len(kinds), "constraints that are not bulk equations"
+            EquationFeature.CONDITIONS,
+            len(kinds),
+            "constraints that are not bulk equations",
         )
         yield self.feature(
-            "condition_kinds", set(kinds), self.listed({k.value for k in kinds})
+            EquationFeature.CONDITION_KINDS,
+            set(kinds),
+            self.listed({k.value for k in kinds}),
         )
         yield self.feature(
-            "conditions_missing",
+            EquationFeature.CONDITIONS_MISSING,
             classification.missing_conditions,
             "conditions needed but not given, per unknown",
         )
         spaces = classification.space_of
         yield self.feature(
-            "function_spaces",
+            EquationFeature.FUNCTION_SPACES,
             {str(s) for s in spaces.values()},
             "; ".join(f"{u.name}: {s}" for u, s in spaces.items()),
         )
+        strongest = max(spaces.values(), key=lambda space: space.rank, default=None)
+        yield self.feature(
+            EquationFeature.MAX_SPACE,
+            str(strongest) if strongest is not None else "none",
+            "the strongest first-guess space of an unknown",
+        )
         entries = ctx.batching.entries
         yield self.feature(
-            "batch_modes",
+            EquationFeature.BATCH_MODES,
             {e.mode for e in entries},
             "; ".join(f"{e.axis.name}: {e.mode.value}" for e in entries)
             or "nothing varies",

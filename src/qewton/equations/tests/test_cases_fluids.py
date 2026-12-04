@@ -40,7 +40,6 @@ from qewton.equations import (
     Product,
     Restrict,
     Slice,
-    batching,
     cross,
     curl,
     d,
@@ -56,7 +55,7 @@ from qewton.equations import (
     weak_form,
 )
 from qewton.equations.analysis.classification.conditions import ConditionKind
-from qewton.equations.analysis.classification.equations import PdeType
+from qewton.equations.analysis.classification.equations import Inequality, PdeType
 from qewton.equations.diagnostics import Severity
 from qewton.equations.expr.ops import Linearity
 
@@ -590,7 +589,7 @@ class TestNavierStokes:
             },
             varying={symbols[name]: np.linspace(1, 2, 3)},
         )
-        (entry,) = batching(task).entries
+        (entry,) = AnalysisContext(task).batching.entries
         assert entry.mode is mode
         assert {s.variable.name for s in entry.reaches} == {"u", "p"}
         # The weak form does not depend on the roles.
@@ -1028,7 +1027,7 @@ class TestReynolds:
             partitioned=False,
         )
         result, weak = analyse(problem, p)
-        assert [f.rule for f in result.relations] == ["relation"]
+        assert [type(f) for f in result.relations] == [Inequality]
         assert kinds(result) == [DIRICHLET]
         assert any("Inequalities" in m for m in messages(weak.diagnostics))
         assert Severity.ERROR in severities(weak.diagnostics)

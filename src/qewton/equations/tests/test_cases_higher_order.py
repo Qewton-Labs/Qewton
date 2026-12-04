@@ -45,9 +45,9 @@ from qewton.equations import (
     lap,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import ConditionKind
+from qewton.equations.analysis.classification.conditions import ConditionKind, CountScope
 from qewton.equations.analysis.classification.equations import PdeType
-from qewton.equations.analysis.context import inherited_batch_axes
+from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.analysis.structure.structure import derivative_orders
 from qewton.equations.diagnostics import Severity
 from qewton.equations.expr.ops import Linearity
@@ -78,12 +78,12 @@ def kinds(classification):
     return [f.value for f in classification.conditions]
 
 
-def counts(classification, rule="boundary_count"):
-    return [f.value for f in classification.counts if f.rule == rule]
+def counts(classification, scope=CountScope.BOUNDARY):
+    return [f.value for f in classification.counts if f.scope is scope]
 
 
-def count_by_subject(classification, rule="boundary_count"):
-    return {str(f.subject): f.value for f in classification.counts if f.rule == rule}
+def count_by_subject(classification, scope=CountScope.BOUNDARY):
+    return {str(f.subject): f.value for f in classification.counts if f.scope is scope}
 
 
 def warnings(diagnostics):
@@ -453,7 +453,7 @@ def test_varying_rigidity_adds_a_batch_axis_and_keeps_the_form():
         unknown=[s.u], varying={s.D: np.ones(5)}, fixed={s.omega: object()}
     )
     axis = task.batch_axes[s.D]
-    assert inherited_batch_axes(task) == {s.u: (axis,)}
+    assert AnalysisContext(task).inherited_batch_axes == {s.u: (axis,)}
     _, fixed_weak = analyse(problem, s.u)
     assert body(weak_form(task)) == body(fixed_weak)
 
@@ -585,7 +585,7 @@ def beam_dynamics(boundary_kind="clamped", initial=("u0", "u1")):
 def test_beam_needs_two_initial_conditions(initial, expected):
     s, problem = beam_dynamics(initial=initial)
     classification, weak = analyse(problem, s.u)
-    assert counts(classification, "initial_count") == expected
+    assert counts(classification, CountScope.INITIAL) == expected
     assert counts(classification) == [(2, 2)]
     balanced = all(have == need for have, need in expected)
     assert bool(warnings(classification.diagnostics)) is not balanced
@@ -700,7 +700,7 @@ def test_cahn_hilliard_primal_against_mixed(
     assert kinds(classification) == [normal_derivative_kind, NEU, INI]
     # Primal: m = 2 for c. Mixed: m = 1 for each of c and μ. Two conditions either way.
     assert counts(classification) == [(2, 2)]
-    assert counts(classification, "initial_count") == [(1, 1)]
+    assert counts(classification, CountScope.INITIAL) == [(1, 1)]
     assert classification.pde_types == types
     assert spaces(weak) == expected_spaces
 
@@ -829,7 +829,7 @@ def test_pattern_forming_weak_form(name):
 def test_pattern_forming_initial_counts(name, given):
     problem, u, _, _ = pattern_problem(PATTERNS[name][0], initial_count=given)
     classification, _ = analyse(problem, u)
-    assert counts(classification, "initial_count") == [(given, 1)]
+    assert counts(classification, CountScope.INITIAL) == [(given, 1)]
     assert bool(warnings(classification.diagnostics)) is (given != 1)
 
 
@@ -839,7 +839,7 @@ def test_swift_hohenberg_with_a_varying_bifurcation_parameter():
         unknown=[u], varying={params["r"]: np.linspace(0, 1, 4)}, fixed={omega: object()}
     )
     axis = task.batch_axes[params["r"]]
-    assert inherited_batch_axes(task) == {u: (axis,)}
+    assert AnalysisContext(task).inherited_batch_axes == {u: (axis,)}
     assert body(weak_form(task)) == PATTERNS["swift_hohenberg"][1]
 
 
@@ -892,7 +892,7 @@ def test_kdv_condition_kinds_and_counts(conditions, expected_kinds, count):
     classification, _ = analyse(problem, u)
     assert kinds(classification) == [*expected_kinds, INI]
     assert counts(classification) == [count]
-    assert counts(classification, "initial_count") == [(1, 1)]
+    assert counts(classification, CountScope.INITIAL) == [(1, 1)]
     assert classification.pde_types == {PdeType.DISPERSIVE}
 
 

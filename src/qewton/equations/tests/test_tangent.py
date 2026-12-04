@@ -29,6 +29,7 @@ from qewton.equations import (
     tangential,
     weak_form,
 )
+from qewton.equations.analysis.classification.conditions import CountScope
 from qewton.equations.analysis.classification.traces import TraceKind, occurrences
 from qewton.equations.diagnostics import Severity
 from qewton.equations.expr.monomials import expand
@@ -94,7 +95,7 @@ def counts(ctx):
     return {
         str(f.subject.name): f.value
         for f in ctx.classification.counts
-        if f.rule == "boundary_count"
+        if f.scope is CountScope.BOUNDARY
     }
 
 

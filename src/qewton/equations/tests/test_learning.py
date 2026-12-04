@@ -119,14 +119,12 @@ class TestAnalysisOfData:
     def test_data_everywhere_is_data_driven(self):
         ctx = AnalysisContext(learn(inputs=[f, g], outputs=[u]))
         assert ctx.training_modes == {u: TrainingMode.DATA_DRIVEN}
-        methods = [s.method for s in ctx.suggestions]
-        assert any("supervised operator learning" in m for m in methods)
         assert ctx.ok and not ctx.diagnostics
 
     def test_the_report_has_no_equation_sections(self):
         ctx = AnalysisContext(learn(inputs=[f, g], outputs=[u]))
         sections = report_sections(ctx)
-        assert "Equations" in sections and "Suggestions" in sections
+        assert "Equations" in sections and "Batching" in sections
         assert "Normalized" not in sections and "Classification" not in sections
         assert "learns u from f, g" in ctx.report()
 

@@ -1,15 +1,18 @@
 """FeatureExtractor: the base class of everything that adds features to a fingerprint.
 
-A subclass sets its `group`, the names it `produces` within the group and the inputs
-it `needs`, and implements `extract`, which yields one feature per fact:
+A subclass lists the feature names it `produces` (members of a `FeatureName` enum)
+and the inputs it `needs`, and implements `extract`, which yields one feature per
+fact:
+
+    class GridFeature(FeatureName):
+        CELLS = "grid.cells"
 
     class GridFeatures(FeatureExtractor):
-        group = "grid"
-        produces = ("cells",)
+        produces = tuple(GridFeature)
         needs = (Needs.SAMPLES,)
 
         def extract(self, source):
-            yield self.feature("cells", 64, "a 8 × 8 grid")
+            yield self.feature(GridFeature.CELLS, 64, "a 8 × 8 grid")
 
 Defining the class registers it in `FeatureExtractor.registry` under its class name
 (see `qewton.equations.registry.Registered`): re-running the definition replaces it,
@@ -25,47 +28,50 @@ from typing import ClassVar
 
 from qewton.equations.registry import Registered
 from qewton.fingerprint.features.feature import Feature, FeatureError
+from qewton.fingerprint.features.names import FeatureName
 from qewton.fingerprint.features.source import FingerprintSource, Needs
 
 
 class FeatureExtractor(Registered):
-    """Reads one group of features from a `FingerprintSource`."""
+    """Reads features from a `FingerprintSource`."""
 
     registry: ClassVar[dict[str, type[FeatureExtractor]]] = {}
 
-    group: ClassVar[str] = ""
-    produces: ClassVar[tuple[str, ...]] = ()
+    produces: ClassVar[tuple[FeatureName, ...]] = ()
     needs: ClassVar[tuple[Needs, ...]] = ()
 
     @classmethod
     def _validate(cls, others: dict[str, type]) -> None:
-        if not cls.group:
-            raise FeatureError(f"{cls.__name__} needs a `group`.")
+        if not cls.produces:
+            raise FeatureError(f"{cls.__name__} produces no features.")
+        if not all(isinstance(name, FeatureName) for name in cls.produces):
+            raise FeatureError(
+                f"{cls.__name__}.produces must hold members of a FeatureName enum."
+            )
         if len(set(cls.produces)) != len(cls.produces):
             raise FeatureError(f"{cls.__name__} lists a feature name twice.")
         taken = {
             name: other.__name__
             for other in others.values()
-            for name in other.names()  # type: ignore[attr-defined]
+            for name in other.produces  # type: ignore[attr-defined]
         }
-        clashes = sorted(set(cls.names()) & taken.keys())
+        clashes = sorted(str(name) for name in set(cls.produces) & taken.keys())
         if clashes:
-            owners = ", ".join(f"{name} ({taken[name]})" for name in clashes)
+            owners = ", ".join(f"{name} ({taken[name]})" for name in clashes)  # type: ignore[index]
             raise FeatureError(f"{cls.__name__} produces names already taken: {owners}.")
 
     @classmethod
     def names(cls) -> tuple[str, ...]:
-        """The full names of the features this extractor may produce."""
-        return tuple(f"{cls.group}.{name}" for name in cls.produces)
+        """The dotted names of the features this extractor may produce."""
+        return tuple(name.value for name in cls.produces)
 
     def extract(self, source: FingerprintSource) -> Iterator[Feature]:
         """Yield the features of `source`; called only if its `needs` are met."""
         raise NotImplementedError
 
-    def feature(self, name: str, value: object, why: str = "") -> Feature:
-        """A feature of this extractor's group named `name` (without the group),
-        with its kind read from `value`."""
-        return Feature.of(f"{self.group}.{name}", value, why, type(self).__name__)
+    def feature(self, name: FeatureName, value: object, why: str = "") -> Feature:
+        """The feature `name` with its kind read from `value`."""
+        return Feature.of(name.value, value, why, type(self).__name__)
 
     def run(self, source: FingerprintSource) -> tuple[Feature, ...]:
         """The features of `source`, or none if its needs are not met. Raises

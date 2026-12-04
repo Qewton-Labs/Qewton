@@ -11,11 +11,10 @@ from qewton.equations import (
     lap,
     shift,
 )
-from qewton.equations.analysis.context import batch_placement, decoupled_axes, split
+from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.analysis.structure.structure import (
     constraint_orders,
     derivative_orders,
-    unknown_orders,
 )
 from qewton.equations.fixtures import delay, heat, poisson
 
@@ -66,27 +65,6 @@ def test_constraint_orders_merge_both_sides():
     first = constraint_orders(p.constraints[0])
     w = next(s for s in first if s.variable.name == "w")
     assert first[w] == {Variable("t", dim=1): 1, Variable("x", dim=2): 2}
-
-
-def test_unknown_orders_for_poisson():
-    p = poisson()
-    u_ = next(
-        s for s in p.symbols() if getattr(s, "variable", None) and s.variable.name == "u"
-    )
-    task = p.task(unknown=[u_], fixed={s: 1.0 for s in p.symbols() if s is not u_})
-    first, second, third = unknown_orders(task)
-    assert first == {u_: {Variable("x", dim=2): 2}}
-    assert second == {u_: {}}
-    assert third == {u_: {Variable("x", dim=2): 1}}
-
-
-def test_unknown_orders_leave_out_other_functions_and_empty_constraints():
-    p = delay()
-    names = {s.variable.name: s for s in p.symbols()}
-    task = p.task(unknown=[names["u"]], fixed={names["phi"]: 1.0})
-    first, second = unknown_orders(task)
-    assert first == {names["u"]: {Variable("t", dim=1): 1}}
-    assert second == {names["u"]: {}}
 
 
 U = frozenset({u})
@@ -140,7 +118,7 @@ def poisson_task():
 
 
 def test_poisson_splits_into_an_operator_and_a_source():
-    first, second, third = split(poisson_task())
+    first, second, third = AnalysisContext(poisson_task()).splits
     assert [t.sign for t in first.operator] == [-1]
     assert [(t.sign, t.expr.variable.name) for t in first.source] == [(-1, "f")]
     assert first.linearity == "linear"
@@ -157,7 +135,7 @@ def test_signs_follow_subtraction_and_negation():
         fixed={by_name["f"]: 1.0},
         varying={by_name["w0"]: [1.0]},
     )
-    first, second = split(task)
+    first, second = AnalysisContext(task).splits
     assert [t.sign for t in first.operator] == [1, -1]
     assert [t.sign for t in first.source] == [-1]
     assert [t.sign for t in second.operator] == [1]
@@ -167,7 +145,9 @@ def test_signs_follow_subtraction_and_negation():
 def test_a_constraint_without_an_unknown_has_no_operator():
     p = poisson()
     task = p.task(unknown=[], fixed={s: 1.0 for s in p.symbols()})
-    assert all(s.linearity == "none" and not s.operator for s in split(task))
+    assert all(
+        s.linearity == "none" and not s.operator for s in AnalysisContext(task).splits
+    )
 
 
 def test_a_nonlinear_term_makes_the_constraint_nonlinear():
@@ -176,7 +156,7 @@ def test_a_nonlinear_term_makes_the_constraint_nonlinear():
     omega = Domain("Omega", ambient=x)
     q = FunctionSymbol(Variable("q", dim=1), x)
     problem = Problem(constraints=(Eq(-lap(q, x) + q * q, f).on(omega),))
-    (result,) = split(problem.task(unknown=[q], fixed={f: 1.0}))
+    (result,) = AnalysisContext(problem.task(unknown=[q], fixed={f: 1.0})).splits
     assert result.linearity == "nonlinear"
     assert [t.linearity for t in result.operator] == ["linear", "nonlinear"]
     assert [t.linearity for t in result.source] == ["none"]
@@ -190,7 +170,7 @@ def test_a_varying_constant_coefficient_is_affine_in_the_operator():
         fixed={by_name[n]: 1.0 for n in ("f", "g", "h")},
         varying={by_name["nu"]: [1.0, 2.0]},
     )
-    placements = batch_placement(task)
+    placements = AnalysisContext(task).batch_placement
     assert [
         (p.constraint_index, p.symbol.variable.name, p.part, p.affine) for p in placements
     ] == [
@@ -207,7 +187,7 @@ def test_a_varying_source_enters_only_the_source_part():
         fixed={by_name[n]: 1.0 for n in ("g", "h", "nu")},
         varying={by_name["f"]: [1.0, 2.0]},
     )
-    placements = batch_placement(task)
+    placements = AnalysisContext(task).batch_placement
     assert [
         (p.constraint_index, p.symbol.variable.name, p.part, p.affine) for p in placements
     ] == [(0, "f", "source", True)]
@@ -226,7 +206,7 @@ def test_a_spatially_varying_coefficient_is_not_affine_when_differentiated():
     task = problem.task(
         unknown=[q], varying={coefficient: [1.0, 2.0]}, fixed={source: 1.0}
     )
-    (placement,) = batch_placement(task)
+    (placement,) = AnalysisContext(task).batch_placement
     assert placement.part == "operator"
     assert not placement.affine
 
@@ -242,7 +222,7 @@ def test_a_spatial_coefficient_not_under_a_derivative_is_affine():
     task = problem.task(
         unknown=[q], varying={coefficient: [1.0, 2.0]}, fixed={source: 1.0}
     )
-    (placement,) = batch_placement(task)
+    (placement,) = AnalysisContext(task).batch_placement
     assert placement.part == "operator"
     assert placement.affine
 
@@ -256,7 +236,7 @@ def test_varying_sets_have_no_expression_batch_placement():
         fixed={s: 1.0 for s in p.symbols() if s is not by_name["u"]},
         varying={omega: object()},
     )
-    assert batch_placement(task) == ()
+    assert AnalysisContext(task).batch_placement == ()
 
 
 def test_axes_without_unknown_derivatives_are_reported_as_decoupled():
@@ -271,7 +251,7 @@ def test_axes_without_unknown_derivatives_are_reported_as_decoupled():
     problem = Problem((Eq(q, source).on(Product((omega, interval))),))
     task = problem.task(unknown=[q], fixed={source: 1.0})
 
-    assert set(decoupled_axes(task)) == {space, time}
+    assert set(AnalysisContext(task).decoupled_axes) == {space, time}
 
 
 def test_differential_axes_are_not_reported_as_decoupled():
@@ -283,7 +263,7 @@ def test_differential_axes_are_not_reported_as_decoupled():
     problem = Problem((Eq(dt(q, t) + lap(q, x), source).on(omega),), time=t)
     task = problem.task(unknown=[q], fixed={source: 1.0})
 
-    assert decoupled_axes(task) == ()
+    assert AnalysisContext(task).decoupled_axes == ()
 
 
 def test_coordinate_without_a_derivative_remains_decoupled():
@@ -295,7 +275,7 @@ def test_coordinate_without_a_derivative_remains_decoupled():
     problem = Problem((Eq(dt(q, t), source).on(omega),), time=t)
     task = problem.task(unknown=[q], fixed={source: 1.0})
 
-    assert decoupled_axes(task) == (x,)
+    assert AnalysisContext(task).decoupled_axes == (x,)
 
 
 def test_integrals_and_shifts_prevent_false_pointwise_decoupling():
@@ -305,12 +285,12 @@ def test_integrals_and_shifts_prevent_false_pointwise_decoupling():
     q = FunctionSymbol(Variable("q", dim=1), x)
     problem = Problem((Eq(integral(q, omega), 0).on(None),))
     task = problem.task(unknown=[q])
-    assert decoupled_axes(task) == ()
+    assert AnalysisContext(task).decoupled_axes == ()
 
     from qewton.equations import shift
 
     delayed = Problem((Eq(shift(q, x, (1.0, 0.0)), q).on(omega),))
-    assert decoupled_axes(delayed.task(unknown=[q])) == ()
+    assert AnalysisContext(delayed.task(unknown=[q])).decoupled_axes == ()
 
 
 def test_only_axes_declared_on_unknowns_are_considered():
@@ -321,4 +301,7 @@ def test_only_axes_declared_on_unknowns_are_considered():
     source = FunctionSymbol(Variable("source", dim=1), x)
     problem = Problem((Eq(q, source).on(omega),))
 
-    assert decoupled_axes(problem.task(unknown=[q], fixed={source: 1.0})) == ()
+    assert (
+        AnalysisContext(problem.task(unknown=[q], fixed={source: 1.0})).decoupled_axes
+        == ()
+    )

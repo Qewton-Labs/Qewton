@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from qewton.equations.model.task import Role, TaskKind
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
+from qewton.fingerprint.features.names import TaskFeature
 from qewton.fingerprint.features.source import FingerprintSource
 
 
@@ -14,44 +15,44 @@ class TaskFeatures(FeatureExtractor):
     """The kind of task (`Task.kind`), its roles and how each unknown can be
     trained."""
 
-    group = "task"
-    produces = (
-        "kind",
-        "equations",
-        "time_dependent",
-        "unknowns",
-        "varying",
-        "varying_sets",
-        "observed",
-        "training_modes",
-    )
+    produces = tuple(TaskFeature)
 
     def extract(self, source: FingerprintSource) -> Iterator[Feature]:
         task = source.task
         names = self.listed
-        yield self.feature("kind", task.kind, self._why(source))
+        yield self.feature(TaskFeature.KIND, task.kind, self._why(source))
         equations = bool(task.problem.constraints)
         yield self.feature(
-            "equations",
+            TaskFeature.EQUATIONS,
             equations,
             "constraints are given" if equations else "no constraints",
         )
         time = task.problem.time
         yield self.feature(
-            "time_dependent",
+            TaskFeature.TIME_DEPENDENT,
             time is not None,
             f"time is {time.name}" if time is not None else "no time",
         )
-        yield self.feature("unknowns", len(task.unknowns), names(task.unknowns, _name))
-        varying = task.with_role(Role.VARYING)
-        yield self.feature("varying", len(varying), names(varying, _name))
         yield self.feature(
-            "varying_sets", len(task.varying_sets), names(task.varying_sets)
+            TaskFeature.UNKNOWNS, len(task.unknowns), names(task.unknowns, _name)
         )
-        yield self.feature("observed", len(task.observed), names(task.observed, _name))
+        varying = task.with_role(Role.VARYING)
+        yield self.feature(TaskFeature.VARYING, len(varying), names(varying, _name))
+        yield self.feature(
+            TaskFeature.VARYING_SETS, len(task.varying_sets), names(task.varying_sets)
+        )
+        yield self.feature(
+            TaskFeature.OBSERVED, len(task.observed), names(task.observed, _name)
+        )
+        noisy = [f for f, data in task.data.items() if data.noisy]
+        yield self.feature(
+            TaskFeature.NOISY,
+            bool(noisy),
+            f"noisy data of {names(noisy, _name)}" if noisy else "no noisy data",
+        )
         modes = source.ctx.training_modes
         yield self.feature(
-            "training_modes",
+            TaskFeature.TRAINING_MODES,
             set(modes.values()),
             "; ".join(f"{u.name}: {m.value}" for u, m in modes.items()),
         )

@@ -13,7 +13,6 @@ from qewton.equations import (
     Partition,
     Problem,
     Restrict,
-    batching,
     div,
     dot,
     grad,
@@ -50,7 +49,9 @@ def fixed_data(s, *without):
 
 
 def entry_of(task, name):
-    return next(e for e in batching(task).entries if e.owner.variable.name == name)
+    return next(
+        e for e in AnalysisContext(task).batching.entries if e.owner.variable.name == name
+    )
 
 
 def test_a_constant_coefficient_is_affine_in_the_operator():
@@ -92,7 +93,7 @@ def test_a_varying_set_is_a_geometry_batch():
     task = problem.task(
         unknown=[s["u"]], fixed=fixed_data(s), varying={s["omega"]: "moving"}
     )
-    (entry,) = batching(task).entries
+    (entry,) = AnalysisContext(task).batching.entries
     assert entry.mode is BatchMode.GEOMETRY
     assert entry.owner == s["omega"]
     assert [u.variable.name for u in entry.reaches] == ["u"]
@@ -101,8 +102,8 @@ def test_a_varying_set_is_a_geometry_batch():
 def test_a_task_without_varying_data_has_no_batching():
     problem, s = poisson()
     task = problem.task(unknown=[s["u"]], fixed=fixed_data(s))
-    assert not batching(task)
-    assert str(batching(task)) == "no batch axes"
+    assert not AnalysisContext(task).batching
+    assert str(AnalysisContext(task).batching) == "no batch axes"
 
 
 def test_report_has_a_batching_section_only_for_batched_tasks():

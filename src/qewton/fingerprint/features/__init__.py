@@ -9,6 +9,13 @@ layout of its data.
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature, FeatureError, FeatureKind
 from qewton.fingerprint.features.fingerprint import Fingerprint
+from qewton.fingerprint.features.names import (
+    DataFeature,
+    EquationFeature,
+    FeatureName,
+    GeometryFeature,
+    TaskFeature,
+)
 from qewton.fingerprint.features.source import FingerprintSource, Needs
 
 # The built-in extractors, registered in this order.
@@ -23,6 +30,11 @@ __all__ = [
     "FeatureKind",
     "FeatureExtractor",
     "Fingerprint",
+    "FeatureName",
+    "TaskFeature",
+    "EquationFeature",
+    "GeometryFeature",
+    "DataFeature",
     "FingerprintSource",
     "Needs",
     "TaskFeatures",

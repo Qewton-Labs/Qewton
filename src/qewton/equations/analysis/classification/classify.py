@@ -5,7 +5,7 @@
     result.blocks_of(PdeType.PARABOLIC)
     print(result)
 
-The result holds typed findings (see `facts.py`): the type of each bulk equation
+The result holds typed findings (see `findings.py`): the type of each bulk equation
 (`EquationType`), the relation of each inequality (`Inequality`), the type of each
 coupled block (`BlockType`), the kind of each condition that is not a bulk equation
 (`ConditionData`), the condition counts (`ConditionCount`), and a first guess of the
@@ -13,7 +13,7 @@ function space of each unknown (`SpaceGuess`). Missing or surplus conditions are
 warnings in `diagnostics`.
 
 Code that uses the result reads the typed fields and the query methods; the display
-interface of the findings (`rule`, `subject`, `value`) is for reports.
+interface of the findings (`subject`, `value`, `why`) is for reports.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from qewton.equations.analysis.classification.equations import (
     equation_types,
     relations,
 )
-from qewton.equations.analysis.classification.facts import Finding
+from qewton.equations.analysis.classification.findings import Finding
 from qewton.equations.analysis.classification.rows import Row
 from qewton.equations.analysis.classification.spaces import (
     FunctionSpace,

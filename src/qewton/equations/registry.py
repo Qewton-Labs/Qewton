@@ -2,14 +2,14 @@
 
 A family is a direct subclass that holds the registry:
 
-    class Rule(Registered):
-        registry: ClassVar[dict[str, type[Rule]]] = {}
+    class Approach(Registered):
+        registry: ClassVar[dict[str, type[Approach]]] = {}
 
 Every further subclass is registered under its class name when it is defined, after
 `_validate` checks it. `register=False` keeps a class out, e.g. a base class that
 subclasses fill in:
 
-    class BlockTypeRule(Rule, register=False): ...
+    class NeuralApproach(Approach, register=False): ...
 
 A class registered again under its name from the same module (a re-run notebook
 cell) replaces the earlier one. A subclass of a registered class replaces that

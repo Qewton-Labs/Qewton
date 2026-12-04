@@ -12,7 +12,7 @@ from qewton.equations import (
     lap,
 )
 from qewton.equations.model.shapes import infer_shapes
-from qewton.equations.analysis.context import signatures
+from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.expr.ops import ShapeError
 from qewton.equations.printing.text import pretty
 
@@ -131,7 +131,7 @@ class TestInference:
 class TestAnalyses:
     def test_symbols_inside_a_component_are_found(self):
         problem = Problem(constraints=[Eq(v[0], f).on(Omega)])
-        assert set(signatures(problem.task()).table) == {v, f}
+        assert set(AnalysisContext(problem.task()).signatures.table) == {v, f}
 
     def test_linearity_passes_through(self):
         assert v[0].linearity(frozenset({v})) == "linear"

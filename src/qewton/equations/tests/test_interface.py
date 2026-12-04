@@ -14,7 +14,6 @@ from qewton.equations import (
     Partition,
     PdeType,
     Problem,
-    classify,
     jump,
     lap,
     trace,
@@ -68,23 +67,23 @@ def test_transmission_problem_is_valid_and_prints_its_interface():
 
 
 def test_transmission_is_classified_with_interface_conditions():
-    result = classify(unknown_task(transmission()))
+    result = AnalysisContext(unknown_task(transmission())).classification
     assert result.pde_types == {PdeType.ELLIPTIC}
     assert [f.value for f in result.conditions] == [
         ConditionKind.INTERFACE_VALUE,
         ConditionKind.INTERFACE_FLUX,
         ConditionKind.DIRICHLET,
     ]
-    interface = [f for f in result.counts if f.rule == "interface_count"]
+    interface = [f for f in result.counts if f.scope.on_interface]
     assert [f.value for f in interface] == [(1, 1), (1, 1)]
-    assert not [d for d in result.diagnostics if d.severity.value == "warning"]
+    assert not [d for d in result.diagnostics if d.severity is Severity.WARNING]
 
 
 def test_missing_flux_condition_is_a_warning():
     problem = transmission()
     kept = tuple(c for i, c in enumerate(problem.constraints) if i != 3)
     broken = Problem(kept, problem.partitions, interfaces=problem.interfaces)
-    result = classify(unknown_task(broken))
+    result = AnalysisContext(unknown_task(broken)).classification
     messages = [str(d) for d in result.diagnostics]
     assert any("interface flux" in m and "0 given, 1 needed" in m for m in messages)
 

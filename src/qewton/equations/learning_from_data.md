@@ -11,7 +11,7 @@
 - Placing samples at the points of a discrete geometry (grid, mesh nodes, point cloud), through `on=` or the sets of the equations.
 - Data of any function as `FunctionData(value, on, noisy)`, given with the task or later with `task.set_data`.
 - Checks when data is given (a TaskError): one number of samples for all functions, readable shapes; a match with the geometry's points is checked by the analysis.
-- Suggestions with reasons: FNO, POD, DeepONet, graph and transformer operators, regression, field encoders, few samples, streaming.
+- Features of the data layout for `qewton.fingerprint` (samples, bytes, grids or points, fixed or placed points), which the approaches check.
 
 ## Still open
 
@@ -21,4 +21,5 @@
 - Facts the shapes cannot tell: whether a grid is evenly spaced (FNO), and the output shape of a function that does not declare one (taken as scalar).
 - Datasets that give several functions per index, e.g. (input, output) pairs: for now one sequence per function.
 - Reading file formats and folder layouts: left to the user's loader.
-- Connecting the suggestions to models and training in qewton: train/test split, normalization, the actual training loop.
+- Approaches for FNO, POD, graph and transformer operators, regression and field encoders (`qewton.fingerprint`; the old rules are listed in its README).
+- Connecting the approaches to training in qewton: train/test split, normalization, the actual training loop.

@@ -4,7 +4,7 @@
 equation with the unknown it determines; `traces.py` reads which traces of an unknown
 a condition fixes; `equations.py`, `conditions.py` and `spaces.py` classify equations,
 conditions and unknowns, and `classify.py` collects their findings (typed records,
-see `facts.py`) into a `Classification`.
+see `findings.py`) into a `Classification`.
 """
 
 from qewton.equations.analysis.classification.classify import Classification
@@ -22,7 +22,7 @@ from qewton.equations.analysis.classification.equations import (
     Inequality,
     PdeType,
 )
-from qewton.equations.analysis.classification.facts import Fact, Finding, FindingKind
+from qewton.equations.analysis.classification.findings import Finding
 from qewton.equations.analysis.classification.spaces import FunctionSpace, SpaceGuess
 
 __all__ = [
@@ -34,9 +34,7 @@ __all__ = [
     "Count",
     "CountScope",
     "EquationType",
-    "Fact",
     "Finding",
-    "FindingKind",
     "FunctionSpace",
     "Inequality",
     "PdeType",

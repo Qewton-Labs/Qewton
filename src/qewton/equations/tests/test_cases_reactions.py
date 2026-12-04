@@ -307,7 +307,6 @@ class TestMassAction:
             assert Linearity.LINEAR in by_term.values()  # ∂ₜ and diffusion
         assert all(s.linearity is not Linearity.NONLINEAR for s in ctx.splits[3:])
         assert weak_form(case.task).linearity is Linearity.NONLINEAR
-        assert any("Newton" in s.method for s in ctx.suggestions)
 
     @pytest.mark.parametrize(
         "initial, expected",

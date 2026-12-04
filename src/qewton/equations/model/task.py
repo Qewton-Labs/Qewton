@@ -33,7 +33,7 @@ from qewton.equations.model.layout import PointLayout, ShapeReader, UnreadableSh
 from qewton.equations.model.ranges import Range
 from qewton.equations.model.samples import Samples
 from qewton.equations.model.shapes import infer_shapes
-from qewton.equations.numbers import is_real
+from qewton.equations.scalars import is_real
 from qewton.geometries.base import DiscreteGeometry
 
 if TYPE_CHECKING:

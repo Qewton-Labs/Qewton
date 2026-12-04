@@ -62,8 +62,6 @@ Classification
     Gamma_N: (1, 1)  (1 given, 1 needed for u)
   function spaces:
     u: H1  (derivatives left after moving half the equation order to the test function)
-Suggestions
-  continuous Lagrange FEM; CG with multigrid, or a direct solver  <- elliptic block
 Diagnostics
   none"""
 

@@ -14,8 +14,6 @@ is computed twice, and nothing is computed before it is asked for.
 All passes after `normalized` work on the normalized problem, `ctx.problem`. The
 problem as written stays in `ctx.task.problem`.
 
-The functions at the end, such as `classify(task)`, are shortcuts for one result:
-`classify(task)` is `AnalysisContext(task).classification`.
 """
 
 from __future__ import annotations
@@ -59,7 +57,6 @@ from qewton.equations.analysis.structure.structure import (
     build_decoupled_axes,
     split_constraint,
 )
-from qewton.equations.analysis.suggestions.base import Suggestion, suggest
 from qewton.equations.analysis.training import TrainingMode, build_training_modes
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.ops import Linearity
@@ -78,7 +75,6 @@ class Section(str, Enum):
     DATA = "Data"
     BATCHING = "Batching"
     CLASSIFICATION = "Classification"
-    SUGGESTIONS = "Suggestions"
     DIAGNOSTICS = "Diagnostics"
 
 
@@ -228,7 +224,7 @@ class AnalysisContext:  # pylint: disable=too-many-public-methods
         """How each unknown can be learned, from the samples the task has of it."""
         return build_training_modes(self.task, self.signatures)
 
-    # Classify and suggest.
+    # Classify.
 
     @cached_property
     def rows(self) -> tuple[Row, ...]:
@@ -281,19 +277,13 @@ class AnalysisContext:  # pylint: disable=too-many-public-methods
             self.condition_traces,
         )
 
-    @cached_property
-    def suggestions(self) -> tuple[Suggestion, ...]:
-        """The suggestions of every registered rule; see `analysis/suggestions`."""
-        return suggest(self)
-
     def report(self) -> str:
         """A readable summary: the task, signatures, normalized problem, data,
-        batching, classification, suggestions and diagnostics.
+        batching, classification and diagnostics.
 
-        Classification and suggestions are left out if the checks found an error or
-        the task has no unknowns, since both assume a valid problem to solve. A task
-        without equations (a learning task from data alone) has neither a normalized
-        problem nor a classification to show.
+        The classification is left out if the checks found an error or there are no
+        equations or unknowns (see `classifiable`). A task without equations (a
+        learning task from data alone) has no normalized problem to show either.
         """
         equations = bool(self.problem.constraints)
         task = str(self.task).splitlines() or ["(no roles given)"]
@@ -307,12 +297,9 @@ class AnalysisContext:  # pylint: disable=too-many-public-methods
             lines += _section(Section.DATA, str(self.sample_layouts).splitlines())
         if self.batching:
             lines += _section(Section.BATCHING, str(self.batching).splitlines())
-        if self.ok and self.task.unknowns:
-            if self.classifiable:
-                classified = str(self.classification).splitlines()
-                lines += _section(Section.CLASSIFICATION, classified)
-            suggestions = [str(s) for s in self.suggestions]
-            lines += _section(Section.SUGGESTIONS, suggestions or ["none"])
+        if self.classifiable:
+            classified = str(self.classification).splitlines()
+            lines += _section(Section.CLASSIFICATION, classified)
         diagnostics = [str(d) for d in self.diagnostics]
         lines += _section(Section.DIAGNOSTICS, diagnostics or ["none"])
         return "\n".join(lines)
@@ -320,58 +307,3 @@ class AnalysisContext:  # pylint: disable=too-many-public-methods
 
 def _section(title: Section, lines: list[str]) -> list[str]:
     return [title.value] + [f"  {line}" for line in lines]
-
-
-# Shortcuts for a single result.
-
-
-def signatures(task: Task | AnalysisContext) -> Signatures:
-    """The signature of every function of the task's problem."""
-    return AnalysisContext.of(task).signatures
-
-
-def coupling_graph(task: Task | AnalysisContext) -> CouplingGraph:
-    """The scalar coupling graph of the task's normalized problem."""
-    return AnalysisContext.of(task).coupling
-
-
-def split(task: Task | AnalysisContext) -> tuple[Split, ...]:
-    """The operator/source split of every constraint of the normalized problem."""
-    return AnalysisContext.of(task).splits
-
-
-def decoupled_axes(task: Task | AnalysisContext) -> tuple[Variable, ...]:
-    """Axes along which the unknowns have no differential or nonlocal coupling."""
-    return AnalysisContext.of(task).decoupled_axes
-
-
-def inherited_batch_axes(
-    task: Task | AnalysisContext,
-) -> dict[FunctionSymbol, tuple[Variable, ...]]:
-    """Batch axes inherited by unknowns coupled to varying functions or sets."""
-    return AnalysisContext.of(task).inherited_batch_axes
-
-
-def batch_placement(task: Task | AnalysisContext) -> tuple[BatchPlacement, ...]:
-    """Where each varying function enters each normalized constraint."""
-    return AnalysisContext.of(task).batch_placement
-
-
-def batching(task: Task | AnalysisContext) -> Batching:
-    """One entry per parameter axis of `task`, ordered by axis name."""
-    return AnalysisContext.of(task).batching
-
-
-def sample_layouts(task: Task | AnalysisContext) -> SampleLayouts:
-    """How the samples of each function of a learning task are laid out."""
-    return AnalysisContext.of(task).sample_layouts
-
-
-def training_modes(task: Task | AnalysisContext) -> dict[FunctionSymbol, TrainingMode]:
-    """The training mode of every unknown."""
-    return AnalysisContext.of(task).training_modes
-
-
-def classify(task: Task | AnalysisContext) -> Classification:
-    """Classify the equations, conditions and unknowns of a task."""
-    return AnalysisContext.of(task).classification

@@ -10,6 +10,7 @@ from qewton.equations.model.layout import PointLayout
 from qewton.equations.geometry.sets import Boundary, Domain, Interface, Part
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
+from qewton.fingerprint.features.names import GeometryFeature
 from qewton.fingerprint.features.source import FingerprintSource
 from qewton.geometries.base import DiscreteGeometry, Geometry
 
@@ -47,25 +48,14 @@ class GeometryFeatures(FeatureExtractor):
     `discretizations` holds a `DomainKind` per spatial domain.
     """
 
-    group = "geometry"
-    produces = (
-        "dim",
-        "domains",
-        "boundary_parts",
-        "subdomains",
-        "interfaces",
-        "periodic",
-        "discretizations",
-        "points.max",
-        "varies",
-    )
+    produces = tuple(GeometryFeature)
 
     def extract(self, source: FingerprintSource) -> Iterator[Feature]:
         problem = source.task.problem
         time = problem.time
         spatial = [c for c in problem.coordinates() if c != time]
         yield self.feature(
-            "dim",
+            GeometryFeature.DIM,
             sum(c.dim for c in spatial),
             self.listed(f"{c.name}: {c.dim}" for c in spatial),
         )
@@ -73,21 +63,25 @@ class GeometryFeatures(FeatureExtractor):
         domains = sorted(
             (s for s in sets if isinstance(s, Domain) and s.ambient != time), key=str
         )
-        yield self.feature("domains", len(domains), self.listed(domains))
+        yield self.feature(GeometryFeature.DOMAINS, len(domains), self.listed(domains))
         boundary = [s for s in sets if isinstance(s, Part) and isinstance(s.of, Boundary)]
-        yield self.feature("boundary_parts", len(boundary), self.listed(boundary))
-        inner = [s for s in sets if isinstance(s, Part) and isinstance(s.of, Domain)]
-        yield self.feature("subdomains", len(inner), self.listed(inner))
-        interfaces = [s for s in sets if isinstance(s, Interface)]
-        yield self.feature("interfaces", len(interfaces), self.listed(interfaces))
         yield self.feature(
-            "periodic",
+            GeometryFeature.BOUNDARY_PARTS, len(boundary), self.listed(boundary)
+        )
+        inner = [s for s in sets if isinstance(s, Part) and isinstance(s.of, Domain)]
+        yield self.feature(GeometryFeature.SUBDOMAINS, len(inner), self.listed(inner))
+        interfaces = [s for s in sets if isinstance(s, Interface)]
+        yield self.feature(
+            GeometryFeature.INTERFACES, len(interfaces), self.listed(interfaces)
+        )
+        yield self.feature(
+            GeometryFeature.PERIODIC,
             bool(problem.periodic),
             f"{len(problem.periodic)} periodic identifications",
         )
         kinds = {str(d): DomainKind.of(d, source.task.meshes) for d in domains}
         yield self.feature(
-            "discretizations",
+            GeometryFeature.DISCRETIZATIONS,
             set(kinds.values()),
             "; ".join(f"{name}: {kind.value}" for name, kind in kinds.items()),
         )
@@ -98,13 +92,13 @@ class GeometryFeatures(FeatureExtractor):
         }
         if points:
             yield self.feature(
-                "points.max",
+                GeometryFeature.POINTS_MAX,
                 max(points.values()),
                 "; ".join(f"{name}: {n}" for name, n in points.items()),
             )
         moving = [s for s in sets if source.task.varies(s)]
         yield self.feature(
-            "varies",
+            GeometryFeature.VARIES,
             bool(moving),
             f"varies: {self.listed(moving)}" if moving else "every set is fixed",
         )

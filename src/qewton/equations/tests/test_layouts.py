@@ -1,4 +1,4 @@
-"""How the samples of a learned mapping are laid out, and what that suggests."""
+"""How the samples of a learned mapping are laid out."""
 
 # pylint: disable=invalid-name  # names mirror the notation: Omega
 import numpy as np
@@ -18,7 +18,6 @@ from qewton.equations import (
     lap,
     learn,
 )
-from qewton.equations.analysis.suggestions import rules
 from qewton.equations.diagnostics import Severity
 from qewton.geometries.base import Structure
 from qewton.geometries.discrete.grid_geometry import GridGeometry
@@ -38,10 +37,6 @@ def context(**arguments):
 
 def layout(function, **arguments):
     return context(**arguments).sample_layouts[function]
-
-
-def methods(ctx):
-    return {s.rule: s for s in ctx.suggestions}
 
 
 def messages(ctx, severity):
@@ -182,82 +177,3 @@ class TestLearn:
         )
         report = ctx.report()
         assert "Data\n  f: 3 samples, a 8 × 8 grid" in report
-
-
-class TestSuggestions:
-    def test_fields_on_a_grid(self):
-        found = methods(
-            context(
-                inputs={f: np.zeros((500, 64, 64))},
-                outputs={u: np.zeros((500, 64, 64, 2))},
-            )
-        )
-        assert "a 64 × 64 grid" in found["FourierNeuralOperator"].why
-        assert "the same in every sample" in found["PodRegression"].why
-        assert {"FewSamples", "GraphOperator", "SupervisedSurrogate"}.isdisjoint(found)
-
-    def test_grids_of_several_resolutions(self):
-        data = [np.zeros((n, n)) for n in (32, 64)] * 100
-        found = methods(
-            context(
-                inputs={f: data}, outputs={u: [np.zeros((*d.shape, 2)) for d in data]}
-            )
-        )
-        assert "across resolutions" in found["FourierNeuralOperator"].why
-        assert "PodRegression" not in found and "GraphOperator" in found
-
-    def test_a_parameter_to_a_field_on_a_mesh(self):
-        Omega = domain(unit_square(name="Omega"))
-        found = methods(
-            context(
-                inputs={nu: np.random.rand(40)},
-                outputs={u: np.zeros((40, 4, 2))},
-                on={u: Omega},
-            )
-        )
-        assert "mesh nodes of Omega" in found["GraphOperator"].why
-        assert "coordinates" not in found["DeepOperatorNetwork"].why
-        assert "only 40 samples" in found["FewSamples"].why
-        assert "FourierNeuralOperator" not in found
-
-    def test_points_without_positions(self):
-        found = methods(
-            context(inputs={nu: np.random.rand(200)}, outputs={u: np.zeros((200, 50, 2))})
-        )
-        assert "if the same in every sample" in found["PodRegression"].why
-        assert "learn(on=...)" in found["DeepOperatorNetwork"].why
-
-    def test_values_to_values(self):
-        q = FunctionSymbol(Variable("q", dim=1), None)
-        found = methods(
-            context(inputs={nu: np.random.rand(200)}, outputs={q: np.random.rand(200)})
-        )
-        assert set(found) == {"ValueRegression"}
-
-    def test_a_field_to_values(self):
-        q = FunctionSymbol(Variable("q", dim=1), None)
-        found = methods(
-            context(inputs={f: np.zeros((200, 16, 16))}, outputs={q: np.zeros(200)})
-        )
-        assert set(found) == {"FieldEncoder"}
-        assert "from f: a 16 × 16 grid" in found["FieldEncoder"].why
-
-    def test_data_read_on_access_is_streamed(self, tmp_path):
-        np.save(tmp_path / "u.npy", np.zeros((200, 8, 8, 2)))
-        stored = np.load(tmp_path / "u.npy", mmap_mode="r")
-        found = methods(context(inputs={f: stored[..., 0]}, outputs={u: stored}))
-        assert found["StreamedTraining"].why == "f, u: read on access"
-
-    def test_large_data_is_streamed(self, monkeypatch):
-        monkeypatch.setattr(rules, "LARGE_DATA", 1000)
-        found = methods(
-            context(
-                inputs={f: np.zeros((200, 8, 8))}, outputs={u: np.zeros((200, 8, 8, 2))}
-            )
-        )
-        assert "GB of samples" in found["StreamedTraining"].why
-
-    def test_without_samples_the_general_method_remains(self):
-        found = methods(context(inputs=[f], outputs=[u]))
-        assert "supervised operator learning" in found["SupervisedSurrogate"].method
-        assert "PodRegression" not in found

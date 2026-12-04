@@ -7,9 +7,8 @@ from qewton.equations import (
     Integral,
     Problem,
     Variable,
-    signatures,
 )
-from qewton.equations.analysis.context import inherited_batch_axes
+from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.fixtures import heat, poisson
 
 
@@ -24,10 +23,10 @@ def test_varying_initial_data_propagates_its_axis_to_the_unknown():
     task = problem.task(
         unknown=[w], varying={w0: np.ones((4, 20))}, fixed={omega: object()}
     )
-    axes = inherited_batch_axes(task)
+    axes = AnalysisContext(task).inherited_batch_axes
 
     assert axes == {w: (task.batch_axes[w0],)}
-    signature = signatures(task)[w]
+    signature = AnalysisContext(task).signatures[w]
     assert signature.inherited_batch == (task.batch_axes[w0],)
     assert "w : x × t × p_w0 →" in str(signature)
     assert "[unknown; inherits p_w0]" in str(signature)
@@ -54,8 +53,11 @@ def test_batches_propagate_transitively_but_not_to_decoupled_unknowns():
         fixed={fixed: np.ones(3), domain: object()},
     )
 
-    assert set(inherited_batch_axes(task)) == {u, v}
-    assert inherited_batch_axes(task)[u] == inherited_batch_axes(task)[v]
+    assert set(AnalysisContext(task).inherited_batch_axes) == {u, v}
+    assert (
+        AnalysisContext(task).inherited_batch_axes[u]
+        == AnalysisContext(task).inherited_batch_axes[v]
+    )
 
 
 def test_varying_domain_batch_reaches_unknown_on_its_boundary():
@@ -68,7 +70,9 @@ def test_varying_domain_batch_reaches_unknown_on_its_boundary():
         varying={omega: object()},
     )
 
-    assert inherited_batch_axes(task)[unknown] == (task.batch_axes[omega],)
+    assert AnalysisContext(task).inherited_batch_axes[unknown] == (
+        task.batch_axes[omega],
+    )
 
 
 def test_moving_partition_part_propagates_to_sibling_constraint():
@@ -81,7 +85,9 @@ def test_moving_partition_part_propagates_to_sibling_constraint():
         varying={gamma_d: "moving split"},
     )
 
-    assert inherited_batch_axes(task)[unknown] == (task.batch_axes[gamma_d],)
+    assert AnalysisContext(task).inherited_batch_axes[unknown] == (
+        task.batch_axes[gamma_d],
+    )
 
 
 def test_varying_set_inside_a_global_integral_seeds_the_batch_axis():
@@ -94,7 +100,9 @@ def test_varying_set_inside_a_global_integral_seeds_the_batch_axis():
     )
     task = integral_problem.task(unknown=[unknown], varying={gamma_d: "moving"})
 
-    assert inherited_batch_axes(task)[unknown] == (task.batch_axes[gamma_d],)
+    assert AnalysisContext(task).inherited_batch_axes[unknown] == (
+        task.batch_axes[gamma_d],
+    )
 
 
 def test_multiple_varying_inputs_are_all_inherited_in_stable_order():
@@ -109,7 +117,7 @@ def test_multiple_varying_inputs_are_all_inherited_in_stable_order():
         fixed={problem.constraints[0].on.factors[0]: object()},
     )
 
-    axes = inherited_batch_axes(task)[w]
+    axes = AnalysisContext(task).inherited_batch_axes[w]
     assert axes == tuple(
         sorted((task.batch_axes[w0], task.batch_axes[f]), key=lambda axis: axis.name)
     )
@@ -130,5 +138,5 @@ def test_a_fixed_set_does_not_inherit_an_unrelated_moving_set_axis():
         fixed={f: 1.0, g: 1.0},
     )
 
-    assert u not in inherited_batch_axes(task)
-    assert inherited_batch_axes(task)[v] == (task.batch_axes[other],)
+    assert u not in AnalysisContext(task).inherited_batch_axes
+    assert AnalysisContext(task).inherited_batch_axes[v] == (task.batch_axes[other],)

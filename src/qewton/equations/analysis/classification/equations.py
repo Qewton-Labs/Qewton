@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from qewton.config.variables import Variable
-from qewton.equations.analysis.classification.facts import Finding, FindingKind
+from qewton.equations.analysis.classification.findings import Finding
 from qewton.equations.analysis.classification.rows import Region, Row
 from qewton.equations.analysis.structure.coupling import CouplingBlock, CouplingGraph
 from qewton.equations.expr.leaves import FunctionSymbol
@@ -47,8 +47,6 @@ class PdeType(Enum):
 class EquationType(Finding):
     """The PDE type of the bulk equation `row`."""
 
-    rule = FindingKind.PDE_TYPE
-
     row: Row
     type: PdeType
     why: str
@@ -69,8 +67,6 @@ class EquationType(Finding):
 @dataclass(frozen=True)
 class Inequality(Finding):
     """The relation of a constraint that is an inequality or a complementarity."""
-
-    rule = FindingKind.RELATION
 
     row: Row
     relation: Relation
@@ -93,8 +89,6 @@ class Inequality(Finding):
 class BlockType(Finding):
     """The type of a strongly coupled block: its `unknowns`, the indices of its
     `equations`, and the `multiplier` that makes it a saddle point, if any."""
-
-    rule = FindingKind.BLOCK_TYPE
 
     unknowns: tuple[FunctionSymbol, ...]
     equations: tuple[int, ...]

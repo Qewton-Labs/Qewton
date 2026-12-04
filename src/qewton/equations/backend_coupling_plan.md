@@ -3,7 +3,7 @@
 Status: draft (2026-11-24). Scope: connecting the symbolic `equations` package to the
 FEM backends (`qewton/backends/fem`) and to the computation graph (`qewton/graphs`),
 including time discretization and repeated solves. Continues milestones M9 and M10
-of [problem_graph_plan.md](problem_graph_plan.md).
+of [architecture.md](architecture.md).
 
 ---
 
@@ -102,7 +102,7 @@ only the source. History, `t` and `Δt` are more symbols to place:
 | varying `ν`, separable (`OPERATOR_AFFINE`) | operator | assemble each `A_q` once; `A(ν) = Σ θ_q(ν) A_q` |
 | nonlinear | everything | Newton each solve |
 
-The first row is what the `SingleFactorization` suggestion recommends; the node makes
+The first row is what a `SOURCE_ONLY` batch mode allows; the node makes
 it happen.
 
 ### 4.3 Looping: a generic `ScanNode`

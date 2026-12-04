@@ -12,9 +12,14 @@ from qewton.equations import (
     fixtures,
     lap,
 )
-from qewton.equations.analysis.context import AnalysisContext, classify
+from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.analysis.classification.conditions import ConditionKind
-from qewton.equations.analysis.classification.equations import PdeType, pde_type
+from qewton.equations.analysis.classification.equations import (
+    EquationType,
+    Inequality,
+    PdeType,
+    pde_type,
+)
 from qewton.equations.analysis.classification.spaces import FunctionSpace
 
 UNKNOWNS = {
@@ -33,7 +38,7 @@ UNKNOWNS = {
 def run(name):
     problem = getattr(fixtures, name)()
     unknown = [s for s in problem.symbols() if s.variable.name in UNKNOWNS[name]]
-    return classify(problem.task(unknown=unknown))
+    return AnalysisContext(problem.task(unknown=unknown)).classification
 
 
 def kinds(facts):
@@ -81,8 +86,8 @@ def test_stokes_equations_and_multiplier():
 
 def test_obstacle_has_a_relation_fact():
     result = run("obstacle")
-    assert [f.rule for f in result.equations] == ["pde_type"]
-    assert [f.rule for f in result.relations] == ["relation"]
+    assert [type(f) for f in result.equations] == [EquationType]
+    assert [type(f) for f in result.relations] == [Inequality]
 
 
 def test_condition_kinds():
@@ -114,7 +119,7 @@ def test_complete_problems_have_balanced_counts(name):
 
 
 def test_wave_needs_two_initial_conditions():
-    initial = [f for f in run("wave").counts if f.rule == "initial_count"]
+    initial = [f for f in run("wave").counts if f.scope is CountScope.INITIAL]
     assert [f.subject for f in initial] == ["w, order 0", "w, order 1"]
 
 
@@ -167,7 +172,7 @@ def test_equations_on_subdomains_are_bulk_equations():
         ),
         partitions=(Partition(omega, (inner, outer)),),
     )
-    result = classify(problem.task(unknown=[u]))
+    result = AnalysisContext(problem.task(unknown=[u])).classification
     assert kinds(result.equations) == [PdeType.ELLIPTIC] * 2
     assert kinds(result.conditions) == [ConditionKind.DIRICHLET]
     assert [f.value for f in result.counts] == [(1, 1)]
@@ -215,4 +220,4 @@ class TestTypedFindings:
         ]
         assert count.value == (2, 2) and count.missing == 1
         assert result.missing_conditions == 1
-        assert count.equations == (2, 3) and count.rule == "boundary_count"
+        assert count.equations == (2, 3) and count.scope is CountScope.BOUNDARY

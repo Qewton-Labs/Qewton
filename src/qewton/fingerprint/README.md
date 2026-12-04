@@ -6,17 +6,125 @@ then proposes **approaches** (FNO, PCA-Net, PINN, FEM, ...), each with a
 **configuration** of hyperparameters that fits the task and the available hardware.
 Every proposal states the features and rules it was derived from.
 
-Status: F1 is implemented (`features/`: `Feature`, `Fingerprint`, `FeatureExtractor`
-and the extractors for task, equations, geometry and data layout). The rest is planned.
+Status: F1 and F2 are implemented: features and fingerprints (`features/`), and
+approaches with their conditions and `recommend` (`approaches/`). Configs, resources
+and the knowledge base are planned.
 
 ```python
-from qewton.fingerprint import Fingerprint
+from qewton.fingerprint import DataFeature, Fingerprint, recommend
 
-fingerprint = Fingerprint.of(task)     # a Task or an AnalysisContext
-print(fingerprint)                     # one line per feature, with its reason
-fingerprint["data.points.fixed"]       # the value of one feature
+fingerprint = Fingerprint.of(task)       # a Task or an AnalysisContext
+print(fingerprint)                       # one line per feature, with its reason
+fingerprint[DataFeature.POINTS_FIXED]    # the value of one feature
 Fingerprint.from_json(fingerprint.to_json()) == fingerprint
+
+print(recommend(task))                   # every approach, ranked, with its reasons
 ```
+
+## Adding an approach
+
+An approach is one class in any module that is imported. It states what it needs
+(`requires`) and when it works well (`prefers`) as conditions on features:
+
+```python
+from qewton.algorithms import PCANet
+from qewton.equations.model.task import TaskKind
+from qewton.fingerprint import (
+    Approach, AtLeast, AtMost, DataFeature, Family, Is, TaskFeature, recommend,
+)
+
+
+class PcaNetApproach(Approach):
+    title = "PCA-Net"
+    family = Family.OPERATOR_LEARNING
+    component = PCANet
+    requires = (
+        Is(TaskFeature.KIND, TaskKind.LEARNED_MAPPING),
+        Is(DataFeature.POINTS_FIXED, True),          # POD needs the same points
+    )
+    prefers = (AtMost(DataFeature.SAMPLES, 5000),)
+
+
+print(recommend(task).of(PcaNetApproach))
+```
+
+Defining the class registers it; `recommend` then assesses it next to the others. A
+fit is UNSUITABLE if a requirement fails, GOOD if every preference holds too, and
+POSSIBLE otherwise; within a fit, more preferences held rank first. Each check says
+why it held or failed, so `print(recommend(task))` explains the ranking.
+
+- Feature names are enums, one per group: `TaskFeature`, `EquationFeature`,
+  `GeometryFeature`, `DataFeature` (`features/names.py`).
+- Conditions (`approaches/conditions.py`): `Is`, `Has`, `AtLeast`, `AtMost`, `OneOf`,
+  `Includes`, `Excludes`, combined with `&`, `|` and `~` (`AllOf`, `AnyOf`, `Not`).
+  Values may be given as the enums of the analysis (`TaskKind`, `PdeType`, ...). A
+  feature a task does not have (no data, no equations) fails every condition on it.
+- A new kind of condition subclasses `FeatureCondition` (`test` and `describe`) or
+  `Condition` (`check`).
+- A subclass of a registered approach replaces it, e.g. to change the preferences
+  of a built-in one; a class defined again (a re-run notebook cell) replaces itself.
+- Families (`Family`) and fits (`Fit`) are enums; add a family member for a new kind
+  of method.
+
+The built-in approaches are in `approaches/builtin.py`: finite elements, a PINN with
+a fully connected network, a DeepONet from data and a physics-informed DeepONet.
+
+## Knowledge to port
+
+The suggestion rules that `qewton.equations` had before the approaches. Each is
+written as when it applied, in features, and what it proposed; it becomes an
+approach (a method of its own) or, with F3, a config rule of an approach.
+
+| Rule | When | Proposed | Becomes |
+|---|---|---|---|
+| LagrangeFem | `EquationFeature.PDE_TYPES` includes elliptic | continuous Lagrange FEM; CG with multigrid, or a direct solver | config of FiniteElements |
+| MethodOfLines | includes parabolic | method of lines with implicit time stepping (BDF, Crank-Nicolson) | config of FiniteElements |
+| UpwindScheme | includes hyperbolic (transport) | FV or DG with an upwind flux; explicit Runge-Kutta under a CFL limit | approach |
+| WaveTimeStepping | includes hyperbolic (wave) | FEM or DG in space with a symplectic or Newmark time stepper | config of FiniteElements |
+| DispersiveTimeStepping | includes dispersive | implicit, energy-conserving time stepping (Crank-Nicolson, Newmark) | config of FiniteElements |
+| InfSupStablePair | includes saddle point | inf-sup stable pairs (Taylor-Hood); block preconditioner | config of FiniteElements |
+| OdeIntegrator | includes ode | an ODE integrator (implicit for stiff problems) | approach |
+| PointwiseSolve | includes algebraic | a pointwise solve; boundary conditions do not apply | approach |
+| HigherOrderElements | `EquationFeature.MAX_SPACE` is H2 or higher | C1 elements (Argyris, Hermite), C0 interior penalty, or a mixed splitting | config of FiniteElements |
+| Newton | `EquationFeature.LINEAR` is False | Newton (or Picard) iteration | solver config |
+| ActiveSet | `EquationFeature.INEQUALITIES`; `COMPLEMENTARITY` for semismooth Newton | a projection or active-set method | solver config |
+| StationarySolves | time decoupled from the unknowns (no feature yet) | a sequence of stationary solves, one per time | solver config |
+| SingleFactorization | `EquationFeature.BATCH_MODES` includes source only | factor the operator once, solve with many right-hand sides | config of FiniteElements |
+| WarmStartedActiveSet | batch modes include inequality | solve instances in order, warm-starting each active set | solver config |
+| ReducedBasis | batch modes include operator, affine | reduced basis with an offline/online split | approach |
+| EmpiricalInterpolation | batch modes include operator, not separable | empirical interpolation (EIM) or a learned surrogate | approach |
+| ReferenceDomain | batch modes include geometry | pull back to a reference domain, if the topology is fixed | approach |
+| PhysicsInformed | `TaskFeature.TRAINING_MODES` includes physics informed | PINN, VPINN, Deep Ritz (one network over the varying inputs) | PinnWithFcn, PhysicsInformedDeepOnet |
+| HybridTraining | training modes include hybrid | residual loss plus a data misfit on the observed set | approach or loss config |
+| SupervisedSurrogate | training modes include data driven | supervised regression; operator learning when inputs vary | DataDrivenDeepOnet and the data approaches |
+| ValueRegression | inputs and outputs `DataFeature.*_DISCRETIZATIONS` are one value per sample | a Gaussian process, or an MLP for many samples | approach |
+| FieldEncoder | outputs one value per sample, inputs fields | an encoder of the input fields (CNN on a grid, PointNet or GNN), then regression | approach |
+| FourierNeuralOperator | all fields on grids (`DataFeature.*_DISCRETIZATIONS` grid) | FNO or U-Net, if the grid is evenly spaced | approach (`qewton.algorithms.FNO`) |
+| PodRegression | `DataFeature.POINTS_FIXED` | POD of the fields, then regression of the coefficients (PCA-Net, GP) | approach (`qewton.algorithms.PCANet`) |
+| DeepOperatorNetwork | output fields | DeepONet: branch net over the inputs, trunk net over the output points | DataDrivenDeepOnet |
+| GraphOperator | points that vary per sample, or a mesh | graph neural operator or MeshGraphNet; transformer operators for changing point sets | approach |
+| FewSamples | `DataFeature.SAMPLES` below 100 | a Gaussian process or kernel regression (on POD coefficients) | approach or preference |
+| StreamedTraining | `DataFeature.IN_MEMORY` is False, or `DataFeature.BYTES` above 4 GB | mini-batches read from storage, without a copy in memory | training config |
+
+## Adding a feature
+
+A feature is a member of a `FeatureName` enum, produced by an extractor:
+
+```python
+class SpectrumFeature(FeatureName):
+    DECAY = "spectrum.decay"
+
+
+class SpectrumFeatures(FeatureExtractor):
+    produces = tuple(SpectrumFeature)
+    needs = (Needs.SAMPLES,)
+
+    def extract(self, source):
+        yield self.feature(SpectrumFeature.DECAY, 2.5, "energy decays like k^-2.5")
+```
+
+To add a feature to a built-in group, subclass its extractor, add the new names to
+`produces` and yield them after the built-in ones.
 
 ## Pipeline
 
@@ -42,8 +150,8 @@ the analysis directly, so a fingerprint can be stored and compared without the t
 
 ## Components
 
-All extension points are classes. Defining a subclass registers it, as with
-`Rule` in `qewton.equations.analysis.suggestions`.
+All extension points are classes. Defining a subclass registers it (see
+`qewton.equations.registry.Registered`).
 
 ### Feature and Fingerprint
 
@@ -55,40 +163,16 @@ class Fingerprint:        # the features of one task, by name; versioned; to and
 
 ### FeatureExtractor
 
-One subclass per group of features. It declares its group, the names it produces
-within the group, and what it needs (`Needs`: classifiable equations, samples); it is
-skipped when an input is missing. A subclass of a registered extractor replaces it,
-so a built-in group is extended by subclassing it.
-
-```python
-class SpectrumFeatures(FeatureExtractor):
-    group = "spectrum"
-    produces = ("decay", "cutoff_99")
-    needs = (Needs.SAMPLES,)
-
-    def extract(self, source: FingerprintSource) -> Iterator[Feature]:
-        yield self.feature("decay", 2.5, "spectral energy decays like k^-2.5")
-```
-
-A new kind of input is a new `Needs` member naming a `FingerprintSource` property.
+One subclass per group of features (see "Adding a feature"). It declares the feature
+names it produces and what it needs (`Needs`: classifiable equations, samples); it is
+skipped when an input is missing. A new kind of input is a new `Needs` member and an
+entry in `FingerprintSource.has`.
 
 ### Approach
 
-One subclass per method. It names the qewton component that implements it, lists its
-hard requirements and soft preferences as conditions on features, and names its
-configuration class.
-
-```python
-class PcaNetApproach(Approach):
-    family = Family.OPERATOR_LEARNING
-    model = PCANet                       # qewton.algorithms.dl_models.pca_net
-    config = PcaNetConfig
-    requires = (Has("data.outputs.field"), Is("data.points.fixed"))
-    prefers = (Below("data.samples", 1000), Below("data.pod.modes_99", 50))
-```
-
-Conditions are small classes (`Has`, `Is`, `Below`, `Above`, `OneOf`, `AllOf`, ...),
-each able to say why it holds or fails.
+One subclass per method (see "Adding an approach"). It names the qewton component
+that implements it and lists its hard requirements and soft preferences as conditions
+on features; with F3 it also names its configuration class.
 
 ### Config and ConfigRule
 
@@ -145,18 +229,18 @@ points and cells; number of boundary parts; whether the domain varies.
 size in bytes, in memory or read on access, discretization (values, grid, points),
 fixed or varying points, resolution, placement on a geometry.
 
-Implemented (F1), one extractor per group:
+Implemented, one extractor and one enum per group (`features/names.py`):
 
-- `task.*`: kind, equations, time_dependent, unknowns, varying, varying_sets,
-  observed, training_modes;
-- `equations.*`: constraints, pde_types, blocks, coupled, linear, space_order,
-  time_order, nonlocal, inequalities, conditions, condition_kinds,
-  conditions_missing, function_spaces, batch_modes;
-- `geometry.*`: dim, domains, boundary_parts, subdomains, interfaces, periodic,
-  discretizations, points.max, varies;
-- `data.*`: samples, bytes, in_memory, shapes_complete, inputs.discretizations,
-  inputs.field, outputs.discretizations, outputs.field, points.fixed, points.placed,
-  points.min, points.max.
+- `TaskFeature` (`task.*`): kind, equations, time_dependent, unknowns, varying,
+  varying_sets, observed, noisy, training_modes;
+- `EquationFeature` (`equations.*`): constraints, pde_types, blocks, coupled, linear,
+  space_order, time_order, nonlocal, inequalities, complementarity, conditions,
+  condition_kinds, conditions_missing, function_spaces, max_space, batch_modes;
+- `GeometryFeature` (`geometry.*`): dim, domains, boundary_parts, subdomains,
+  interfaces, periodic, discretizations, points.max, varies;
+- `DataFeature` (`data.*`): samples, bytes, in_memory, shapes_complete,
+  inputs.discretizations, inputs.field, outputs.discretizations, outputs.field,
+  points.fixed, points.placed, points.min, points.max.
 
 Counts are plural nouns, booleans adjectives or verbs, sets of categories plural
 `*_types`, `*_kinds` or `discretizations`.
@@ -218,15 +302,15 @@ fingerprint/
 Dependencies: `fingerprint` → `equations` → `data`. Reading samples (`Samples`) is
 data access and moves to `qewton.data`. Checking that samples fit a task (shapes
 against functions and geometries) stays in `qewton.equations`. Features of the data
-and all suggestions move here; `equations` keeps the classification they are read
+and all suggestions live here; `equations` keeps the classification they are read
 from.
 
 ## Order of work
 
 | # | Content | Done when |
 |---|---|---|
-| F1 | `Feature`, `Fingerprint`, `FeatureExtractor`; extractors for task, equations, geometry and data layout | the fingerprint of every equations fixture serializes to JSON and back |
-| F2 | `Approach`, conditions, `HeuristicRecommender`; the current suggestion rules as approaches | the current suggestions come out as proposals, with the same reasons |
+| F1 | `Feature`, `Fingerprint`, `FeatureExtractor`; extractors for task, equations, geometry and data layout — done | the fingerprint of every equations fixture serializes to JSON and back |
+| F2 | `Approach`, conditions, `recommend`; first approaches (FEM, PINN, DeepONet from data, physics-informed DeepONet) — done | approaches are ranked with their reasons; adding one is one class |
 | F3 | `Config`, `ConfigRule` with `HyperParameter` values; configs for PCA-Net, FNO, DeepONet | a proposal's config builds the model and runs one batch |
 | F4 | Measures on samples: POD and Fourier spectra, value ranges, noise, linearity, correlation length, smoothness, data sufficiency | features from dummy data with known properties come out as expected; too little data is reported |
 | F5 | `Resources`, memory estimates, fitting | proposals respect a given memory limit |

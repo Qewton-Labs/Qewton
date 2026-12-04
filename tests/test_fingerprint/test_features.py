@@ -14,8 +14,11 @@ from qewton.fingerprint import (
     FeatureError,
     FeatureExtractor,
     FeatureKind,
+    FeatureName,
     Fingerprint,
     Needs,
+    TaskFeature,
+    TaskFeatures,
 )
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
@@ -142,29 +145,39 @@ def fixture_registry():
     FeatureExtractor.registry.update(saved)
 
 
+class CountFeature(FeatureName):
+    CONSTRAINTS = "count.constraints"
+
+
+class ExampleFeature(FeatureName):
+    ONE = "example.one"
+    OTHER = "example.other"
+
+
 class TestExtractor:
     def test_defining_an_extractor_registers_it(self, registry):
         class CountFeatures(FeatureExtractor):
-            group = "count"
-            produces = ("constraints",)
+            produces = tuple(CountFeature)
 
             def extract(self, source):
-                yield self.feature("constraints", len(source.task.problem.constraints))
+                yield self.feature(
+                    CountFeature.CONSTRAINTS, len(source.task.problem.constraints)
+                )
 
         assert registry["CountFeatures"] is CountFeatures
+        assert fingerprint_of("poisson")[CountFeature.CONSTRAINTS] == 3
         assert fingerprint_of("poisson")["count.constraints"] == 3
 
     def test_only_the_chosen_extractors_run(self):
         class Only(FeatureExtractor, register=False):
-            group = "only"
-            produces = ("one",)
+            produces = (ExampleFeature.ONE,)
 
             def extract(self, source):
-                yield self.feature("one", 1)
+                yield self.feature(ExampleFeature.ONE, 1)
 
         problem = fixtures.poisson()
         task = problem.task(unknown=by_name(problem, "u"))
-        assert Fingerprint.of(task, extractors=[Only]).names == ("only.one",)
+        assert Fingerprint.of(task, extractors=[Only]).names == ("example.one",)
 
     @pytest.mark.usefixtures("registry")
     def test_names_cannot_be_taken_twice(self):
@@ -172,16 +185,14 @@ class TestExtractor:
 
             # pylint: disable-next=unused-variable,abstract-method
             class Clash(FeatureExtractor):
-                group = "task"
-                produces = ("kind",)
+                produces = (TaskFeature.KIND,)
 
     def test_undeclared_features_are_refused(self):
         class Sloppy(FeatureExtractor, register=False):
-            group = "sloppy"
-            produces = ("declared",)
+            produces = (ExampleFeature.ONE,)
 
             def extract(self, source):
-                yield self.feature("other", 1)
+                yield self.feature(ExampleFeature.OTHER, 1)
 
         problem = fixtures.poisson()
         with pytest.raises(FeatureError, match="add it to `produces`"):
@@ -191,24 +202,23 @@ class TestExtractor:
 
     def test_an_extractor_without_its_inputs_is_skipped(self):
         class NeedsData(FeatureExtractor, register=False):
-            group = "needs"
-            produces = ("one",)
+            produces = (ExampleFeature.ONE,)
             needs = (Needs.SAMPLES,)
 
             def extract(self, source):
-                yield self.feature("one", 1)
+                yield self.feature(ExampleFeature.ONE, 1)
 
         problem = fixtures.poisson()
         task = problem.task(unknown=by_name(problem, "u"))
         assert not Fingerprint.of(task, extractors=[NeedsData])
 
     @pytest.mark.usefixtures("registry")
-    def test_a_group_is_required(self):
-        with pytest.raises(FeatureError, match="needs a `group`"):
+    def test_names_must_be_feature_names(self):
+        with pytest.raises(FeatureError, match="members of a FeatureName enum"):
 
             # pylint: disable-next=unused-variable,abstract-method
-            class Nameless(FeatureExtractor):
-                produces = ("one",)
+            class Stringly(FeatureExtractor):
+                produces = ("example.one",)
 
 
 class TestFixtures:
@@ -368,19 +378,18 @@ class TestConsistency:
 
     def test_a_subclass_extends_a_built_in_extractor(self, registry):
         class MoreTask(FeatureExtractor.registry["TaskFeatures"]):
-            produces = FeatureExtractor.registry["TaskFeatures"].produces + ("extra",)
+            produces = TaskFeatures.produces + (ExampleFeature.ONE,)
 
             def extract(self, source):
                 yield from super().extract(source)
-                yield self.feature("extra", 1)
+                yield self.feature(ExampleFeature.ONE, 1)
 
         assert "TaskFeatures" not in registry and registry["MoreTask"] is MoreTask
-        assert fingerprint_of("poisson")["task.extra"] == 1
+        assert fingerprint_of("poisson")[ExampleFeature.ONE] == 1
 
     def test_an_extractor_cannot_forge_another_group(self):
         class Forger(FeatureExtractor, register=False):
-            group = "forger"
-            produces = ("one",)
+            produces = (ExampleFeature.ONE,)
 
             def extract(self, source):
                 yield Feature.of("task.kind", "forged")

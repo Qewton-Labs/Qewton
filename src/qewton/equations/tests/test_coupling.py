@@ -1,5 +1,5 @@
 from qewton.equations import Domain, Eq, FunctionSymbol, Problem, Variable
-from qewton.equations.analysis.context import coupling_graph
+from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.fixtures import poisson, stokes
 
 
@@ -10,7 +10,7 @@ def _named(problem, name):
 def test_stokes_has_a_full_matching_and_one_saddle_point_block():
     problem = stokes()
     task = problem.task(unknown=[_named(problem, "u"), _named(problem, "p")])
-    graph = coupling_graph(task)
+    graph = AnalysisContext(task).coupling
 
     assert len(graph.equations) == 3
     assert len(graph.unknowns) == 3
@@ -25,7 +25,7 @@ def test_stokes_has_a_full_matching_and_one_saddle_point_block():
 def test_vector_equations_connect_conservatively_to_unknown_components():
     problem = stokes()
     task = problem.task(unknown=[_named(problem, "u"), _named(problem, "p")])
-    graph = coupling_graph(task)
+    graph = AnalysisContext(task).coupling
     momentum_edges = [edge for edge in graph.edges if edge[0].constraint == 0]
 
     assert len(momentum_edges) == 6
@@ -36,7 +36,7 @@ def test_vector_equations_connect_conservatively_to_unknown_components():
 def test_underdetermined_poisson_reports_unmatched_equations():
     problem = poisson()
     task = problem.task(unknown=[_named(problem, "u")])
-    graph = coupling_graph(task)
+    graph = AnalysisContext(task).coupling
 
     assert len(graph.equations) == 3
     assert len(graph.unknowns) == 1
@@ -54,7 +54,7 @@ def test_triangular_system_reports_blocks_in_dependency_order():
     f = FunctionSymbol(Variable("f", dim=1), x)
     g = FunctionSymbol(Variable("g", dim=1), x)
     problem = Problem(constraints=(Eq(u, f).on(domain), Eq(u + v, g).on(domain)))
-    graph = coupling_graph(problem.task(unknown=[u, v]))
+    graph = AnalysisContext(problem.task(unknown=[u, v])).coupling
 
     assert graph.has_full_matching
     assert [
@@ -66,7 +66,7 @@ def test_triangular_system_reports_blocks_in_dependency_order():
 def test_a_problem_without_unknowns_leaves_all_equations_unmatched():
     problem = stokes()
     task = problem.task(unknown=[])
-    graph = coupling_graph(task)
+    graph = AnalysisContext(task).coupling
 
     assert not graph.matching
     assert len(graph.unmatched_equations) == 3

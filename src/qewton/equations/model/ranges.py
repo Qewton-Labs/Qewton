@@ -15,7 +15,7 @@ from enum import Enum
 
 import numpy as np
 
-from qewton.equations.numbers import is_real
+from qewton.equations.scalars import is_real
 
 
 class Scale(str, Enum):

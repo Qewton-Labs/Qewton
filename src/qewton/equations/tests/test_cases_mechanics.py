@@ -50,7 +50,7 @@ from qewton.equations import (
     transpose,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import ConditionKind
+from qewton.equations.analysis.classification.conditions import ConditionKind, CountScope
 from qewton.equations.analysis.classification.equations import PdeType
 from qewton.equations.analysis.structure.batching import BatchMode
 from qewton.equations.diagnostics import Severity
@@ -775,7 +775,7 @@ def test_quasi_static_loading_in_time_is_elliptic():
     problem = body.problem(body.balance(), body.clamp(body.boundary))
     classification, weak = body.analyse(problem)
     assert classification.pde_types == {PdeType.ELLIPTIC}
-    assert not [f for f in classification.counts if f.rule == "initial_count"]
+    assert not [f for f in classification.counts if f.scope is CountScope.INITIAL]
     assert form(weak) == Counter(body.bulk_terms())
 
 

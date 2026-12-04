@@ -1,38 +1,51 @@
-"""Fingerprints of tasks: named, typed features read from a task's analysis, stored as
-JSON. Recommendations built on them are planned; see README.md.
+"""Fingerprints of tasks and the approaches recommended for them.
 
-    from qewton.fingerprint import Fingerprint
+    from qewton.fingerprint import Fingerprint, recommend
 
-    fingerprint = Fingerprint.of(task)
-    print(fingerprint)
+    fingerprint = Fingerprint.of(task)    # named, typed features, stored as JSON
+    print(recommend(task))                # every approach, ranked, with its reasons
+
+See README.md for how to add features and approaches.
 """
 
+from qewton.fingerprint import approaches
+from qewton.fingerprint.approaches import *  # noqa: F401,F403  # pylint: disable=wildcard-import,unused-wildcard-import
 from qewton.fingerprint.features import (
+    DataFeature,
     DataLayoutFeatures,
     DomainKind,
+    EquationFeature,
     EquationFeatures,
     Feature,
     FeatureError,
     FeatureExtractor,
     FeatureKind,
+    FeatureName,
     Fingerprint,
     FingerprintSource,
+    GeometryFeature,
     GeometryFeatures,
     Needs,
+    TaskFeature,
     TaskFeatures,
 )
 
-__all__ = [
+__all__ = list(approaches.__all__) + [
+    "DataFeature",
     "DataLayoutFeatures",
     "DomainKind",
+    "EquationFeature",
     "EquationFeatures",
     "Feature",
     "FeatureError",
     "FeatureExtractor",
     "FeatureKind",
+    "FeatureName",
     "Fingerprint",
     "FingerprintSource",
+    "GeometryFeature",
     "GeometryFeatures",
     "Needs",
+    "TaskFeature",
     "TaskFeatures",
 ]

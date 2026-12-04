@@ -2,7 +2,7 @@
 
 Variational inequalities are not compiled yet: `weak_form` reports every inequality
 or complementarity constraint as an error. These tests check that the analysis of such
-problems is complete and correct (validation, classification, structure, suggestions,
+problems is complete and correct (validation, classification, structure,
 report), that the equality parts of the problem still compile to the right weak form,
 and that no inequality is silently dropped or silently used as an equality.
 
@@ -14,6 +14,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    BatchMode,
     AnalysisContext,
     Boundary,
     Complementary,
@@ -107,10 +108,6 @@ def relations(ctx):
 
 def spaces(mapping):
     return {s.variable.name: space for s, space in mapping.items()}
-
-
-def methods(ctx):
-    return [s.method for s in ctx.suggestions]
 
 
 def messages(diagnostics, severity):
@@ -399,13 +396,9 @@ class TestEllipticObstacle:
         assert not messages(result.diagnostics, Severity.WARNING)
 
     @pytest.mark.parametrize("operator, order, form", OBSTACLES)
-    def test_suggestions(self, operator, order, form):
+    def test_only_k_of_u_makes_the_operator_nonlinear(self, operator, order, form):
         ctx, _ = analyse(obstacle_with(operator, order=order, form=form), u)
-        found = methods(ctx)
-        assert "active-set or semismooth Newton" in found
-        # Only k(u) makes the operator itself nonlinear.
-        newton = "Newton (or Picard) iteration" in found
-        assert newton is (operator is minus_div_k_u)
+        assert ctx.nonlinear is (operator is minus_div_k_u)
 
     @pytest.mark.parametrize("operator, order, form", OBSTACLES)
     def test_weak_form_is_a_clear_error(self, operator, order, form):
@@ -463,8 +456,6 @@ class TestOrientation:
         row = ctx.problem.constraints[1]
         assert (row.rel, str(row)) == (relation, text)
         assert relations(ctx) == [relation]
-        # A bound without a complementarity is a projection problem.
-        assert "a projection or active-set method" in methods(ctx)
         # The equality compiles: ∫ ∇u·∇v - ∫ f v; the bound is reported.
         assert residual_text(weak, "v_u") == (
             "F[v_u] = + ∫ inner(∇_x u, ∇_x v_u) dx - ∫ inner(f, v_u) dx = 0"
@@ -514,7 +505,6 @@ class TestTwoSidedObstacle:
             "lambda_hi": FunctionSpace.L2,
         }
         assert counts(ctx) == {"∂Omega": (1, 1)}
-        assert "active-set or semismooth Newton" in methods(ctx)
 
     def test_bounds_on_both_sides(self):
         problem = Problem(
@@ -546,10 +536,7 @@ class TestAmericanOption:
         assert counts(ctx) == {"∂Omega": (1, 1), "w, order 0": (1, 1)}
         assert spaces(result.space_of) == {"w": FunctionSpace.H1}
         assert not messages(result.diagnostics, Severity.WARNING)
-        found = methods(ctx)
-        assert any("method of lines" in m for m in found)
-        assert "active-set or semismooth Newton" in found
-        assert ("Newton (or Picard) iteration" in found) is (coefficient == "w")
+        assert ctx.nonlinear is (coefficient == "w")
 
     @pytest.mark.parametrize("coefficient", ["constant", "x, t", "w"])
     def test_weak_form_keeps_the_initial_and_essential_data(self, coefficient):
@@ -667,10 +654,9 @@ class TestScalarContact:
     @pytest.mark.parametrize(
         "name", ["signorini", "thin obstacle", "signorini expanded", "flux bound"]
     )
-    def test_contact_rows_are_relations_and_get_an_active_set_method(self, name):
+    def test_contact_rows_are_relations(self, name):
         ctx, _ = analyse(scalar_contact(SCALAR_CONTACTS[name]), u)
         assert relations(ctx)
-        assert any("active-set" in m for m in methods(ctx))
 
 
 # Elastic Signorini contact and friction -----------------------------------------------
@@ -729,11 +715,10 @@ class TestElasticContact:
         assert_every_inequality_is_an_error(ctx, weak)
 
     @pytest.mark.parametrize("name", list(ELASTIC_CONTACTS))
-    def test_contact_gets_an_active_set_method(self, name):
+    def test_contact_rows_are_relations(self, name):
         problem, displacement = elastic_contact(ELASTIC_CONTACTS[name])
         ctx, _ = analyse(problem, displacement)
         assert relations(ctx)
-        assert any("active-set" in m for m in methods(ctx))
 
     @pytest.mark.parametrize("name", ["tresca", "coulomb"])
     def test_friction_is_analysed_but_not_compiled(self, name):
@@ -761,7 +746,6 @@ class TestYieldCondition:
             "gamma": FunctionSpace.L2,
         }
         assert counts(ctx) == {"∂Omega": (2, 2)}
-        assert "active-set or semismooth Newton" in methods(ctx)
         # Only the equilibrium equation is compiled; the yield row is an error.
         assert [r.test.variable.name for r in weak.residuals] == ["v_u"]
         assert_every_inequality_is_an_error(ctx, weak)
@@ -772,7 +756,6 @@ class TestYieldCondition:
         assert relations(ctx) == [Relation.LE]
         # The yield function is quadratic in grad u.
         assert ctx.nonlinear
-        assert "a projection or active-set method" in methods(ctx)
         assert_every_inequality_is_an_error(ctx, weak)
 
 
@@ -834,7 +817,8 @@ class TestStateConstraint:
             )
         ctx, _ = analyse(problem, unknown, varying={Y_MAX: np.ones(5)})
         assert ctx.ok
-        assert not any("factor the operator once" in m for m in methods(ctx))
+        (entry,) = ctx.batching.entries
+        assert entry.mode is BatchMode.INEQUALITY
 
 
 # No pass crashes ----------------------------------------------------------------------
@@ -865,7 +849,7 @@ def test_report_runs_and_shows_the_classification(problem, names):
     ctx = AnalysisContext(problem.task(unknown=named(problem, *names)))
     report = ctx.report()
     assert ctx.ok
-    for section in ("Task", "Signatures", "Normalized", "Classification", "Suggestions"):
+    for section in ("Task", "Signatures", "Normalized", "Classification"):
         assert f"\n{section}\n" in f"\n{report}"
     assert "⊥" in report or "≤" in report or "≥" in report
 

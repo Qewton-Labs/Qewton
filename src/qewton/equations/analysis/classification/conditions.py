@@ -56,7 +56,7 @@ from functools import cached_property
 from typing import NamedTuple
 
 from qewton.config.variables import Variable
-from qewton.equations.analysis.classification.facts import Finding, FindingKind
+from qewton.equations.analysis.classification.findings import Finding
 from qewton.equations.analysis.classification.rows import Region, Row
 from qewton.equations.analysis.classification.spaces import FunctionSpace, SpaceKind
 from qewton.equations.analysis.classification.traces import (
@@ -110,8 +110,6 @@ class ConditionData(Finding):
     not an equality condition.
     """
 
-    rule = FindingKind.CONDITION
-
     row: Row
     traces: ConditionTraces
     kind: ConditionKind
@@ -164,6 +162,15 @@ class CountScope(Enum):
     INTERFACE = "conditions"
     INITIAL = "initial"
 
+    @property
+    def on_interface(self) -> bool:
+        """Whether the count is of conditions on an interface."""
+        return self in (
+            CountScope.INTERFACE_VALUE,
+            CountScope.INTERFACE_FLUX,
+            CountScope.INTERFACE,
+        )
+
 
 @dataclass(frozen=True)
 class UnknownCount:
@@ -202,10 +209,6 @@ class ConditionCount(Finding):
     order: int | None = None
 
     @property
-    def rule(self) -> FindingKind:  # type: ignore[override]
-        return _COUNT_KINDS.get(self.scope, FindingKind.INTERFACE_COUNT)
-
-    @property
     def given(self) -> int:
         return sum(c.given for c in self.per_unknown)
 
@@ -234,12 +237,6 @@ class ConditionCount(Finding):
     @property
     def constraints(self) -> tuple[int, ...]:
         return self.equations
-
-
-_COUNT_KINDS = {
-    CountScope.BOUNDARY: FindingKind.BOUNDARY_COUNT,
-    CountScope.INITIAL: FindingKind.INITIAL_COUNT,
-}
 
 
 def spatial_dim(symbol: FunctionSymbol, time: Variable | None) -> int:

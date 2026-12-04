@@ -7,7 +7,7 @@ no expression, so there is no derivative, integral or shift along it, and the
 instances can always be solved independently.
 
 The mode only describes the structure. What to do with it, such as factoring the
-operator once, is decided by the suggestion rules.
+operator once, is decided by the approaches of `qewton.fingerprint`.
 """
 
 from __future__ import annotations

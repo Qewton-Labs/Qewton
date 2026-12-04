@@ -36,7 +36,7 @@ from qewton.equations import (
     shift,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import ConditionKind
+from qewton.equations.analysis.classification.conditions import ConditionKind, CountScope
 from qewton.equations.analysis.classification.equations import PdeType
 from qewton.equations.diagnostics import Severity
 from qewton.equations.expr.ops import Linearity
@@ -78,8 +78,8 @@ def condition_kinds(ctx):
     return [f.value for f in ctx.classification.conditions]
 
 
-def count_values(ctx, rule=None):
-    return [f.value for f in ctx.classification.counts if rule in (None, f.rule)]
+def count_values(ctx, scope=None):
+    return [f.value for f in ctx.classification.counts if scope in (None, f.scope)]
 
 
 def any_message(diagnostics, text, severity=None):
@@ -458,7 +458,7 @@ class TestNonlocalPopulation:
     )
     def test_initial_data_count(self, initial, count, warned):
         ctx = AnalysisContext(population(initial=initial))
-        assert count_values(ctx, "initial_count") == [count]
+        assert count_values(ctx, CountScope.INITIAL) == [count]
         assert any_message(ctx.classification.diagnostics, "u, order 0") is warned
 
 
@@ -514,7 +514,7 @@ class TestDelayOde:
         assert ctx.ok
         assert ctx.classification.pde_types == {PdeType.ODE}
         assert set(condition_kinds(ctx)) <= {INITIAL}
-        assert count_values(ctx, "initial_count") == [count]
+        assert count_values(ctx, CountScope.INITIAL) == [count]
         count_warning = any_message(ctx.classification.diagnostics, "w, order 0")
         assert count_warning is (count[0] != count[1])
         assert any_message(ctx.diagnostics, HISTORY_WARNING) is history_warned
@@ -726,7 +726,7 @@ class TestHutchinson:
         task = hutchinson("dirichlet", initial="history")
         ctx = AnalysisContext(task)
         assert condition_kinds(ctx) == [DIRICHLET, INITIAL]
-        assert count_values(ctx, "initial_count") == [(1, 1)]
+        assert count_values(ctx, CountScope.INITIAL) == [(1, 1)]
         assert not ctx.classification.diagnostics
         weak = weak_form(task)
         assert len(weak.constraints) == 1

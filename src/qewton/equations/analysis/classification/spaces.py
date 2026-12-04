@@ -36,7 +36,7 @@ from enum import Enum
 from typing import ClassVar
 
 from qewton.config.variables import Variable
-from qewton.equations.analysis.classification.facts import Finding, FindingKind
+from qewton.equations.analysis.classification.findings import Finding
 from qewton.equations.analysis.classification.rows import Region, Row
 from qewton.equations.analysis.classification.traces import TraceKind, vector_count
 from qewton.equations.analysis.structure.structure import signed_terms
@@ -238,8 +238,6 @@ def _dual_mixed(rows: list[Row], time: Variable | None) -> set[FunctionSymbol]:
 class SpaceGuess(Finding):
     """The first-guess function space of the unknown `symbol`, read from the bulk
     equations with the indices `equations`."""
-
-    rule = FindingKind.FUNCTION_SPACE
 
     symbol: FunctionSymbol
     space: FunctionSpace

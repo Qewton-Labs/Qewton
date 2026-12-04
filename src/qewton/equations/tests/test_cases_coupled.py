@@ -41,7 +41,6 @@ from qewton.equations import (
     Product,
     Restrict,
     Slice,
-    batching,
     cross,
     curl,
     div,
@@ -56,7 +55,8 @@ from qewton.equations import (
     trace,
     weak_form,
 )
-from qewton.equations.analysis.context import inherited_batch_axes
+from qewton.equations.analysis.classification.conditions import CountScope
+from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.diagnostics import Severity
 from qewton.equations.expr.ops import Linearity
 
@@ -103,8 +103,10 @@ def kinds(ctx):
     return [f.value for f in ctx.classification.conditions]
 
 
-def counts(ctx, rule):
-    return {str(f.subject): f.value for f in ctx.classification.counts if f.rule == rule}
+def counts(ctx, *scopes):
+    return {
+        str(f.subject): f.value for f in ctx.classification.counts if f.scope in scopes
+    }
 
 
 def blocks(ctx):
@@ -276,7 +278,7 @@ class TestBoussinesq:
         # Lagrange multiplier of it.
         assert blocks(ctx) == [("T, p, u", PdeType.SADDLE_POINT)]
         # Two boundary conditions per scalar second-order field and part: u (2) + T (1).
-        assert counts(ctx, "boundary_count") == {"Wall": (3, 3), "Out": (3, 3)}
+        assert counts(ctx, CountScope.BOUNDARY) == {"Wall": (3, 3), "Out": (3, 3)}
         assert not messages(ctx.classification.diagnostics, Severity.WARNING)
 
     def test_condition_kinds_per_field(self):
@@ -356,7 +358,7 @@ class TestBoussinesq:
         ]
         assert terms(weak, "v_T") == HEAT + ["- ∫ inner(q, v_T) ds(Wall)"]
         assert any("Out is kept as it is" in m for m in messages(weak.diagnostics))
-        assert counts(ctx, "boundary_count")["Out"] == (1, 3)
+        assert counts(ctx, CountScope.BOUNDARY)["Out"] == (1, 3)
 
     def test_no_slip_keeps_the_heat_boundary_terms(self):
         # On Wall only u is fixed: the heat piece -∮ k∇T·n v_T stays raw.
@@ -418,7 +420,7 @@ class TestForcedConvection:
     def test_only_temperature_unknown_is_linear(self):
         ctx, weak = FlowHeat(velocity="given").analyse()
         assert blocks(ctx) == [("T", PdeType.ELLIPTIC)]
-        assert counts(ctx, "boundary_count") == {"Wall": (1, 1), "Out": (1, 1)}
+        assert counts(ctx, CountScope.BOUNDARY) == {"Wall": (1, 1), "Out": (1, 1)}
         # ∫ (a·∇T) v + ∫ k∇T·∇v - ∫ Q v - ∮_Wall q v
         assert terms(weak, "v_T") == [
             "+ ∫ inner(dot(a, ∇_x T), v_T) dx",
@@ -438,7 +440,7 @@ class TestForcedConvection:
     def test_transient_needs_only_the_initial_temperature(self):
         ctx, weak = FlowHeat(velocity="given", transient=True, initial=("T",)).analyse()
         assert [f.value for f in ctx.classification.equations] == [PdeType.PARABOLIC]
-        assert counts(ctx, "initial_count") == {"T, order 0": (1, 1)}
+        assert counts(ctx, CountScope.INITIAL) == {"T, order 0": (1, 1)}
         assert terms(weak, "v_T")[0] == "+ ∫ inner(∂T/∂t, v_T) dx"
         assert len(weak.constraints) == 1
 
@@ -475,7 +477,7 @@ class TestTransientBoussinesq:
     )
     def test_initial_counts(self, initial, expected, warned):
         ctx, _ = FlowHeat(transient=True, initial=initial).analyse()
-        assert counts(ctx, "initial_count") == expected
+        assert counts(ctx, CountScope.INITIAL) == expected
         found = messages(ctx.classification.diagnostics, Severity.WARNING)
         assert [w for w in warned if not any(w in m for m in found)] == []
         assert len(found) == len(warned)
@@ -497,7 +499,7 @@ class TestBatchedParameters:
         task = problem.task(
             unknown=[s.u, s.p, s.T], varying={s.beta: np.linspace(0, 1, 4)}
         )
-        (entry,) = batching(task).entries
+        (entry,) = AnalysisContext(task).batching.entries
         # β T g is linear in T with a constant factor β: affine in the operator.
         assert entry.mode is BatchMode.OPERATOR_AFFINE
         assert names(entry.reaches) == ["T", "p", "u"]
@@ -505,14 +507,14 @@ class TestBatchedParameters:
     def test_conductivity_without_buoyancy_reaches_temperature(self):
         problem, s = FlowHeat(buoyancy=False).build()
         task = problem.task(unknown=[s.u, s.p, s.T], varying={s.k: np.linspace(1, 2, 3)})
-        (entry,) = batching(task).entries
+        (entry,) = AnalysisContext(task).batching.entries
         assert entry.mode is BatchMode.OPERATOR_AFFINE
         assert "T" in names(entry.reaches)
 
     def test_conductivity_does_not_reach_a_flow_that_ignores_temperature(self):
         problem, s = FlowHeat(buoyancy=False).build()
         task = problem.task(unknown=[s.u, s.p, s.T], varying={s.k: np.linspace(1, 2, 3)})
-        assert names(inherited_batch_axes(task)) == ["T"]
+        assert names(AnalysisContext(task).inherited_batch_axes) == ["T"]
 
 
 # ---------------------------------------------------------------------------------
@@ -578,7 +580,7 @@ class TestThermoelasticity:
         ctx, weak = thermoelastic()
         # T does not depend on u: solve the heat block first, then elasticity.
         assert blocks(ctx) == [("T", PdeType.ELLIPTIC), ("u", PdeType.ELLIPTIC)]
-        assert counts(ctx, "boundary_count") == {"Fixed": (3, 3), "Free": (3, 3)}
+        assert counts(ctx, CountScope.BOUNDARY) == {"Fixed": (3, 3), "Free": (3, 3)}
         assert spaces(weak) == {"u": FunctionSpace.H1, "T": FunctionSpace.H1}
 
     def test_kinds(self):
@@ -613,7 +615,7 @@ class TestThermoelasticity:
     def test_transient_without_dilatation_needs_only_initial_temperature(self):
         ctx, weak = thermoelastic(transient=True)
         assert blocks(ctx) == [("T", PdeType.PARABOLIC), ("u", PdeType.ELLIPTIC)]
-        assert counts(ctx, "initial_count") == {"T, order 0": (1, 1)}
+        assert counts(ctx, CountScope.INITIAL) == {"T, order 0": (1, 1)}
         assert terms(weak, "v_T")[0] == "+ ∫ inner(∂T/∂t, v_T) dx"
 
     def test_dilatation_couples_both_ways(self):
@@ -675,7 +677,7 @@ class TestPoroelasticity:
             ConditionKind.DIRICHLET,
         ]
         # u (2) + p (1) on each part: u = 0 and K∇p·n on Fixed, traction and p on Free.
-        assert counts(ctx, "boundary_count") == {"Fixed": (3, 3), "Free": (3, 3)}
+        assert counts(ctx, CountScope.BOUNDARY) == {"Fixed": (3, 3), "Free": (3, 3)}
         # p is differentiated twice by the flow equation: H1, not L2 as in Stokes.
         assert spaces(weak) == {"u": FunctionSpace.H1, "p": FunctionSpace.H1}
 
@@ -698,7 +700,7 @@ class TestPoroelasticity:
 
     def test_missing_initial_pressure_is_reported(self):
         ctx, _ = biot(initial=())
-        assert counts(ctx, "initial_count")["p, order 0"] == (0, 1)
+        assert counts(ctx, CountScope.INITIAL)["p, order 0"] == (0, 1)
 
 
 @pytest.mark.parametrize("case", ["biot", "thermoelastic"])
@@ -749,7 +751,7 @@ class TestChemoMechanics:
     def test_one_way_coupling(self):
         ctx, _ = swelling()
         assert blocks(ctx) == [("c", PdeType.ELLIPTIC), ("u", PdeType.ELLIPTIC)]
-        assert counts(ctx, "boundary_count") == {"Fixed": (3, 3), "Free": (3, 3)}
+        assert counts(ctx, CountScope.BOUNDARY) == {"Fixed": (3, 3), "Free": (3, 3)}
 
     def test_weak_form(self):
         _, weak = swelling()
@@ -766,7 +768,7 @@ class TestChemoMechanics:
 
     def test_transient_needs_only_the_initial_concentration(self):
         ctx, _ = swelling(transient=True)
-        assert counts(ctx, "initial_count") == {"c, order 0": (1, 1)}
+        assert counts(ctx, CountScope.INITIAL) == {"c, order 0": (1, 1)}
         assert not messages(ctx.classification.diagnostics, Severity.WARNING)
 
 
@@ -839,11 +841,11 @@ class TestTwoFluid:
             ConditionKind.DIRICHLET,
         ]
         # u has 2 components: 2 value and 2 flux conditions; p is first order.
-        assert counts(ctx, "interface_count") == {
+        assert counts(ctx, CountScope.INTERFACE_VALUE, CountScope.INTERFACE_FLUX) == {
             "Liquid | Air, interface value": (2, 2),
             "Liquid | Air, interface flux": (2, 2),
         }
-        assert counts(ctx, "boundary_count") == {"∂Omega": (2, 2)}
+        assert counts(ctx, CountScope.BOUNDARY) == {"∂Omega": (2, 2)}
         assert not messages(ctx.classification.diagnostics, Severity.WARNING)
 
     def test_classification(self):
@@ -885,7 +887,7 @@ class TestTwoFluid:
     def test_transient_needs_initial_velocity_only(self, initial, expected, warned):
         ctx, weak = two_fluid(transient=True, initial=initial)
         # p has no time derivative and needs no initial data.
-        assert counts(ctx, "initial_count") == expected
+        assert counts(ctx, CountScope.INITIAL) == expected
         assert bool(messages(ctx.classification.diagnostics, Severity.WARNING)) is warned
         assert "+ ∫ inner(rho1·∂u/∂t, v_u) dx(Liquid)" in [
             str(t) for t in weak.residuals[0].terms
@@ -1145,7 +1147,7 @@ def test_free_slip_keeps_the_momentum_boundary_term():
         partitions=(g.partition,),
     )
     ctx, weak = analyse(problem, u, p, temp)
-    assert counts(ctx, "boundary_count") == {"Wall": (3, 3), "Out": (3, 3)}
+    assert counts(ctx, CountScope.BOUNDARY) == {"Wall": (3, 3), "Out": (3, 3)}
     assert terms(weak, "v_u")[-1] == (
         "- ∫ inner(dot((nu·∇_x u)|_{Out}, n_{∂Omega}), v_u) ds(Out)"
     )

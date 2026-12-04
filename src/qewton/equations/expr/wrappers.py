@@ -18,7 +18,7 @@ from qewton.equations.expr.ops import (
 )
 from qewton.equations.geometry.coordinates import axes_text, check_coordinate
 from qewton.equations.geometry.sets import SetNode, check_set, sliced_axes
-from qewton.equations.numbers import is_integer
+from qewton.equations.scalars import is_integer
 
 
 @dataclass(frozen=True)
