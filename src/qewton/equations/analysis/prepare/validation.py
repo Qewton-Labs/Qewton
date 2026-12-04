@@ -7,7 +7,8 @@ raising, so several findings arrive together:
 
 - partitions: parts belong to the whole, are distinct, and each has a constraint;
 - periodic declarations: a constraint relates the two sets, with the declared offset;
-- time: a derivative along a lone coordinate of a product, but no declared time;
+- time: a derivative along a lone coordinate of a product that is not a
+  `TimeVariable`, in a problem without time;
 - delays: a shift back in time needs history on an interval, not on a slice;
 - slices: a slice fixes a coordinate that the constraint's functions depend on;
 - restrictions: the expression depends on the axes of the set it is restricted to;
@@ -238,7 +239,7 @@ def _time_declared(problem: Problem) -> Found:
             reported.add(axis.name)
             yield warning(
                 f"{node} differentiates along {axis.name}, but the problem has no time "
-                f"variable. If {axis.name} is time, pass time={axis.name} to Problem; "
+                f"variable. If {axis.name} is time, make it a TimeVariable; "
                 "otherwise it is classified as a spatial axis.",
                 constraint,
             )

@@ -22,6 +22,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     Boundary,
     Domain,
@@ -134,7 +135,7 @@ def in_time(dim=2):
     """`plate` with a time t: u, f, h depend on (x, t); side = ∂Ω × T,
     cylinder = Ω × T and start = Ω × {t = 0}."""
     s = plate(dim)
-    s.t = Variable("t", dim=1)
+    s.t = TimeVariable()
     period = Domain("T", ambient=s.t)
     s.side, s.cylinder = Product((s.wall, period)), Product((s.omega, period))
     s.start = Product((s.omega, Slice(s.t, 0.0)))
@@ -569,7 +570,7 @@ def beam_dynamics(boundary_kind="clamped", initial=("u0", "u1")):
         value = s.u if name == "u0" else dt(s.u, t)
         conditions.append(Eq(s.on(value, start), data[name]).on(start))
     bulk = rho * dt(dt(s.u, t), t) + s.lap(ei * s.lap(s.u))
-    problem = Problem((Eq(bulk, s.f).on(s.cylinder), *conditions), time=t)
+    problem = Problem((Eq(bulk, s.f).on(s.cylinder), *conditions))
     return s, problem
 
 
@@ -625,7 +626,6 @@ def _heat_neumann():
     u, side = s.u, s.side
     problem = Problem(
         (Eq(dt(u, s.t) - s.lap(u), 0).on(s.cylinder), Eq(s.dn(u, side), s.h).on(side)),
-        time=s.t,
     )
     return problem, u, "- ∫ inner(h, v_u) ds"
 
@@ -640,7 +640,6 @@ def _plate_navier_in_time():
             Eq(s.on(u, side), 0).on(side),
             Eq(s.on(s.lap(u), side), s.h).on(side),
         ),
-        time=s.t,
     )
     return problem, u, f"- ∫ inner(h, {DN_V}) ds"
 
@@ -680,7 +679,7 @@ def cahn_hilliard(mixed=False, mobility=None, initial=True):
     ]
     if initial:
         constraints.append(Eq(Restrict(c, s.start), s.u0).on(s.start))
-    return Problem(constraints, time=s.t), (c, mu) if mixed else (c,)
+    return Problem(constraints), (c, mu) if mixed else (c,)
 
 
 @pytest.mark.parametrize(
@@ -781,7 +780,7 @@ def pattern_problem(bulk_of, initial_count=1):
     conditions += [Eq(Restrict(u, s.start), s.u0).on(s.start)] * initial_count
     params = {n: FunctionSymbol(Variable(n, dim=1), None) for n in ("r", "gamma")}
     bulk = Eq(dt(u, s.t) + bulk_of(u, s.lap, params), 0).on(s.cylinder)
-    return Problem((bulk, *conditions), time=s.t), u, s.omega, params
+    return Problem((bulk, *conditions)), u, s.omega, params
 
 
 def _swift_hohenberg(u, lap_, p):
@@ -861,7 +860,6 @@ def kdv(third, conditions):
             *(Eq(traces[name], 0).on(side) for name in conditions),
             Eq(Restrict(u, s.start), s.u0).on(s.start),
         ),
-        time=s.t,
     )
     return problem, u
 

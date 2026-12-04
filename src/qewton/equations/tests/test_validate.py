@@ -1,6 +1,7 @@
 import pytest
 
 from qewton.equations import (
+    TimeVariable,
     Boundary,
     Domain,
     Eq,
@@ -30,7 +31,7 @@ from qewton.equations.fixtures import (
 )
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 dO = Boundary(Omega)
 GD, GN = Part("Gamma_D", dO), Part("Gamma_N", dO)
@@ -128,7 +129,7 @@ class TestDelays:
         assert validate(delay()) == ()
 
     def test_missing_history(self):
-        problem = Problem((Eq(dt(self.w, t), shift(self.w, t, -1)).on(self.I),), time=t)
+        problem = Problem((Eq(dt(self.w, t), shift(self.w, t, -1)).on(self.I),))
         assert "needs history" in messages(problem, Severity.WARNING)[0]
 
     def test_a_slice_is_not_history(self):
@@ -138,22 +139,23 @@ class TestDelays:
                 Eq(dt(self.w, t), shift(self.w, t, -1)).on(self.I),
                 Eq(Restrict(self.w, start), 1).on(start),
             ),
-            time=t,
         )
         found = messages(problem, Severity.WARNING)
         assert any("not enough for a delay" in m for m in found)
 
     def test_advance_is_flagged(self):
-        problem = Problem((Eq(dt(self.w, t), shift(self.w, t, 1)).on(self.I),), time=t)
+        problem = Problem((Eq(dt(self.w, t), shift(self.w, t, 1)).on(self.I),))
         assert any("advance" in m for m in messages(problem))
 
     def test_symbolic_delay_counts_as_a_delay(self):
         tau = FunctionSymbol(Variable("tau", dim=1), None)
-        problem = Problem((Eq(dt(self.w, t), shift(self.w, t, -tau)).on(self.I),), time=t)
+        problem = Problem((Eq(dt(self.w, t), shift(self.w, t, -tau)).on(self.I),))
         assert "needs history" in messages(problem, Severity.WARNING)[0]
 
-    def test_no_check_without_a_declared_time(self):
-        problem = Problem((Eq(dt(self.w, t), shift(self.w, t, -1)).on(self.I),))
+    def test_no_check_without_a_time_variable(self):
+        s = Variable("s", dim=1)
+        w = FunctionSymbol(Variable("w", dim=1), s)
+        problem = Problem((Eq(dt(w, s), shift(w, s, -1)).on(Domain("S", ambient=s)),))
         assert validate(problem) == ()
 
 
@@ -173,7 +175,7 @@ class TestRestrictions:
     def test_time_slice_is_fine(self):
         w = FunctionSymbol(Variable("w", dim=1), x * t)
         start = Product((Omega, Slice(t, 0.0)))
-        problem = Problem((Eq(Restrict(w, start), 0).on(start),), time=t)
+        problem = Problem((Eq(Restrict(w, start), 0).on(start),))
         assert validate(problem) == ()
 
 
@@ -204,24 +206,23 @@ class TestSlices:
 
     def test_a_time_slice_of_a_time_dependent_function_is_fine(self):
         start = Product((self.omega, Slice(t, 0.0)))
-        problem = Problem((Eq(Restrict(self.u, start), 0).on(start),), time=t)
+        problem = Problem((Eq(Restrict(self.u, start), 0).on(start),))
         assert not any("slice" in m for m in messages(problem))
 
     def test_a_slice_of_a_coordinate_no_function_has_is_flagged(self):
         s = Variable("s", dim=1)
         start = Product((self.omega, Slice(s, 0.0)))
-        problem = Problem((Eq(self.u, 0).on(start),), time=t)
+        problem = Problem((Eq(self.u, 0).on(start),))
         found = messages(problem, Severity.WARNING)
         assert any("slice of s" in m and "no function" in m for m in found)
 
 
-def test_a_derivative_along_an_undeclared_time_axis_is_warned():
-    x, t = Variable("x", dim=2), Variable("t", dim=1)
-    u = FunctionSymbol(Variable("u", dim=1), x * t)
-    on = Domain("Omega", ambient=x) * Domain("I", ambient=t)
-    eq = Eq(dt(u, t) - lap(u, x), 0).on(on)
+@pytest.mark.parametrize("time", [Variable("t", dim=1), TimeVariable()])
+def test_a_derivative_along_a_plain_variable_is_warned(time):
+    x = Variable("x", dim=2)
+    u = FunctionSymbol(Variable("u", dim=1), x * time)
+    on = Domain("Omega", ambient=x) * Domain("I", ambient=time)
+    eq = Eq(dt(u, time) - lap(u, x), 0).on(on)
     messages = [d.message for d in validate(Problem((eq,)))]
-    assert any("no time variable" in m for m in messages)
-    assert not any(
-        "no time variable" in d.message for d in validate(Problem((eq,), time=t))
-    )
+    warned = any("no time variable" in m and "TimeVariable" in m for m in messages)
+    assert warned is not isinstance(time, TimeVariable)

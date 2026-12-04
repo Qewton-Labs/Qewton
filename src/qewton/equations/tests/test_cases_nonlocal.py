@@ -11,6 +11,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     Boundary,
     Domain,
@@ -328,7 +329,7 @@ def kernel_problem(kind):
         bulk = Eq(q, integral(kernel * data, Domain("Omega_y", ambient=y)))
         problem = Problem((bulk.on(Domain("Omega", ambient=x)),))
         return problem.task(unknown=[q], fixed={kernel: 1.0, data: 1.0})
-    x, t, s = Variable("x", dim=2), Variable("t", dim=1), Variable("s", dim=1)
+    x, t, s = Variable("x", dim=2), TimeVariable(), Variable("s", dim=1)
     omega, interval = Domain("Omega", ambient=x), Domain("I", ambient=t)
     u, kernel, data = fn("u", x * t), fn("K", t * s), fn("m", x * s)
     start = Product((omega, Slice(t, 0.0)))
@@ -339,7 +340,6 @@ def kernel_problem(kind):
             Eq(Restrict(u, Boundary(omega)), 0).on(Boundary(omega)),
             Eq(Restrict(u, start), 0).on(start),
         ),
-        time=t,
     )
     return problem.task(unknown=[u], fixed={kernel: 1.0, data: 1.0})
 
@@ -366,7 +366,7 @@ class SpaceTime:
 
     def __init__(self):
         self.x = Variable("x", dim=2)
-        self.t = Variable("t", dim=1)
+        self.t = TimeVariable()
         self.omega = Domain("Omega", ambient=self.x)
         self.boundary = Boundary(self.omega)
         self.interval = Domain("I", ambient=self.t)
@@ -411,7 +411,7 @@ def population(nonlocal_=True, diffusion=False, initial="slice"):
         flux = dot(Restrict(grad(s.u, s.x), s.boundary), s.normal)
         constraints.append(Eq(flux, 0).on(s.side))
     constraints.insert(0, Eq(lhs, s.r * s.u * (1 - competition)).on(s.bulk))
-    problem = Problem((*constraints, *s.initial(initial)), time=s.t)
+    problem = Problem((*constraints, *s.initial(initial)))
     return problem.task(unknown=[s.u])
 
 
@@ -469,7 +469,7 @@ class TestNonlocalPopulation:
 
 class DelayOde:
     def __init__(self):
-        self.t = Variable("t", dim=1)
+        self.t = TimeVariable()
         self.interval = Domain("I", ambient=self.t)
         self.history = Domain("H", ambient=self.t)
         self.start = Slice(self.t, 0.0)
@@ -491,7 +491,7 @@ class DelayOde:
     def problem(self, rhs=None, initial="history"):
         rhs = -self.a * shift(self.w, self.t, -self.tau) if rhs is None else rhs
         bulk = Eq(dt(self.w, self.t), rhs).on(self.interval)
-        return Problem((bulk, *self.initial(initial)), time=self.t)
+        return Problem((bulk, *self.initial(initial)))
 
 
 HISTORY_WARNING = "needs history on an interval"
@@ -585,7 +585,7 @@ class TestDelayOde:
 def test_a_difference_equation_only_couples_time():
     s = SpaceTime()
     bulk = Eq(s.u, s.alpha * s.delayed()).on(s.bulk)
-    problem = Problem((bulk, *s.initial("slice")), time=s.t)
+    problem = Problem((bulk, *s.initial("slice")))
     task = problem.task(unknown=[s.u])
     ctx = AnalysisContext(task)
     assert [a.name for a in ctx.decoupled_axes] == ["x"]
@@ -629,7 +629,7 @@ def hutchinson(bc="dirichlet", coefficient="constant", form="lap", initial="slic
         ),
         "none": (),
     }[bc]
-    problem = Problem((bulk, *conditions, *s.initial(initial)), time=s.t)
+    problem = Problem((bulk, *conditions, *s.initial(initial)))
     return problem.task(unknown=[s.u])
 
 
@@ -750,7 +750,7 @@ class TestHutchinson:
 
 
 def periodic_delay():
-    x, t = Variable("x", dim=1), Variable("t", dim=1)
+    x, t = Variable("x", dim=1), TimeVariable()
     line, interval = Domain("L", ambient=x), Domain("I", ambient=t)
     ends = Boundary(line)
     left, right = Part("Gamma_L", ends), Part("Gamma_R", ends)
@@ -766,7 +766,6 @@ def periodic_delay():
             ),
             Eq(Restrict(u, start), fn("u0", x)).on(start),
         ),
-        time=t,
         periodic=(Periodic(left, right, x, 1.0),),
         partitions=(Partition(ends, (left, right)),),
     )

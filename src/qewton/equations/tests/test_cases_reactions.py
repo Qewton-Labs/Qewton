@@ -23,6 +23,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     Boundary,
     Const,
@@ -101,7 +102,7 @@ class Geometry:
 
 def geometry() -> Geometry:
     x = Variable("x", dim=2)
-    t = Variable("t", dim=1)
+    t = TimeVariable()
     omega = Domain("Omega", ambient=x)
     interval = Domain("I", ambient=t)
     boundary = Boundary(omega)
@@ -229,7 +230,7 @@ class MassAction:
         ]
         constraints += [geo.zero_flux(self.coeff[s], s) for s in (self.a, self.b, self.c)]
         constraints += [geo.initial_value(species[name], 1) for name in initial]
-        self.problem = Problem(tuple(constraints), time=geo.t)
+        self.problem = Problem(tuple(constraints))
         self.task = self.problem.task(unknown=[self.a, self.b, self.c])
 
 
@@ -390,7 +391,7 @@ def classic(name):
     constraints = [geo.species_equation(s, d, r) for s, (d, r) in system.items()]
     constraints += [geo.zero_flux(d, s) for s, (d, _) in system.items()]
     constraints += [geo.initial_value(s, 0.5) for s in system]
-    problem = Problem(tuple(constraints), time=geo.t)
+    problem = Problem(tuple(constraints))
     return geo, system, problem.task(unknown=list(system))
 
 
@@ -459,7 +460,6 @@ def test_diffusion_coefficient(kind, linearity):
             geo.dirichlet(c, 0),
             geo.initial_value(c),
         ),
-        time=geo.t,
     )
     task = problem.task(unknown=[c])
     ctx = AnalysisContext(task)
@@ -492,7 +492,6 @@ def test_non_divergence_diffusion_moves_the_coefficient_onto_the_test_function(
             Eq(geo.flux(None, c, geo.boundary), h).on(geo.boundary),
             geo.initial_value(c),
         ),
-        time=geo.t,
     )
     weak = weak_form(problem.task(unknown=[c]))
     v = weak.tests[c]
@@ -528,7 +527,6 @@ class TestVaryingParameters:
                 geo.initial_value(a),
                 geo.initial_value(b),
             ),
-            time=geo.t,
         )
         symbol = data[varying]
         spatial = bool(symbol.coordinates())
@@ -587,7 +585,6 @@ def single_species(condition):
             condition(geo, c, d, data),
             geo.initial_value(c),
         ),
-        time=geo.t,
     )
     return geo, c, d, data, problem.task(unknown=[c])
 
@@ -704,7 +701,6 @@ class CatalyticChannel:
         )
         self.problem = Problem(
             constraints,
-            time=geo.t,
             partitions=(Partition(boundary, (p_in, p_out, p_cat)),),
         )
         self.task = self.problem.task(unknown=[a, b])
@@ -807,7 +803,6 @@ class TestPerSpeciesBoundaryConditions:
                 geo.initial_value(a),
                 geo.initial_value(b),
             ),
-            time=geo.t,
         )
         result = AnalysisContext(problem.task(unknown=[a, b])).classification
         assert warnings(result.diagnostics)
@@ -825,7 +820,6 @@ class TestPerSpeciesBoundaryConditions:
                 Eq(geo.flux(d, c, side), g).on(side),
                 geo.initial_value(c),
             ),
-            time=geo.t,
         )
         task = problem.task(unknown=[c])
         assert kinds(AnalysisContext(task).classification) == [NEUMANN, INITIAL]
@@ -855,7 +849,7 @@ def adsorption(names="cs", s_initial=True, s_dirichlet=False):
         constraints.append(geo.initial_value(s))
     if s_dirichlet:
         constraints.append(geo.dirichlet(s, 0))
-    problem = Problem(tuple(constraints), time=geo.t)
+    problem = Problem(tuple(constraints))
     return geo, c, s, k, problem.task(unknown=[c, s])
 
 
@@ -933,7 +927,7 @@ class SpeciesVector:
         ]
         if initial:
             constraints.append(geo.initial_value(c, fn("c0", geo.x, 3)))
-        self.task = Problem(tuple(constraints), time=geo.t).task(unknown=[c])
+        self.task = Problem(tuple(constraints)).task(unknown=[c])
 
 
 class TestSpeciesVector:
@@ -987,7 +981,6 @@ def channel_transport(diffusion=True):
     constraints = [Eq(lhs, f).on(geo.space_time), *constraints, geo.initial_value(c)]
     problem = Problem(
         tuple(constraints),
-        time=geo.t,
         partitions=(Partition(geo.boundary, tuple(parts)),),
     )
     return geo, (c, w, d, k, f), problem.task(unknown=[c])
@@ -1042,7 +1035,6 @@ class TestAdvectionDiffusionReaction:
                 geo.zero_flux(d, c),
                 geo.initial_value(c),
             ),
-            time=geo.t,
         )
         task = problem.task(unknown=[u, p, c])
         ctx = AnalysisContext(task)
@@ -1085,7 +1077,7 @@ def shigesada_kawasaki_teramoto():
     ]
     constraints += [geo.zero_flux(None, q) for q in pressure.values()]
     constraints += [geo.initial_value(s, 1) for s in pressure]
-    problem = Problem(tuple(constraints), time=geo.t)
+    problem = Problem(tuple(constraints))
     return geo, pressure, problem.task(unknown=list(pressure))
 
 
@@ -1145,7 +1137,6 @@ def keller_segel(equation, condition):
             geo.initial_value(rho, 1),
             geo.initial_value(c),
         ),
-        time=geo.t,
     )
     return geo, (rho, c, diffusive, drift), problem.task(unknown=[rho, c])
 
@@ -1213,7 +1204,6 @@ def test_cahn_hilliard_conditions_follow_the_equation_order():
             ),
             geo.initial_value(c),
         ),
-        time=geo.t,
     )
     task = problem.task(unknown=[c])
     result = AnalysisContext(task).classification
@@ -1266,9 +1256,7 @@ def test_conserved_total_mass_of_all_species_is_a_global_condition():
     geo = case.geo
     total = fn("M", None)
     conserved = integral(case.a + case.b + 2 * case.c, geo.omega)
-    problem = Problem(
-        (*case.problem.constraints, Eq(conserved, total).on(None)), time=geo.t
-    )
+    problem = Problem((*case.problem.constraints, Eq(conserved, total).on(None)))
     task = problem.task(unknown=[case.a, case.b, case.c])
     result = AnalysisContext(task).classification
     assert GLOBAL in kinds(result)
@@ -1288,7 +1276,6 @@ def test_initial_time_derivative_of_a_first_order_species_is_surplus():
             geo.initial_value(b),
             Eq(Restrict(dt(b, geo.t), geo.initial), 0).on(geo.initial),
         ),
-        time=geo.t,
     )
     result = AnalysisContext(problem.task(unknown=[b])).classification
     assert warnings(result.diagnostics)

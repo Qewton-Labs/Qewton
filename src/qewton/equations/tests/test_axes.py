@@ -29,16 +29,19 @@ from qewton.equations.fixtures import (
     periodic_poisson,
     poisson,
 )
-from qewton.equations.geometry.coordinates import coordinate_factors
+from qewton.equations.geometry.coordinates import TimeVariable, coordinate_factors
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 y = Variable("y", dim=3)
 Omega = Domain("Omega", ambient=x)
 Interval = Domain("I", ambient=t)
 dO = Boundary(Omega)
 u = FunctionSymbol(Variable("u", dim=1), x * t)
 f = FunctionSymbol(Variable("f", dim=1), None)
+# A one-dimensional coordinate that is not time.
+s = Variable("s", dim=1)
+v = FunctionSymbol(Variable("v", dim=1), x * s)
 
 
 class TestCoordinateFactors:
@@ -130,25 +133,26 @@ class TestConstraintAxes:
         with pytest.raises(AxisError, match="depends on {x}"):
             Problem((Eq(w, 0).on(Interval),))
 
-    def test_time_is_lifted_when_declared(self):
-        # u(x, t) on a purely spatial set is allowed if t is the time of the problem
-        Problem((Eq(u, 0).on(Omega),), time=t)
-        with pytest.raises(AxisError, match="depends on {t}"):
-            Problem((Eq(u, 0).on(Omega),))
+    def test_only_time_is_lifted(self):
+        # u(x, t) on a purely spatial set is allowed: t is a TimeVariable
+        Problem((Eq(u, 0).on(Omega),))
+        with pytest.raises(AxisError, match="depends on {s}"):
+            Problem((Eq(v, 0).on(Omega),))
 
     def test_a_global_constraint_has_no_free_axes(self):
         Problem((Eq(mean(u, Product((Omega, Interval))), 0).on(None),))
+        Problem((Eq(mean(u, Omega), 0).on(None),))  # lifted to every time
         with pytest.raises(AxisError, match="globally"):
-            Problem((Eq(mean(u, Omega), 0).on(None),))
+            Problem((Eq(mean(v, Omega), 0).on(None),))
         with pytest.raises(AxisError, match="Integrate or restrict"):
-            Problem((Eq(u, 0).on(None),))
+            Problem((Eq(v, 0).on(None),))
 
     def test_initial_condition_on_a_slice(self):
-        initial = Product((Omega, Slice(t, 0.0)))
+        initial = Product((Omega, Slice(s, 0.0)))
         w0 = FunctionSymbol(Variable("w0", dim=1), x)
-        Problem((Eq(Restrict(u, initial), w0).on(initial),), time=t)
+        Problem((Eq(Restrict(v, initial), w0).on(initial),))
         with pytest.raises(AxisError):
-            Problem((Eq(u, w0).on(initial),))
+            Problem((Eq(v, w0).on(initial),))
 
     def test_integral_node_is_exported_for_construction(self):
         assert isinstance(integral(u, Omega), Integral)
@@ -169,9 +173,7 @@ class TestCoordinates:
         assert neumann_poisson().coordinates() == {Variable("x", dim=2)}
 
     def test_dot_with_normal(self):
-        problem = Problem(
-            (Eq(dot(grad(Restrict(u, dO), x), Normal(dO)), 0).on(dO),), time=t
-        )
+        problem = Problem((Eq(dot(grad(Restrict(u, dO), x), Normal(dO)), 0).on(dO),))
         assert problem.coordinates() == {x, t}
 
 

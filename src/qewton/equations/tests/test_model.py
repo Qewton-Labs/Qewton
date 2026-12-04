@@ -14,9 +14,10 @@ from qewton.equations.geometry.sets import (
     Slice,
 )
 from qewton.equations.model.problem import Problem
+from qewton.equations.geometry.coordinates import TimeVariable
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 Interval = Domain("I", ambient=t)
 dO = Boundary(Omega)
@@ -61,10 +62,30 @@ class TestProblemStructure:
         with pytest.raises(TypeError):
             Problem((Eq(u, 0.0).on(Omega),), partitions=(GD,))
 
-    def test_time_must_be_one_dimensional(self):
-        with pytest.raises(ValueError):
-            Problem((Eq(u, 0.0).on(Omega),), time=x)
-        assert Problem((Eq(u, 0.0).on(Omega),), time=t).time == t
+    def test_the_time_is_the_time_variable_in_use(self):
+        assert Problem((Eq(u_xt, 0.0).on(Omega),)).time is t
+        assert Problem((Eq(u, 0.0).on(Omega),)).time is None
+
+    def test_a_time_variable_is_one_dimensional_and_named_t(self):
+        assert (TimeVariable().name, TimeVariable().dim) == ("t", 1)
+        assert TimeVariable("tau").name == "tau"
+        with pytest.raises(TypeError):
+            TimeVariable(dim=2)  # type: ignore[call-arg]
+
+    def test_two_time_variables_are_refused(self):
+        tau = TimeVariable("tau")
+        w = FunctionSymbol(Variable("w", dim=1), x * tau)
+        with pytest.raises(ValueError, match="one time coordinate"):
+            Problem((Eq(u_xt, 0.0).on(Omega), Eq(w, 0.0).on(Omega)))
+
+    def test_a_time_variable_used_as_a_plain_variable_is_refused(self):
+        plain = FunctionSymbol(Variable("w", dim=1), x * Variable("t", dim=1))
+        with pytest.raises(ValueError, match="both as a TimeVariable"):
+            Problem((Eq(u_xt, 0.0).on(Omega), Eq(plain, 0.0).on(Omega)))
+
+    def test_time_is_not_an_argument(self):
+        with pytest.raises(TypeError):
+            Problem((Eq(u, 0.0).on(Omega),), time=t)  # type: ignore[call-arg]
 
     def test_equal_problems_are_equal(self):
         assert poisson_problem() == poisson_problem()
@@ -81,7 +102,6 @@ class TestDerivedQueries:
     def test_time_dependent_problem(self):
         heat = Problem(
             (Eq(api.dt(u_xt, t) - api.lap(u_xt, x), f).on(Product((Omega, Interval))),),
-            time=t,
         )
         assert heat.symbols() == frozenset({u_xt, f})
         assert Product((Omega, Interval)) in heat.sets()

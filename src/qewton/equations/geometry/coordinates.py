@@ -1,4 +1,5 @@
-"""Coordinates are config `Variable`s with a positive integer dim.
+"""Coordinates are config `Variable`s with a positive integer dim; the time
+coordinate is a `TimeVariable`.
 
 What a variable is made of comes from `Variable` itself: `x[0].whole` is x, and
 `(x * t).quantities` is (x, t). This module adds what the equations require of a
@@ -11,6 +12,24 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from qewton.config.variables import Variable
+
+
+class TimeVariable(Variable):
+    """The time coordinate: a one-dimensional `Variable`, named "t" by default.
+
+        t = TimeVariable()
+        u = FunctionSymbol(Variable("u", dim=1), x * t)
+
+    A problem whose coordinates include a TimeVariable is time dependent in it (see
+    `Problem.time`): time derivatives decide the type of an equation, conditions on
+    a time slice are initial conditions, and constraints without time are lifted to
+    hold at every time. A problem has at most one. A coordinate meant as an ordinary
+    axis, such as t in a space-time formulation or the variable s of a memory
+    integral over past times, is a plain `Variable`.
+    """
+
+    def __init__(self, name: str = "t"):
+        super().__init__(name, dim=1)
 
 
 def axes_text(axes: Iterable[Variable]) -> str:

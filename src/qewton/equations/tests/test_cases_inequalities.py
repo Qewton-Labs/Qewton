@@ -14,6 +14,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    TimeVariable,
     BatchMode,
     AnalysisContext,
     Boundary,
@@ -55,7 +56,7 @@ NOT_COMPILED = "Inequalities are not compiled yet."
 # Geometry shared by all problems: Omega in 2D, its boundary split into up to three
 # parts, and a time interval for the parabolic variants.
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 OMEGA = Domain("Omega", ambient=x)
 D_OMEGA = Boundary(OMEGA)
 GAMMA_D = Part("Gamma_D", D_OMEGA)
@@ -212,7 +213,6 @@ def american_option(initial="payoff", coefficient="constant", on=SPACE_TIME):
     problem = Problem(
         (Complementary(pde, w - payoff).on(on), Eq(Restrict(w, SIDE), 0).on(SIDE))
         + starts,
-        time=t,
     )
     return problem, w
 

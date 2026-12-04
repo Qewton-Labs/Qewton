@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     Discretization,
     Domain,
@@ -24,7 +25,7 @@ from qewton.geometries.discrete.grid_geometry import GridGeometry
 
 from test_markers import unit_square  # pylint: disable=import-error
 
-x, t = Variable("x", dim=2), Variable("t", dim=1)
+x, t = Variable("x", dim=2), TimeVariable()
 f = FunctionSymbol(Variable("f", dim=1), x)
 u = FunctionSymbol(Variable("u", dim=2), x)  # a vector field
 nu = FunctionSymbol(Variable("nu", dim=1), None)  # a parameter

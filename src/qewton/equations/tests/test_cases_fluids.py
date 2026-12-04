@@ -25,6 +25,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     BatchMode,
     Boundary,
@@ -82,7 +83,7 @@ class Channel:
 
     def __init__(self, dim: int = 2, transient: bool = False):
         self.x = Variable("x", dim=dim)
-        self.t = Variable("t", dim=1) if transient else None
+        self.t = TimeVariable() if transient else None
         self.omega = Domain("Omega", ambient=self.x)
         self.boundary = Boundary(self.omega)
         self.inlet = Part("Gamma_in", self.boundary)
@@ -109,7 +110,7 @@ class Channel:
     def problem(self, constraints, partitioned=True):
         parts = (self.inlet, self.wall, self.outlet)
         partitions = (Partition(self.boundary, parts),) if partitioned else ()
-        return Problem(constraints, partitions=partitions, time=self.t)
+        return Problem(constraints, partitions=partitions)
 
 
 def analyse(problem, *unknowns):
@@ -665,7 +666,7 @@ class Line:
 
     def __init__(self):
         self.x = Variable("x", dim=1)
-        self.t = Variable("t", dim=1)
+        self.t = TimeVariable()
         self.omega = Domain("Omega", ambient=self.x)
         self.boundary = Boundary(self.omega)
         self.interval = Domain("I", ambient=self.t)
@@ -693,7 +694,7 @@ def burgers(form, boundary="dirichlet", initial=1):
         inflow = Product((Part("Gamma_in", c.boundary), c.interval))
         constraints.append(Eq(Restrict(u, inflow), 0).on(inflow))
     constraints += [Eq(Restrict(u, c.initial), c.u0).on(c.initial)] * initial
-    return Problem(tuple(constraints), time=c.t), u
+    return Problem(tuple(constraints)), u
 
 
 class TestBurgers:

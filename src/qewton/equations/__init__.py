@@ -16,6 +16,12 @@
     ctx = eq.AnalysisContext(problem.task(unknown=[u]))
     print(ctx.report())
 
+A time-dependent problem uses a `TimeVariable` (one-dimensional, named "t"); the
+problem finds it among its coordinates:
+
+    t = eq.TimeVariable()
+    w = eq.FunctionSymbol(eq.Variable("w", dim=1), x * t)
+
 Sets can also come from geometries, named like them; the markers of a mesh name the
 parts of its boundary:
 

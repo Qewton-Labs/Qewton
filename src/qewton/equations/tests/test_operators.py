@@ -12,9 +12,10 @@ from qewton.equations.expr.ops import (
     ShapeError,
     Sum,
 )
+from qewton.equations.geometry.coordinates import TimeVariable
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 y3 = Variable("y", dim=3)
 u = FunctionSymbol(Variable("u"), x)
 v = FunctionSymbol(Variable("v"), x)

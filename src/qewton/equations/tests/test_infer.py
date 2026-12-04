@@ -1,6 +1,7 @@
 import pytest
 
 from qewton.equations import (
+    TimeVariable,
     Domain,
     Eq,
     FunctionSymbol,
@@ -28,7 +29,7 @@ from qewton.equations.fixtures import (
 from qewton.equations.model.shapes import infer_shapes
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 
 

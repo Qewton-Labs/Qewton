@@ -6,6 +6,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     Boundary,
     ConditionKind,
@@ -42,7 +43,7 @@ from qewton.equations.registry import Registered
 from qewton.geometries.discrete.point_cloud import PointCloud
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 dO = Boundary(Omega)
 u = FunctionSymbol(Variable("u", dim=1), x)
@@ -204,7 +205,6 @@ class TestAnalysis:
                 Eq(d(b, t), lap(b, y)).on(Line * I),
                 Eq(Restrict(b, start), Restrict(d(a, t), start)).on(start),
             ),
-            time=t,
         )
         ctx = AnalysisContext(problem.task(unknown=[a, b]))
         assert ctx.owners[2] == a

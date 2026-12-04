@@ -1,6 +1,7 @@
 import pytest
 
 from qewton.equations import (
+    TimeVariable,
     FunctionSymbol,
     Variable,
     d,
@@ -19,7 +20,7 @@ from qewton.equations.analysis.structure.structure import (
 from qewton.equations.fixtures import delay, heat, poisson
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 u = FunctionSymbol(Variable("u", dim=1), x * t)
 v = FunctionSymbol(Variable("v", dim=1), x * t)
 
@@ -242,7 +243,7 @@ def test_varying_sets_have_no_expression_batch_placement():
 def test_axes_without_unknown_derivatives_are_reported_as_decoupled():
     from qewton.equations import Domain, Eq, Problem, Product
 
-    time = Variable("t", dim=1)
+    time = TimeVariable()
     space = Variable("x", dim=1)
     omega = Domain("Omega", ambient=space)
     interval = Domain("I", ambient=time)
@@ -260,7 +261,7 @@ def test_differential_axes_are_not_reported_as_decoupled():
     omega = Domain("Omega", ambient=x)
     q = FunctionSymbol(Variable("q", dim=1), x * t)
     source = FunctionSymbol(Variable("source", dim=1), x * t)
-    problem = Problem((Eq(dt(q, t) + lap(q, x), source).on(omega),), time=t)
+    problem = Problem((Eq(dt(q, t) + lap(q, x), source).on(omega),))
     task = problem.task(unknown=[q], fixed={source: 1.0})
 
     assert AnalysisContext(task).decoupled_axes == ()
@@ -272,7 +273,7 @@ def test_coordinate_without_a_derivative_remains_decoupled():
     omega = Domain("Omega", ambient=x)
     q = FunctionSymbol(Variable("q", dim=1), x * t)
     source = FunctionSymbol(Variable("source", dim=1), x * t)
-    problem = Problem((Eq(dt(q, t), source).on(omega),), time=t)
+    problem = Problem((Eq(dt(q, t), source).on(omega),))
     task = problem.task(unknown=[q], fixed={source: 1.0})
 
     assert AnalysisContext(task).decoupled_axes == (x,)

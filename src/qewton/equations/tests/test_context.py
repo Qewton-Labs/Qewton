@@ -1,6 +1,7 @@
 import pytest
 
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     Domain,
     Eq,
@@ -105,7 +106,7 @@ def test_findings_of_every_pass_are_collected_errors_first():
 
 
 def test_a_lift_shows_up_as_information():
-    x, t = Variable("x", dim=2), Variable("t", dim=1)
+    x, t = Variable("x", dim=2), TimeVariable()
     from qewton.equations import Boundary, Product, Restrict, dt
 
     omega, interval = Domain("Omega", ambient=x), Domain("I", ambient=t)
@@ -117,7 +118,6 @@ def test_a_lift_shows_up_as_information():
             Eq(dt(w, t), 0).on(Product((omega, interval))),
             Eq(Restrict(w, boundary), g).on(boundary),
         ),
-        time=t,
     )
     ctx = AnalysisContext(problem.task(unknown=[w], fixed={g: 0.0}))
     assert [d.severity for d in ctx.diagnostics] == [Severity.INFO]

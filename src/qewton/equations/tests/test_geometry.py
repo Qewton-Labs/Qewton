@@ -4,7 +4,7 @@
 import pytest
 
 from qewton.config.variables import Variable
-from qewton.equations.geometry.coordinates import check_coordinate
+from qewton.equations.geometry.coordinates import TimeVariable, check_coordinate
 from qewton.geometries.base import Geometry
 from qewton.geometries.continuous.domains_1d.interval import Interval as IntervalGeometry
 from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
@@ -29,7 +29,7 @@ from qewton.equations.geometry.sets import (
 )
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 dO = Boundary(Omega)
 Gamma_D = Part("Gamma_D", dO)
@@ -196,7 +196,7 @@ class TestDomainOfAGeometry:
 
 class TestProductSyntax:
     def test_varargs_sequence_and_star_build_the_same_product(self):
-        x, t = Variable("x", dim=2), Variable("t", dim=1)
+        x, t = Variable("x", dim=2), TimeVariable()
         omega, interval = Domain("Omega", ambient=x), Domain("I", ambient=t)
         expected = Product((omega, interval))
         assert Product(omega, interval) == expected

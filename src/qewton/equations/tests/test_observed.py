@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     Domain,
     Eq,
@@ -21,14 +22,12 @@ from qewton.equations import (
 
 
 def heat_problem():
-    x, t = Variable("x", dim=2), Variable("t", dim=1)
+    x, t = Variable("x", dim=2), TimeVariable()
     u = FunctionSymbol(Variable("u", dim=1), x * t)
     nu = FunctionSymbol(Variable("nu", dim=1), x)
     omega, interval = Domain("Omega", ambient=x), Domain("I", ambient=t)
     bulk, start = omega * interval, omega * Slice(t, 0.0)
-    problem = Problem(
-        (Eq(dt(u, t) - nu * lap(u, x), 0).on(bulk), Eq(u, 0).on(start)), time=t
-    )
+    problem = Problem((Eq(dt(u, t) - nu * lap(u, x), 0).on(bulk), Eq(u, 0).on(start)))
     return problem, u, nu, bulk, start
 
 

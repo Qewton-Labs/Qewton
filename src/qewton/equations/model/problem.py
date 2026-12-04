@@ -10,12 +10,12 @@ that is the Task's job.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from qewton.config.variables import Variable
 from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.ops import AxisError
-from qewton.equations.geometry.coordinates import axes_text, check_coordinate
+from qewton.equations.geometry.coordinates import TimeVariable, axes_text
 from qewton.equations.geometry.sets import (
     Interface,
     Partition,
@@ -39,23 +39,26 @@ class Problem(Printable):
         partitions: Declared `Partition`s of sets into parts. Partitions implied by
             the markers of a mesh whose parts the constraints use are added.
         periodic: `Periodic` declarations: pairs of sets that are the same place.
-        time: The time coordinate (dim 1), or None for a stationary problem.
         interfaces: `Interface`s between subdomains that need transmission
             conditions, so that missing ones are reported.
         functions: Functions used in no constraint, such as the data of a learning
             task. A problem needs a constraint or a function.
 
-    Raises TypeError for entries of the wrong kind, ValueError for an empty problem
-    or a time coordinate of another dimension, and AxisError for a constraint using
+    `time` is the `TimeVariable` among the coordinates the problem uses, or None for
+    a stationary problem.
+
+    Raises TypeError for entries of the wrong kind, ValueError for an empty problem,
+    for two different time coordinates, or for a time coordinate that is also used
+    as a plain Variable of the same name, and AxisError for a constraint using
     coordinates its set does not have.
     """
 
     constraints: tuple[Constraint, ...]
     partitions: tuple[Partition, ...] = ()
     periodic: tuple[Periodic, ...] = ()
-    time: Variable | None = None
     interfaces: tuple[Interface, ...] = ()
     functions: tuple[FunctionSymbol, ...] = ()
+    time: TimeVariable | None = field(init=False, default=None, compare=False)
 
     def __post_init__(self):
         # Frozen dataclass: store the sequences as tuples, so the problem hashes.
@@ -67,12 +70,7 @@ class Problem(Printable):
         if not self.constraints and not self.functions:
             raise ValueError("A problem needs at least one constraint or function.")
         _check_types(self)
-        if self.time is not None:
-            check_coordinate(self.time)
-            if self.time.dim != 1:
-                raise ValueError(
-                    f"The time variable must be one-dimensional, got dim {self.time.dim}."
-                )
+        object.__setattr__(self, "time", _time_of(self._used_coordinates()))
         for constraint in self.constraints:
             _check_axes(constraint, self.time)
         # The markers of a mesh that name the parts in use partition what they cover;
@@ -131,16 +129,18 @@ class Problem(Printable):
 
     def coordinates(self) -> frozenset[Variable]:
         """Every coordinate the problem uses: those of its sets, the inputs of its
-        functions, coordinate components, derivative and shift axes, and time."""
-        found: set[Variable] = {axis for s in self.sets() for axis in s.axes}
+        functions, coordinate components, and derivative and shift axes."""
+        return frozenset(self._used_coordinates())
+
+    def _used_coordinates(self) -> list[Variable]:
+        """The coordinates of `coordinates`, each as often as it is used."""
+        found: list[Variable] = [axis for s in self.sets() for axis in s.axes]
         for constraint in self.constraints:
             for node in constraint.nodes():
-                found.update(node.coordinates())
+                found.extend(node.coordinates())
         for function in self.functions:
-            found.update(function.coordinates())
-        if self.time is not None:
-            found.add(self.time.whole)
-        return frozenset(found)
+            found.extend(function.coordinates())
+        return found
 
 
 def _check_types(problem: Problem) -> None:
@@ -163,6 +163,26 @@ def _check_types(problem: Problem) -> None:
                 raise TypeError(
                     f"Expected a {kind.__name__}, got {type(entry).__name__}."
                 )
+
+
+def _time_of(coordinates: list[Variable]) -> TimeVariable | None:
+    """The one `TimeVariable` among `coordinates`, or None if there is none."""
+    times = {c for c in coordinates if isinstance(c, TimeVariable)}
+    if len(times) > 1:
+        raise ValueError(
+            f"A problem has one time coordinate, got {axes_text(times)}. Use a plain "
+            "Variable for any other time-like coordinate, such as the variable of a "
+            "memory integral."
+        )
+    if not times:
+        return None
+    (time,) = times
+    if any(c == time and not isinstance(c, TimeVariable) for c in coordinates):
+        raise ValueError(
+            f"{time.name} is used both as a TimeVariable and as a plain Variable. "
+            "Use the same TimeVariable everywhere."
+        )
+    return time
 
 
 def _check_axes(constraint: Constraint, time: Variable | None) -> None:

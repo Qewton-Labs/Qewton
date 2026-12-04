@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 class Overview:
     """What a problem is made of. `print(overview(problem))` shows it.
 
-    `time` is the declared time coordinate, if any, and `space` the other coordinates.
+    `time` is the time coordinate (a `TimeVariable`), if any, and `space` the other coordinates.
     `sets` lists every set, including the factors of products. `functions` maps each
     function to its output shape, and `assumed` holds those whose shape was not
     declared and was taken to be scalar.

@@ -16,6 +16,7 @@ from qewton.equations.geometry.sets import (
 )
 from qewton.equations.model.problem import Problem
 from qewton.config.variables import Variable
+from qewton.equations.geometry.coordinates import TimeVariable
 
 
 def poisson() -> Problem:
@@ -43,7 +44,7 @@ def poisson() -> Problem:
 def heat() -> Problem:
     """w_t - lap w = f on Omega x I, with initial data w0 at t = 0."""
     x = Variable("x", dim=2)
-    t = Variable("t", dim=1)
+    t = TimeVariable()
     omega = Domain("Omega", ambient=x)
     space_time = Product((omega, Domain("I", ambient=t)))
     initial = Product((omega, Slice(t, 0.0)))
@@ -55,7 +56,6 @@ def heat() -> Problem:
             Eq(dt(w, t) - lap(w, x), f).on(space_time),
             Eq(Restrict(w, initial), w0).on(initial),
         ),
-        time=t,
     )
 
 
@@ -79,7 +79,7 @@ def neumann_poisson() -> Problem:
 
 def delay() -> Problem:
     """u_t(t) = -u(t - 1), with history phi on the interval [-1, 0]."""
-    t = Variable("t", dim=1)
+    t = TimeVariable()
     interval = Domain("I", ambient=t)
     history = Domain("H", ambient=t)
     u = FunctionSymbol(Variable("u", dim=1), t)
@@ -89,7 +89,6 @@ def delay() -> Problem:
             Eq(dt(u, t), -shift(u, t, -1)).on(interval),
             Eq(Restrict(u, history), phi).on(history),
         ),
-        time=t,
     )
 
 
@@ -133,7 +132,7 @@ def stokes() -> Problem:
 def wave() -> Problem:
     """w_tt - c^2 lap w = f on Omega x I, Dirichlet on the boundary, w and w_t at 0."""
     x = Variable("x", dim=2)
-    t = Variable("t", dim=1)
+    t = TimeVariable()
     omega = Domain("Omega", ambient=x)
     interval = Domain("I", ambient=t)
     side = Product((Boundary(omega), interval))
@@ -151,14 +150,13 @@ def wave() -> Problem:
             Eq(Restrict(w, initial), w0).on(initial),
             Eq(Restrict(dt(w, t), initial), w1).on(initial),
         ),
-        time=t,
     )
 
 
 def advection() -> Problem:
     """u_t + a . grad u = 0 on Omega x I, with inflow data on Gamma_in and u0 at t = 0."""
     x = Variable("x", dim=2)
-    t = Variable("t", dim=1)
+    t = TimeVariable()
     omega = Domain("Omega", ambient=x)
     interval = Domain("I", ambient=t)
     inflow = Part("Gamma_in", Boundary(omega))
@@ -174,7 +172,6 @@ def advection() -> Problem:
             Eq(Restrict(u, inflow_in_time), g).on(inflow_in_time),
             Eq(Restrict(u, initial), u0).on(initial),
         ),
-        time=t,
     )
 
 

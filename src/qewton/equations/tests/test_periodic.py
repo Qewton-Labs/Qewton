@@ -2,6 +2,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    TimeVariable,
     Boundary,
     Domain,
     Eq,
@@ -15,7 +16,7 @@ from qewton.equations import (
 )
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 dO = Boundary(Omega)
 GL, GR = Part("Gamma_L", dO), Part("Gamma_R", dO)

@@ -1,6 +1,7 @@
 import pytest
 
 from qewton.equations import (
+    TimeVariable,
     Domain,
     Eq,
     FunctionSymbol,
@@ -17,7 +18,7 @@ from qewton.equations.expr.ops import ShapeError
 from qewton.equations.printing.text import pretty
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 u = FunctionSymbol(Variable("u", dim=1), x)
 v = FunctionSymbol(Variable("v", dim=2), x)
 K = FunctionSymbol(Variable("K", dim=(2, 3)), x)

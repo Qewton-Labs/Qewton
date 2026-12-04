@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from qewton.equations import (
+    TimeVariable,
     Boundary,
     Domain,
     Eq,
@@ -20,7 +21,7 @@ from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.fixtures import delay, heat, periodic_poisson, poisson
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 I = Domain("I", ambient=t)
 
@@ -89,7 +90,6 @@ def test_time_lifting_is_applied_first():
             Eq(dt(q, t), 0).on(Product((Omega, I))),
             Eq(Restrict(q, dO), 0).on(dO),
         ),
-        time=t,
     )
     s = sig(problem, "q")
     assert "∂Omega × I" in {str(o) for o in s.evaluated_on}
@@ -114,7 +114,7 @@ class TestUnusedInputs:
     def test_an_input_no_constraint_can_use_is_warned(self):
         # No interval is declared, so nothing lifts the constraint to hold in time.
         q = FunctionSymbol(Variable("q", dim=1), x * t)
-        problem = Problem((Eq(q, 0).on(Omega),), time=t)
+        problem = Problem((Eq(q, 0).on(Omega),))
         found = AnalysisContext(problem.task()).signatures.diagnostics
         assert [d.severity for d in found] == [Severity.WARNING]
         assert "depend on t" in found[0].message
@@ -122,7 +122,7 @@ class TestUnusedInputs:
     def test_a_slice_counts_as_using_its_axis(self):
         q = FunctionSymbol(Variable("q", dim=1), x * t)
         start = Product((Omega, Slice(t, 0.0)))
-        problem = Problem((Eq(Restrict(q, start), 0).on(start),), time=t)
+        problem = Problem((Eq(Restrict(q, start), 0).on(start),))
         assert AnalysisContext(problem.task()).signatures.diagnostics == ()
 
 

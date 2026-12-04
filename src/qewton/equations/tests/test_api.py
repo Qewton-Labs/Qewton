@@ -7,9 +7,10 @@ from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol
 from qewton.equations.expr.wrappers import Integral, Shift
 from qewton.equations.expr.ops import OPS
 from qewton.equations.geometry.sets import Domain
+from qewton.equations.geometry.coordinates import TimeVariable
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 y3 = Variable("y", dim=3)
 u = FunctionSymbol(Variable("u"), x)
 v = FunctionSymbol(Variable("v"), x)

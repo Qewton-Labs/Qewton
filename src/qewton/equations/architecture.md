@@ -92,9 +92,12 @@ qewton/equations/
 
 ## 3. Model
 
-**Coordinates and sets.** A coordinate is a config `Variable` (no wrapper, no kind);
-`Problem(time=t)` declares the time coordinate, the task creates parameter axes
-`p_<name>`, every other coordinate is spatial. `Coord(x, i)` is the coordinate
+**Coordinates and sets.** A coordinate is a config `Variable`. The time coordinate
+is a `TimeVariable` (one-dimensional, "t" by default), which the problem finds among
+its coordinates; a problem has at most one, and a time-like coordinate that is not
+the evolution direction (space-time formulations, the variable of a memory integral)
+is a plain `Variable`. The task creates parameter axes `p_<name>`; every other
+coordinate is spatial. `Coord(x, i)` is the coordinate
 function. Sets: `Domain`, `Boundary`, `Part`, `Product`, `Slice`, `Interface`;
 `Partition` and `Periodic` are declarations. A time slice is always a factor of a
 `Product` (Ω × {0}). All subset reasoning is in `geometry/sets.py`. ∂(Ω × I) stays a
@@ -114,8 +117,8 @@ operand does not depend on is an `AxisError`. `Integral`, `Shift` (delays, perio
 conditions) and global constraints (`on=None`) are supported; delays need history on
 an interval, not a slice.
 
-**Problem.** Constraints, partitions, periodic declarations, interfaces and the time
-coordinate. A constraint may only use the coordinates of its set; the exception is
+**Problem.** Constraints, partitions, periodic declarations and interfaces; its
+`time` is the `TimeVariable` in use, or None. A constraint may only use the coordinates of its set; the exception is
 time, which normalisation lifts.
 
 **Task.** `problem.task(unknown=..., fixed=..., varying=...)` or `learn(inputs,

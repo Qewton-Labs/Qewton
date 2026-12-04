@@ -15,9 +15,10 @@ from qewton.equations.geometry.sets import (
 )
 from qewton.equations.model.problem import Problem
 from qewton.equations.printing.text import pretty
+from qewton.equations.geometry.coordinates import TimeVariable
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 Interval = Domain("I", ambient=t)
 dO = Boundary(Omega)
@@ -138,7 +139,6 @@ class TestConstraintsAndProblems:
                 Eq(api.dt(u_xt, t) - api.lap(u_xt, x), f).on(Product((Omega, Interval))),
             ),
             partitions=(Partition(dO, (GD, GN)),),
-            time=t,
         )
         text = pretty(problem)
         assert text.splitlines() == [

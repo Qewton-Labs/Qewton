@@ -24,6 +24,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     BatchMode,
     Boundary,
@@ -70,7 +71,7 @@ def fn(name, inputs, dim=1):
 def box(name="Omega", parts=("Wall", "Out")):
     """A 2D domain whose boundary is split into two named parts, and a time axis."""
     x = Variable("x", dim=2)
-    t = Variable("t", dim=1)
+    t = TimeVariable()
     omega = Domain(name, ambient=x)
     boundary = Boundary(omega)
     first, second = Part(parts[0], boundary), Part(parts[1], boundary)
@@ -233,7 +234,6 @@ class FlowHeat:  # pylint: disable=too-many-instance-attributes
                 )
         problem = Problem(
             tuple(constraints),
-            time=g.t if self.transient else None,
             partitions=(g.partition,),
         )
         symbols = {"u": u, "p": p, "T": temp, "k": k, "beta": beta}
@@ -569,9 +569,7 @@ def thermoelastic(transient=False, dilatation=False, initial=("T",)):
             constraints.append(
                 Eq(Restrict(field, g.initial), fn(f"{name}_0", x, dim)).on(g.initial)
             )
-    problem = Problem(
-        tuple(constraints), time=g.t if transient else None, partitions=(g.partition,)
-    )
+    problem = Problem(tuple(constraints), partitions=(g.partition,))
     return analyse(problem, u, temp)
 
 
@@ -658,7 +656,7 @@ def biot(initial=("p",)):
         constraints.append(
             Eq(Restrict(field, g.initial), fn(f"{name}_0", x, dim)).on(g.initial)
         )
-    problem = Problem(tuple(constraints), time=t, partitions=(g.partition,))
+    problem = Problem(tuple(constraints), partitions=(g.partition,))
     return analyse(problem, u, p)
 
 
@@ -741,9 +739,7 @@ def swelling(transient=False):
     ]
     if transient:
         constraints.append(Eq(Restrict(conc, g.initial), 0).on(g.initial))
-    problem = Problem(
-        tuple(constraints), time=g.t if transient else None, partitions=(g.partition,)
-    )
+    problem = Problem(tuple(constraints), partitions=(g.partition,))
     return analyse(problem, u, conc)
 
 
@@ -782,7 +778,7 @@ def two_fluid(surface_tension=True, stress_balance=True, transient=False, initia
 
     On the interface: [u] = 0 and [σn] = σ_s κ n (or 0); u = 0 on ∂Ω.
     """
-    x, t = Variable("x", dim=2), Variable("t", dim=1)
+    x, t = Variable("x", dim=2), TimeVariable()
     omega = Domain("Omega", ambient=x)
     liquid, air = Part("Liquid", omega), Part("Air", omega)
     gamma = Interface(liquid, air)
@@ -824,7 +820,6 @@ def two_fluid(surface_tension=True, stress_balance=True, transient=False, initia
             )
     problem = Problem(
         tuple(constraints),
-        time=t if transient else None,
         partitions=(Partition(omega, (liquid, air)),),
         interfaces=(gamma,),
     )

@@ -4,9 +4,10 @@ from qewton.config.variables import Variable
 from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol, Normal
 from qewton.equations.expr.wrappers import Restrict
 from qewton.equations.geometry.sets import Boundary, Domain, Part, Product, Slice
+from qewton.equations.geometry.coordinates import TimeVariable
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 dO = Boundary(Omega)
 Gamma_D = Part("Gamma_D", dO)

@@ -1,6 +1,7 @@
 import pytest
 
 from qewton.equations import (
+    TimeVariable,
     Boundary,
     Const,
     Eq,
@@ -17,7 +18,7 @@ from qewton.equations import (
 from qewton.equations.expr.ops import ShapeError
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 u = FunctionSymbol(Variable("u", dim=1), x)
 v = FunctionSymbol(Variable("v", dim=2), x)
 u_xt = FunctionSymbol(Variable("u", dim=1), x * t)

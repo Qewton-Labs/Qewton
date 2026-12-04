@@ -1,5 +1,6 @@
 from qewton.equations.expr.ops import OPS
 from qewton.equations import (
+    TimeVariable,
     Boundary,
     Complementary,
     Const,
@@ -32,7 +33,7 @@ from qewton.equations.fixtures import (
 )
 
 x = Variable("x", dim=2)
-t = Variable("t", dim=1)
+t = TimeVariable()
 Omega = Domain("Omega", ambient=x)
 I = Domain("I", ambient=t)
 dO = Boundary(Omega)
@@ -51,7 +52,6 @@ def heat_with_dirichlet(on=dO, rhs=g, interval=True):
             Eq(Restrict(w, on), rhs).on(on),
             Eq(Restrict(w, initial), w0).on(initial),
         ),
-        time=t,
     )
 
 
@@ -93,7 +93,6 @@ def test_time_independent_data_is_not_a_reason_to_lift():
             Eq(dt(w, t), 0).on(space_time),
             Eq(g, 1).on(dO),
         ),
-        time=t,
     )
     assert ons(normalize(c).problem) == ons(c)
 
@@ -101,7 +100,7 @@ def test_time_independent_data_is_not_a_reason_to_lift():
 def test_a_global_constraint_in_time_moves_to_the_interval():
     q = FunctionSymbol(Variable("q", dim=1), x * t)
     problem = Problem(
-        (Eq(dt(q, t), 0).on(space_time), Eq(integral(q, Omega), 0).on(None)), time=t
+        (Eq(dt(q, t), 0).on(space_time), Eq(integral(q, Omega), 0).on(None))
     )
     result = normalize(problem)
     assert result.problem.constraints[1].on == I
@@ -109,7 +108,7 @@ def test_a_global_constraint_in_time_moves_to_the_interval():
 
 def test_a_global_constraint_without_time_stays_global():
     p = FunctionSymbol(Variable("p", dim=1), x)
-    problem = Problem((Eq(integral(p, Omega), 0).on(None),), time=t)
+    problem = Problem((Eq(integral(p, Omega), 0).on(None),))
     assert ons(normalize(problem).problem) == [None]
 
 
@@ -128,7 +127,6 @@ def test_two_intervals_are_ambiguous():
             Eq(w, 0).on(Product((Omega, other))),
             Eq(Restrict(w, dO), g).on(dO),
         ),
-        time=t,
     )
     result = normalize(problem)
     assert ons(result.problem) == ons(problem)
@@ -217,13 +215,12 @@ class TestCanonicalForms:
 
 
 def test_an_initial_condition_on_a_slice_is_not_lifted():
-    x, t = Variable("x", dim=2), Variable("t", dim=1)
+    x, t = Variable("x", dim=2), TimeVariable()
     u = FunctionSymbol(Variable("u", dim=1), x * t)
     omega, interval = Domain("Omega", ambient=x), Domain("I", ambient=t)
     initial = omega * Slice(t, 0.0)
     problem = Problem(
         (Eq(dt(u, t) - lap(u, x), 0).on(omega * interval), Eq(u, 0).on(initial)),
-        time=t,
     )
     result = normalize(problem)
     assert result.problem.constraints[1].on == initial

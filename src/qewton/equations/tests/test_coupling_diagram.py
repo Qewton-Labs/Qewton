@@ -3,6 +3,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 from qewton.equations import (
+    TimeVariable,
     Domain,
     Eq,
     FunctionSymbol,
@@ -52,12 +53,12 @@ def test_heat_diagram_marks_varying_data_and_can_be_drawn():
 
 
 def test_data_and_unknowns_are_linked_to_every_set_they_are_evaluated_on():
-    x, t = Variable("x", dim=2), Variable("t", dim=1)
+    x, t = Variable("x", dim=2), TimeVariable()
     u = FunctionSymbol(Variable("u", dim=1), x * t)
     f = FunctionSymbol(Variable("f", dim=1), t)
     omega, interval = Domain("Omega", ambient=x), Domain("I", ambient=t)
     bulk, start = omega * interval, omega * Slice(t, 0.0)
-    problem = Problem((Eq(dt(u, t) - lap(u, x), f).on(bulk), Eq(u, 0).on(start)), time=t)
+    problem = Problem((Eq(dt(u, t) - lap(u, x), f).on(bulk), Eq(u, 0).on(start)))
     diagram = coupling_diagram(problem.task(unknown=[u], fixed=[f]))
     on = {(e.left[1], e.right[1]) for e in diagram.edges if e.kind == "on"}
     assert ("u[0]", str(start)) in on and ("u[0]", str(bulk)) in on

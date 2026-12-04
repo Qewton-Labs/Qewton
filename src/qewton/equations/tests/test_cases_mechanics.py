@@ -24,6 +24,7 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations import (
+    TimeVariable,
     AnalysisContext,
     Boundary,
     Domain,
@@ -87,7 +88,7 @@ class Body:  # pylint: disable=too-many-public-methods
 
     @cached_property
     def t(self):
-        return Variable("t", dim=1) if self.transient else None
+        return TimeVariable() if self.transient else None
 
     @property
     def inputs(self):
@@ -190,8 +191,6 @@ class Body:  # pylint: disable=too-many-public-methods
     def problem(self, *constraints, **kwargs):
         if self.parts:
             kwargs.setdefault("partitions", (Partition(self.boundary, self.parts),))
-        if self.transient:
-            kwargs.setdefault("time", self.t)
         return Problem(constraints, **kwargs)
 
     # Expected weak-form terms -------------------------------------------------------
