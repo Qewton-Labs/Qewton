@@ -56,7 +56,7 @@ class EquationFeatures(FeatureExtractor):
         yield self.feature(
             "pde_types",
             classification.pde_types,
-            "; ".join(f"{f.subject}: {f.value.value}" for f in classification.blocks),
+            "; ".join(f"{b.subject}: {b.type.value}" for b in classification.blocks),
         )
         blocks = [
             b
@@ -115,7 +115,7 @@ class EquationFeatures(FeatureExtractor):
             bool(classification.relations),
             f"{len(classification.relations)} inequalities or complementarities",
         )
-        kinds = [f.value for f in classification.conditions]
+        kinds = [c.kind for c in classification.conditions]
         yield self.feature(
             "conditions", len(kinds), "constraints that are not bulk equations"
         )

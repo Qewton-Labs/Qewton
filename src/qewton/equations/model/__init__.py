@@ -18,7 +18,7 @@ from qewton.equations.model.layout import Discretization, PointLayout, SampleLay
 from qewton.equations.model.learning import learn
 from qewton.equations.model.data import FunctionData
 from qewton.equations.model.problem import Problem
-from qewton.equations.model.ranges import Range
+from qewton.equations.model.ranges import Range, Scale
 from qewton.equations.model.samples import Samples
 from qewton.equations.model.shapes import Inference, infer_shapes
 from qewton.equations.model.task import Role, Task, TaskError, TaskKind
@@ -39,6 +39,7 @@ __all__ = [
     "infer_shapes",
     "Problem",
     "Range",
+    "Scale",
     "Samples",
     "Role",
     "Task",

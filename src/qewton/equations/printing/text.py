@@ -9,6 +9,7 @@ they are needed. `pretty` is the printer used by `str()` on every symbolic objec
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import singledispatchmethod
 from typing import ClassVar
 
@@ -69,15 +70,6 @@ class TextPrinter:
         OPS.div: ("∇", "·"),
         OPS.curl: ("∇", "×"),
         OPS.lap: ("Δ", " "),
-    }
-    # Operators with their own notation: the method that writes them.
-    written: ClassVar[dict[Operator, str]] = {
-        OPS.add: "_sum",
-        OPS.sub: "_difference",
-        OPS.neg: "_negation",
-        OPS.mul: "_product",
-        OPS.pow: "_power",
-        OPS.d: "_partial",
     }
     precedence: ClassVar[dict[Operator, int]] = {
         OPS.add: ADD,
@@ -161,7 +153,7 @@ class TextPrinter:
         op, args = expr.op, expr.args
         written = self.written.get(op)
         if written is not None:
-            return getattr(self, written)(*args)
+            return written(self, *args)
         if op in self.prefix:
             symbol, separator = self.prefix[op]
             operand, axes = args
@@ -194,6 +186,16 @@ class TextPrinter:
             return base_text + str(exponent.value).translate(_SUPERSCRIPT)
         return f"{base_text}^{self.operand(exponent, ATOM)}"
 
+    # Operators with their own notation, and the method that writes them.
+    written: ClassVar[dict[Operator, Callable[..., str]]] = {
+        OPS.add: _sum,
+        OPS.sub: _difference,
+        OPS.neg: _negation,
+        OPS.mul: _product,
+        OPS.pow: _power,
+        OPS.d: _partial,
+    }
+
     def operand(self, expr: Expr, minimum: int) -> str:
         """`expr` in parentheses if it binds looser than the level `minimum`."""
         text = self.node(expr)
@@ -203,8 +205,8 @@ class TextPrinter:
         """The right operand of +, − or ·: also in parentheses if it starts with a
         minus sign, so that u·(−2) and u − (−v) stay readable."""
         text = self.operand(expr, minimum)
-        if self._signed(expr) and not text.startswith("("):
-            return f"({text})"
+        if self._signed(expr) and self.level(expr) >= minimum:
+            return f"({text})"  # not bracketed by `operand`, but starts with a minus
         return text
 
     def level(self, expr: Expr) -> int:

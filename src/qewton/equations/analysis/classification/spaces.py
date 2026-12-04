@@ -31,11 +31,12 @@ H2 < ...; H(div) and H(curl) together give H1. Time derivatives are ignored.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar
 
 from qewton.config.variables import Variable
-from qewton.equations.analysis.classification.facts import Fact
+from qewton.equations.analysis.classification.facts import Finding, FindingKind
 from qewton.equations.analysis.classification.rows import Region, Row
 from qewton.equations.analysis.classification.traces import TraceKind, vector_count
 from qewton.equations.analysis.structure.structure import signed_terms
@@ -233,8 +234,36 @@ def _dual_mixed(rows: list[Row], time: Variable | None) -> set[FunctionSymbol]:
     return found
 
 
-def function_spaces(rows: tuple[Row, ...], time: Variable | None) -> tuple[Fact, ...]:
-    """One fact per unknown that occurs in a bulk equation."""
+@dataclass(frozen=True)
+class SpaceGuess(Finding):
+    """The first-guess function space of the unknown `symbol`, read from the bulk
+    equations with the indices `equations`."""
+
+    rule = FindingKind.FUNCTION_SPACE
+
+    symbol: FunctionSymbol
+    space: FunctionSpace
+    why: str
+    equations: tuple[int, ...] = ()
+
+    @property
+    def subject(self) -> FunctionSymbol:
+        return self.symbol
+
+    @property
+    def value(self) -> FunctionSpace:
+        return self.space
+
+    @property
+    def constraints(self) -> tuple[int, ...]:
+        return self.equations
+
+
+def function_spaces(
+    rows: tuple[Row, ...], time: Variable | None
+) -> tuple[SpaceGuess, ...]:
+    """The first-guess space of each unknown that occurs in a bulk equation; `time`
+    is the time coordinate or None."""
     bulk = [row for row in rows if row.region is Region.BULK]
     mixed = _dual_mixed(bulk, time)
     spaces: dict[FunctionSymbol, FunctionSpace] = {}
@@ -249,8 +278,7 @@ def function_spaces(rows: tuple[Row, ...], time: Variable | None) -> tuple[Fact,
             spaces[symbol] = spaces.get(symbol, FunctionSpace.L2).stronger(need)
             where.setdefault(symbol, []).append(row.index)
     return tuple(
-        Fact(
-            "function_space",
+        SpaceGuess(
             symbol,
             space,
             "derivatives left after moving half the equation order to the test function"

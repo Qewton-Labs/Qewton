@@ -33,13 +33,13 @@ class FeatureExtractor(Registered):
 
     registry: ClassVar[dict[str, type[FeatureExtractor]]] = {}
 
-    group: ClassVar[str]
+    group: ClassVar[str] = ""
     produces: ClassVar[tuple[str, ...]] = ()
     needs: ClassVar[tuple[Needs, ...]] = ()
 
     @classmethod
     def _validate(cls, others: dict[str, type]) -> None:
-        if not getattr(cls, "group", ""):
+        if not cls.group:
             raise FeatureError(f"{cls.__name__} needs a `group`.")
         if len(set(cls.produces)) != len(cls.produces):
             raise FeatureError(f"{cls.__name__} lists a feature name twice.")

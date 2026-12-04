@@ -292,15 +292,18 @@ class ShapeReader:
         )
 
 
+_UNITS = ("kB", "MB", "GB")
+
+
 def _bytes(count: int | None) -> str:
     """A size in bytes as text, e.g. "4.1 MB"; "" if unknown."""
     if count is None:
         return ""
     if count < 1000:
         return f"{count} B"
-    size = float(count)
-    for unit in ("kB", "MB", "GB"):
+    size, unit = float(count), _UNITS[0]
+    for unit in _UNITS:
         size /= 1000
-        if size < 1000 or unit == "GB":
+        if size < 1000:
             break
     return f"{size:.1f} {unit}"

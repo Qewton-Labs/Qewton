@@ -1,37 +1,67 @@
-"""Fact: one classification result together with the rule and the reason behind it."""
+"""Findings: results of the analysis, each with the rule and the reason behind it.
+
+A `Finding` is a typed record (the PDE type of an equation, the kind of a condition, a
+condition count, ...) with typed fields for code to read. Every finding also offers
+one display interface, which reports and suggestions use:
+
+- `rule`: what kind of finding it is, a `FindingKind`;
+- `subject`: what it is about (a constraint, an unknown, a set, a label);
+- `value`: what was found, e.g. a `PdeType`;
+- `why`: a sentence saying how it was found;
+- `constraints`: the indices of the normalized constraints it was read from.
+
+A record defines `subject`, `value` and `constraints` as properties of its typed
+fields. `Fact` is the generic finding for anything without a record of its own.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from enum import Enum
+
+
+class FindingKind(str, Enum):
+    """What a finding is about; its `rule`. A string enum, so it compares equal to
+    its value."""
+
+    PDE_TYPE = "pde_type"
+    RELATION = "relation"
+    BLOCK_TYPE = "block_type"
+    CONDITION = "condition"
+    BOUNDARY_COUNT = "boundary_count"
+    INTERFACE_COUNT = "interface_count"
+    INITIAL_COUNT = "initial_count"
+    FUNCTION_SPACE = "function_space"
+    BATCH_MODE = "batch_mode"
+    TRAINING_MODE = "training_mode"
+    SAMPLE_LAYOUT = "sample_layout"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class Finding:
+    """Base of the findings; see the module docstring for what each one offers."""
+
+    rule: FindingKind
+    subject: object
+    value: object
+    why: str
+    constraints: tuple[int, ...]
+
+    def __str__(self) -> str:
+        value = self.value.value if isinstance(self.value, Enum) else self.value
+        return f"{self.subject}: {value}  ({self.why})"
 
 
 @dataclass(frozen=True)
-class Fact:
-    """A finding of `classify`.
+class Fact(Finding):
+    """A finding without a record of its own, e.g. the evidence of a suggestion."""
 
-    `rule` is a stable id such as "pde_type", `subject` is what the fact is about (a
-    constraint, an unknown, a set), `value` the finding, `why` a sentence saying how it
-    was derived, and `constraints` the zero-based indices of the (normalized)
-    constraints it was read from.
-    """
-
-    rule: str
+    rule: FindingKind
     subject: object
     value: object
     why: str
     constraints: tuple[int, ...] = ()
 
-    def __str__(self) -> str:
-        value = getattr(self.value, "value", self.value)
-        return f"{self.subject}: {value}  ({self.why})"
-
-
-def by_constraint(facts: Iterable[Fact]) -> dict[int, Any]:
-    """The value of each fact by the index of the constraint it is about.
-
-    For facts about one constraint each, such as the PDE type of an equation or the
-    kind of a condition.
-    """
-    return {fact.constraints[0]: fact.value for fact in facts}
+    __str__ = Finding.__str__

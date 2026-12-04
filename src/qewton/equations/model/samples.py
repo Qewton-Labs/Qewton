@@ -95,7 +95,7 @@ class Samples:
         _refuse(data)
         found = _backend_of(data)
         if found is not None:
-            if len(getattr(data, "shape", ())) == 0:
+            if len(data.shape) == 0:
                 raise ValueError(
                     "Samples need one entry per sample along the first axis; "
                     "got a single value."

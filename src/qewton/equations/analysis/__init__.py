@@ -18,6 +18,7 @@ from qewton.equations.analysis import classification, prepare, structure, sugges
 from qewton.equations.analysis.classification import *
 from qewton.equations.analysis.context import (
     AnalysisContext,
+    Section,
     batch_placement,
     batching,
     classify,
@@ -38,6 +39,7 @@ from qewton.equations.analysis.training import TrainingMode
 
 __all__ = [
     "AnalysisContext",
+    "Section",
     "batch_placement",
     "batching",
     "classify",

@@ -21,6 +21,7 @@ The functions at the end, such as `classify(task)`, are shortcuts for one result
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from functools import cached_property
 from math import prod
 
@@ -65,6 +66,20 @@ from qewton.equations.expr.ops import Linearity
 from qewton.equations.model.constraints import Constraint, Relation
 from qewton.equations.model.problem import Problem
 from qewton.equations.model.task import Role, Task
+
+
+class Section(str, Enum):
+    """The sections of `AnalysisContext.report`, in the order they appear."""
+
+    TASK = "Task"
+    SIGNATURES = "Signatures"
+    NORMALIZED = "Normalized"
+    EQUATIONS = "Equations"
+    DATA = "Data"
+    BATCHING = "Batching"
+    CLASSIFICATION = "Classification"
+    SUGGESTIONS = "Suggestions"
+    DIAGNOSTICS = "Diagnostics"
 
 
 # One property per analysis result, so the count grows with the analysis.
@@ -281,28 +296,30 @@ class AnalysisContext:  # pylint: disable=too-many-public-methods
         problem nor a classification to show.
         """
         equations = bool(self.problem.constraints)
-        lines = _section("Task", str(self.task).splitlines() or ["(no roles given)"])
-        lines += _section("Signatures", str(self.signatures).splitlines())
+        task = str(self.task).splitlines() or ["(no roles given)"]
+        lines = _section(Section.TASK, task)
+        lines += _section(Section.SIGNATURES, str(self.signatures).splitlines())
         if equations:
-            lines += _section("Normalized", str(self.problem).splitlines())
+            lines += _section(Section.NORMALIZED, str(self.problem).splitlines())
         else:
-            lines += _section("Equations", ["none: the analysis looks at the data"])
+            lines += _section(Section.EQUATIONS, ["none: the analysis looks at the data"])
         if self.sample_layouts:
-            lines += _section("Data", str(self.sample_layouts).splitlines())
+            lines += _section(Section.DATA, str(self.sample_layouts).splitlines())
         if self.batching:
-            lines += _section("Batching", str(self.batching).splitlines())
+            lines += _section(Section.BATCHING, str(self.batching).splitlines())
         if self.ok and self.task.unknowns:
             if self.classifiable:
-                lines += _section("Classification", str(self.classification).splitlines())
+                classified = str(self.classification).splitlines()
+                lines += _section(Section.CLASSIFICATION, classified)
             suggestions = [str(s) for s in self.suggestions]
-            lines += _section("Suggestions", suggestions or ["none"])
+            lines += _section(Section.SUGGESTIONS, suggestions or ["none"])
         diagnostics = [str(d) for d in self.diagnostics]
-        lines += _section("Diagnostics", diagnostics or ["none"])
+        lines += _section(Section.DIAGNOSTICS, diagnostics or ["none"])
         return "\n".join(lines)
 
 
-def _section(title: str, lines: list[str]) -> list[str]:
-    return [title] + [f"  {line}" for line in lines]
+def _section(title: Section, lines: list[str]) -> list[str]:
+    return [title.value] + [f"  {line}" for line in lines]
 
 
 # Shortcuts for a single result.

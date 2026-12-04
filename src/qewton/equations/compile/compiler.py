@@ -57,7 +57,7 @@ class WeakFormCompiler:
         self.cutter = Cutter(allowed, shapes, self.time)
         self.conditions = tuple(
             Condition(item, part)
-            for item in ctx.classification.condition_data
+            for item in ctx.classification.conditions
             if item.row.region is Region.BOUNDARY
             and (part := spatial_domain(item.row.constraint.on, self.time)) is not None
         )
@@ -190,7 +190,7 @@ class WeakFormCompiler:
     def _others(self) -> tuple[list[Constraint], list[Constraint], list[Diagnostic]]:
         """The essential conditions, the conditions kept as they are, and what is
         left out."""
-        data = {item.row.index: item for item in self.ctx.classification.condition_data}
+        data = {item.row.index: item for item in self.ctx.classification.conditions}
         essential: list[Constraint] = []
         kept: list[Constraint] = []
         notes: list[Diagnostic] = []

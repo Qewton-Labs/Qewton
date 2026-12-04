@@ -12,19 +12,16 @@ given, in `problem.task`, `learn` (which gained `fixed=`) or later with
 `task.set_data`, and raises a TaskError; `AnalysisContext` analyses a snapshot of the
 task. `Observed` and `LearnedMapping.samples`/`.on` are gone.
 
-## 2. Typed classification records
+## 2. Typed classification records — done
 
-**Problem.** Classification results are `Fact(subject: object, value: object)`.
-Subjects are formatted strings ("u, order 0", "Liquid | Air, interface value", "p, u")
-that tests key on; values are bare tuples or enums that consumers re-parse.
-`conditions.py` (650 lines) is a set of functions passing a `Context`, and its three
-count functions return differently shaped results.
-
-**Design.** Frozen records such as `EquationType(row, PdeType)`,
-`BlockType(unknowns, PdeType)`, `ConditionCount(region, where, unknowns, kind, order,
-given, needed, rows)` with `missing`, and `SpaceGuess(symbol, space)`; `Fact` stays
-the display form. `conditions.py` becomes a `ConditionAnalysis` class that computes the
-condition data, the counts and the notes. `Count` and `Counted` are a first step.
+The classification holds typed findings (`analysis/classification/facts.py`):
+`EquationType(row, type)`, `Inequality(row, relation)`, `BlockType(unknowns,
+equations, type, multiplier)`, `ConditionData`, `ConditionCount(scope, region,
+per_unknown, order)` with `given`, `needed` and `missing`, and `SpaceGuess(symbol,
+space)`. Every finding keeps the display interface (`rule`, `subject`, `value`, `why`,
+`constraints`) for reports and suggestion evidence; code reads the typed fields.
+`conditions.py` is a `ConditionAnalysis` class that computes the condition data, the
+counts and their notes.
 
 ## 3. `compile/boundary.py` as classes
 

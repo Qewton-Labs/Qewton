@@ -391,7 +391,7 @@ class TestConsistency:
             Fingerprint.of(task, extractors=[Forger])
 
     def test_enums_and_arrays(self):
-        assert Feature.of("a.b", Needs.EQUATIONS).value == "has_equations"
+        assert Feature.of("a.b", Needs.EQUATIONS).value == "equations"
         from qewton.geometries.base import (
             Structure,
         )  # pylint: disable=import-outside-toplevel

@@ -86,7 +86,7 @@ qewton/equations/
     │   │   ├── equations.py     # PDE type per equation, block types, saddle points
     │   │   ├── conditions.py    # BC kinds (from the space), counts per unknown, transport and constant notes
     │   │   ├── spaces.py        # FunctionSpace (L2, Hᵏ, H(div), H(curl)) and the first-guess space of each unknown
-    │   │   ├── facts.py         # Fact(rule, subject, value, why, constraints)
+    │   │   ├── facts.py         # Finding (rule, subject, value, why, constraints) and the generic Fact
     │   │   └── classify.py      # Classification, build_classification
     │   └── suggestions/             # method suggestions with rationale (M6): base.py (Rule, Suggestion, suggest), rules.py (built-in rules)
     ├── compile/
@@ -424,7 +424,7 @@ Batched reporting (M5): `batching(task)` returns one `BatchEntry` per parameter 
 
 ### 6.5 classify
 
-Built (M4): `classify(task)` returns a `Classification` of `Fact`s, each with its rule and reason, plus warnings. The notes below say what was implemented and where it is deliberately rough.
+Built (M4): `classify(task)` returns a `Classification` of typed findings (`EquationType`, `Inequality`, `BlockType`, `ConditionData`, `ConditionCount`, `SpaceGuess`), each with its rule and reason, plus warnings; `ConditionAnalysis` computes the conditions, counts and notes. The notes below say what was implemented and where it is deliberately rough.
 
 - The PDE type rule uses the highest time order t and space order s per bulk equation (see the table in `classification/equations.py`). The sign of the leading terms is not checked. A coupled block takes the dominant type of its equations, or SADDLE_POINT when an unknown (the multiplier) is missing from fewer equations than the other unknowns have components.
 - Conditions are told apart by where they hold: a time slice or a delay history is INITIAL, a boundary or part is a boundary condition (Dirichlet, Neumann, Robin, or PERIODIC for the second set of a `Periodic`), no set is GLOBAL.
@@ -466,7 +466,7 @@ A rule table: conditions on facts produce a `Suggestion(method, evidence)`.
 | task asks to generalise to unseen parameters | DeepONet, FNO, or a parametric PINN |
 | batched domain with fixed topology | pull back to a reference domain |
 
-Every `Fact` and `Suggestion` carries its evidence (the nodes involved and the rule id), so the report can explain why each suggestion was made.
+Every finding and `Suggestion` carries its evidence (the nodes involved and the rule id), so the report can explain why each suggestion was made.
 
 ---
 
@@ -685,5 +685,5 @@ The questions below are still open.
 - All nodes are frozen dataclasses. `FunctionSymbol` is compared by identity (`eq=False`); everything else is compared structurally.
 - Never overload `==` on `Expr` to build equations; use `Eq()`.
 - Passes never mutate nodes; they write into `AnalysisContext`.
-- Every `Fact` and `Suggestion` carries its evidence.
+- Every finding and `Suggestion` carries its evidence.
 - Every pass gets golden tests against the canonical fixtures.

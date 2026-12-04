@@ -189,7 +189,7 @@ class TestAnalysis:
             )
         )
         ctx = AnalysisContext(problem.task(unknown=[velocity, p]))
-        (item,) = ctx.classification.condition_data
+        (item,) = ctx.classification.conditions
         assert ctx.owners[item.row.index] == item.unknown
 
     def test_an_initial_condition_belongs_to_the_highest_time_order(self):
@@ -208,7 +208,7 @@ class TestAnalysis:
         )
         ctx = AnalysisContext(problem.task(unknown=[a, b]))
         assert ctx.owners[2] == a
-        initial = [i for i in ctx.classification.condition_data if i.row.index == 2]
+        initial = [i for i in ctx.classification.conditions if i.row.index == 2]
         assert initial[0].unknown == a
 
     def test_a_boundary_without_conditions_is_counted(self):

@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, ClassVar
 
 from qewton.equations.analysis.classification.equations import PdeType
-from qewton.equations.analysis.classification.facts import Fact
+from qewton.equations.analysis.classification.facts import Fact, FindingKind
 from qewton.equations.analysis.classification.spaces import FunctionSpace
 from qewton.equations.model.layout import Discretization, SampleLayout
 from qewton.equations.analysis.structure.batching import BatchMode
@@ -101,15 +101,13 @@ class HigherOrderElements(Rule):
     )
 
     def check(self, ctx: AnalysisContext) -> Iterator[Suggestion]:
-        facts = [
-            f
-            for f in ctx.classification.spaces
-            if f.value.rank >= FunctionSpace.H2.rank  # type: ignore[union-attr]
+        guesses = [
+            g for g in ctx.classification.spaces if g.space.rank >= FunctionSpace.H2.rank
         ]
-        if facts:
-            names = ", ".join(sorted(f.subject.name for f in facts))  # type: ignore
+        if guesses:
+            names = ", ".join(sorted(g.symbol.name for g in guesses))
             yield self.suggestion(
-                f"{names} need second derivatives (H2 or higher)", facts
+                f"{names} need second derivatives (H2 or higher)", guesses
             )
 
 
@@ -132,14 +130,14 @@ class ActiveSet(Rule):
     method = "a projection or active-set method"
 
     def check(self, ctx: AnalysisContext) -> Iterator[Suggestion]:
-        facts = ctx.classification.relations
-        if not facts:
+        found = ctx.classification.relations
+        if not found:
             return
         why = "a complementarity or inequality constraint"
-        if any(f.value is Relation.COMPLEMENTARITY for f in facts):
-            yield self.suggestion(why, facts, method="active-set or semismooth Newton")
+        if any(i.relation is Relation.COMPLEMENTARITY for i in found):
+            yield self.suggestion(why, found, method="active-set or semismooth Newton")
         else:
-            yield self.suggestion(why, facts)
+            yield self.suggestion(why, found)
 
 
 class StationarySolves(Rule):
@@ -169,7 +167,13 @@ class BatchModeRule(Rule, register=False):
         for entry in ctx.batching.entries:
             if entry.mode is self.mode:
                 name = entry.axis.name
-                fact = Fact("batch_mode", name, entry.mode, str(entry), entry.constraints)
+                fact = Fact(
+                    FindingKind.BATCH_MODE,
+                    name,
+                    entry.mode,
+                    str(entry),
+                    entry.constraints,
+                )
                 yield self.suggestion(f"{name}: {self.reason}", (fact,))
 
 
@@ -233,7 +237,9 @@ class TrainingRule(Rule, register=False):
             why += ", no samples" if data is None else f" ({data})"
             if data is not None and data.noisy:
                 why += "; noisy samples call for a regularized or robust misfit"
-            yield self.suggestion(why, (Fact("training_mode", name, mode, why),), method)
+            yield self.suggestion(
+                why, (Fact(FindingKind.TRAINING_MODE, name, mode, why),), method
+            )
 
     def covered(self, ctx: AnalysisContext, symbol) -> bool:
         """Whether a more specific rule speaks for this unknown instead."""
@@ -287,7 +293,10 @@ class SampleRule(Rule, register=False):
             return
         why = self.reason(inputs, outputs, ctx)
         if why is not None:
-            facts = [Fact("sample_layout", lay.name, lay.where(), why) for lay in outputs]
+            facts = [
+                Fact(FindingKind.SAMPLE_LAYOUT, lay.name, lay.where(), why)
+                for lay in outputs
+            ]
             yield self.suggestion(why, facts)
 
     def reason(

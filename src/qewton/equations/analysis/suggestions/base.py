@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, ClassVar
 
-from qewton.equations.analysis.classification.facts import Fact
+from qewton.equations.analysis.classification.facts import Finding
 from qewton.equations.model.task import Task
 from qewton.equations.registry import Registered
 
@@ -46,14 +46,14 @@ class Category(Enum):
 class Suggestion:
     """A method, the rule that proposed it, and why.
 
-    `rule` is the class name of the rule. `evidence` holds the facts the suggestion
+    `rule` is the class name of the rule. `evidence` holds the findings the suggestion
     was derived from, so a report can always explain itself.
     """
 
     rule: str
     method: str
     why: str
-    evidence: tuple[Fact, ...] = ()
+    evidence: tuple[Finding, ...] = ()
     category: Category = Category.DISCRETIZATION
 
     def __str__(self) -> str:
@@ -77,13 +77,13 @@ class Rule(Registered):
             ...
     """
 
-    method: ClassVar[str]
+    method: ClassVar[str] = ""
     category: ClassVar[Category] = Category.DISCRETIZATION
     registry: ClassVar[dict[str, type[Rule]]] = {}
 
     @classmethod
     def _validate(cls, others: dict[str, type]) -> None:
-        if not isinstance(getattr(cls, "method", None), str):
+        if not cls.method:
             raise TypeError(f"The rule {cls.__name__} needs a `method`.")
 
     def check(self, ctx: AnalysisContext) -> Iterator[Suggestion]:
@@ -91,7 +91,7 @@ class Rule(Registered):
         raise NotImplementedError(f"{type(self).__name__} does not implement check.")
 
     def suggestion(
-        self, why: str, evidence: Iterable[Fact] = (), method: str | None = None
+        self, why: str, evidence: Iterable[Finding] = (), method: str | None = None
     ) -> Suggestion:
         """A suggestion by this rule. `method` replaces the class's method if given."""
         return Suggestion(

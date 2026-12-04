@@ -23,6 +23,7 @@ Edge kinds, each stored as (left node, right node) in column order:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any
 
 from qewton.equations.analysis.context import AnalysisContext
@@ -30,18 +31,45 @@ from qewton.equations.analysis.prepare.signatures import evaluation_sets
 from qewton.equations.geometry.sets import Domain, SetNode, Slice
 from qewton.equations.model.task import Role, Task
 
-COLUMNS = ("equations", "unknowns", "data", "sets", "coordinates")
 
-# A node is (column, label), e.g. ("unknowns", "u[0]").
-Node = tuple[str, str]
+class Column(str, Enum):
+    """The columns of the diagram, left to right."""
+
+    EQUATIONS = "equations"
+    UNKNOWNS = "unknowns"
+    DATA = "data"
+    SETS = "sets"
+    COORDINATES = "coordinates"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class EdgeKind(str, Enum):
+    """The kinds of edges (see the module docstring)."""
+
+    CONTAINS = "contains"
+    OCCURS = "occurs"
+    POSED = "posed"
+    ON = "on"
+    IN = "in"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+COLUMNS = tuple(Column)
+
+# A node is (column, label), e.g. (Column.UNKNOWNS, "u[0]").
+Node = tuple[Column, str]
 
 
 @dataclass(frozen=True)
 class Edge:
-    """A link of kind `kind` (see the module docstring) from `left` to `right`, with
-    `left` in an earlier column than `right`."""
+    """A link of kind `kind` from `left` to `right`, with `left` in an earlier column
+    than `right`."""
 
-    kind: str
+    kind: EdgeKind
     left: Node
     right: Node
     matched: bool = False
@@ -52,7 +80,7 @@ class CouplingDiagram:
     """The nodes of each column in drawing order, the edges, and the role of each
     unknown component and data function."""
 
-    columns: dict[str, tuple[str, ...]]
+    columns: dict[Column, tuple[str, ...]]
     edges: tuple[Edge, ...]
     roles: dict[Node, Role]
 
@@ -62,8 +90,8 @@ class _DiagramBuilder:
     """Collects the nodes and edges of the diagram of one analysed task."""
 
     ctx: AnalysisContext
-    columns: dict[str, list[str]] = field(
-        default_factory=lambda: {name: [] for name in COLUMNS}
+    columns: dict[Column, list[str]] = field(
+        default_factory=lambda: {column: [] for column in Column}
     )
     edges: list[Edge] = field(default_factory=list)
     roles: dict[Node, Role] = field(default_factory=dict)
@@ -71,29 +99,29 @@ class _DiagramBuilder:
 
     def build(self) -> CouplingDiagram:
         graph = self.ctx.coupling
-        self.columns["unknowns"] = [str(unknown) for unknown in graph.unknowns]
+        self.columns[Column.UNKNOWNS] = [str(unknown) for unknown in graph.unknowns]
         for unknown in graph.unknowns:
-            self.roles[("unknowns", str(unknown))] = Role.UNKNOWN
+            self.roles[(Column.UNKNOWNS, str(unknown))] = Role.UNKNOWN
         for index, constraint in enumerate(self.ctx.problem.constraints):
             self._add_constraint(f"c{index + 1}", constraint)
         for equation, unknown in graph.edges:
             self.add(
-                "contains",
-                ("equations", f"c{equation.constraint + 1}"),
-                ("unknowns", str(unknown)),
+                EdgeKind.CONTAINS,
+                (Column.EQUATIONS, f"c{equation.constraint + 1}"),
+                (Column.UNKNOWNS, str(unknown)),
                 (equation, unknown) in graph.matching,
             )
         self._add_evaluations()
-        for label in list(self.columns["sets"]):
+        for label in list(self.columns[Column.SETS]):
             for axis in _coordinates_of(self.sets[label]):
-                self.add("in", ("sets", label), ("coordinates", axis))
+                self.add(EdgeKind.IN, (Column.SETS, label), (Column.COORDINATES, axis))
         return CouplingDiagram(
             {name: tuple(nodes) for name, nodes in self.columns.items()},
             tuple(self.edges),
             self.roles,
         )
 
-    def add(self, kind: str, left: Node, right: Node, matched: bool = False) -> None:
+    def add(self, kind: EdgeKind, left: Node, right: Node, matched: bool = False) -> None:
         """Add an edge, and its nodes if they are new."""
         for column, label in (left, right):
             if label not in self.columns[column]:
@@ -104,16 +132,16 @@ class _DiagramBuilder:
 
     def _add_constraint(self, label: str, constraint) -> None:
         task = self.ctx.task
-        self.columns["equations"].append(label)
+        self.columns[Column.EQUATIONS].append(label)
         for symbol in sorted(constraint.symbols(), key=lambda s: s.name):
             role = task.roles[symbol]
             if role is not Role.UNKNOWN:
-                node = ("data", symbol.name)
+                node = (Column.DATA, symbol.name)
                 self.roles[node] = role
-                self.add("occurs", ("equations", label), node)
+                self.add(EdgeKind.OCCURS, (Column.EQUATIONS, label), node)
         for where in constraint.sets():
             self.sets[str(where)] = where
-            self.add("posed", ("equations", label), ("sets", str(where)))
+            self.add(EdgeKind.POSED, (Column.EQUATIONS, label), (Column.SETS, str(where)))
 
     def _add_evaluations(self) -> None:
         """An `on` edge from every unknown component and every drawn data function to
@@ -122,18 +150,18 @@ class _DiagramBuilder:
         for symbol, sets in evaluation_sets(self.ctx.problem).items():
             if task.roles[symbol] is Role.UNKNOWN:
                 nodes = [
-                    ("unknowns", str(u))
+                    (Column.UNKNOWNS, str(u))
                     for u in self.ctx.coupling.unknowns
                     if u.symbol == symbol
                 ]
-            elif symbol.name in self.columns["data"]:
-                nodes = [("data", symbol.name)]
+            elif symbol.name in self.columns[Column.DATA]:
+                nodes = [(Column.DATA, symbol.name)]
             else:
                 continue
             for where in sorted(sets, key=str):
                 self.sets[str(where)] = where
                 for node in nodes:
-                    self.add("on", node, ("sets", str(where)))
+                    self.add(EdgeKind.ON, node, (Column.SETS, str(where)))
 
 
 def _coordinates_of(where: SetNode) -> list[str]:
@@ -157,11 +185,11 @@ class CouplingPlot:
     node, coloured by column or role, and the edges styled by kind."""
 
     column_colors = {
-        "equations": "tab:orange",
-        "unknowns": "tab:green",
-        "data": "tab:purple",
-        "sets": "tab:red",
-        "coordinates": "tab:gray",
+        Column.EQUATIONS: "tab:orange",
+        Column.UNKNOWNS: "tab:green",
+        Column.DATA: "tab:purple",
+        Column.SETS: "tab:red",
+        Column.COORDINATES: "tab:gray",
     }
     role_colors = {
         Role.UNKNOWN: "tab:green",
@@ -170,11 +198,11 @@ class CouplingPlot:
     }
     # kind: (colour, line style, width, legend label)
     edge_styles = {
-        "contains": ("0.75", "-", 1.0, "contains unknown"),
-        "occurs": ("0.55", "--", 1.0, "contains data"),
-        "posed": ("tab:red", ":", 1.3, "equation posed on"),
-        "on": ("tab:green", "-", 0.8, "evaluated on"),
-        "in": ("tab:red", "-", 0.8, "set lives in"),
+        EdgeKind.CONTAINS: ("0.75", "-", 1.0, "contains unknown"),
+        EdgeKind.OCCURS: ("0.55", "--", 1.0, "contains data"),
+        EdgeKind.POSED: ("tab:red", ":", 1.3, "equation posed on"),
+        EdgeKind.ON: ("tab:green", "-", 0.8, "evaluated on"),
+        EdgeKind.IN: ("tab:red", "-", 0.8, "set lives in"),
     }
     matched = ("tab:blue", 2.8)
 

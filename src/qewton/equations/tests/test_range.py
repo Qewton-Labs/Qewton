@@ -61,7 +61,7 @@ def test_the_task_prints_its_ranges():
         ((1, 1), ValueError, "low < high"),
         ((2, 1), ValueError, "low < high"),
         ((0, float("inf")), ValueError, "finite"),
-        ((0, 1, "cubic"), ValueError, "'linear' or 'log'"),
+        ((0, 1, "cubic"), ValueError, "one of 'linear', 'log'"),
         ((0, 1, "log"), ValueError, "low > 0"),
         ((True, 2), TypeError, "numbers"),
         (("0", 1), TypeError, "numbers"),

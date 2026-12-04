@@ -7,10 +7,19 @@ on this package.
 """
 
 from qewton.equations.printing.diagram import (
+    Column,
+    EdgeKind,
     CouplingDiagram,
     coupling_diagram,
     plot_coupling,
 )
 from qewton.equations.printing.text import pretty
 
-__all__ = ["CouplingDiagram", "coupling_diagram", "plot_coupling", "pretty"]
+__all__ = [
+    "Column",
+    "CouplingDiagram",
+    "EdgeKind",
+    "coupling_diagram",
+    "plot_coupling",
+    "pretty",
+]

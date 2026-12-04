@@ -1,7 +1,18 @@
 import pytest
 
-from qewton.equations import fixtures
-from qewton.equations.analysis.context import classify
+from qewton.equations import (
+    Boundary,
+    CountScope,
+    Domain,
+    Eq,
+    FunctionSymbol,
+    Problem,
+    Restrict,
+    Variable,
+    fixtures,
+    lap,
+)
+from qewton.equations.analysis.context import AnalysisContext, classify
 from qewton.equations.analysis.classification.conditions import ConditionKind
 from qewton.equations.analysis.classification.equations import PdeType, pde_type
 from qewton.equations.analysis.classification.spaces import FunctionSpace
@@ -161,3 +172,47 @@ def test_equations_on_subdomains_are_bulk_equations():
     assert kinds(result.conditions) == [ConditionKind.DIRICHLET]
     assert [f.value for f in result.counts] == [(1, 1)]
     assert spaces(result) == {"u": FunctionSpace.H1}
+
+
+class TestTypedFindings:
+    """The findings carry typed fields next to their display interface."""
+
+    def test_records_of_stokes(self):
+        from qewton.equations.fixtures import (
+            stokes,
+        )  # pylint: disable=import-outside-toplevel
+
+        problem = stokes()
+        u, p = (next(s for s in problem.symbols() if s.name == n) for n in "up")
+        result = AnalysisContext(problem.task(unknown=[u, p])).classification
+        (block,) = result.blocks
+        assert set(block.unknowns) == {u, p} and block.multiplier == p
+        assert block.type is PdeType.SADDLE_POINT and block.subject == "p, u"
+        assert {e.row.index for e in result.equations} == set(block.equations)
+        assert {g.symbol: g.space for g in result.spaces} == result.space_of
+        assert result.space_of[p] is FunctionSpace.L2
+
+    def test_counts_per_unknown(self):
+
+        x = Variable("x", dim=2)
+        omega = Domain("Omega", ambient=x)
+        wall = Boundary(omega)
+        u, w = (FunctionSymbol(Variable(n, dim=1), x) for n in "uw")
+        problem = Problem(
+            (
+                Eq(-lap(u, x), 0).on(omega),
+                Eq(-lap(w, x), 0).on(omega),
+                Eq(Restrict(u, wall), 0).on(wall),
+                Eq(Restrict(u, wall), 1).on(wall),
+            )
+        )
+        result = AnalysisContext(problem.task(unknown=[u, w])).classification
+        (count,) = result.counts
+        assert count.scope is CountScope.BOUNDARY and count.region == wall
+        assert [(c.unknowns, c.given, c.needed) for c in count.per_unknown] == [
+            ((u,), 2, 1),
+            ((w,), 0, 1),
+        ]
+        assert count.value == (2, 2) and count.missing == 1
+        assert result.missing_conditions == 1
+        assert count.equations == (2, 3) and count.rule == "boundary_count"

@@ -16,18 +16,21 @@ Anything else is UNCLASSIFIED. Without a time variable every axis counts as spac
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable
+from dataclasses import dataclass
 from enum import Enum
 
 from qewton.config.variables import Variable
-from qewton.equations.analysis.classification.facts import Fact
+from qewton.equations.analysis.classification.facts import Finding, FindingKind
 from qewton.equations.analysis.classification.rows import Region, Row
 from qewton.equations.analysis.structure.coupling import CouplingBlock, CouplingGraph
 from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.model.constraints import Relation
+from qewton.equations.model.constraints import Constraint, Relation
 
 
 class PdeType(Enum):
+    """The type of an equation or of a coupled block (see the module docstring)."""
+
     ALGEBRAIC = "algebraic"
     ODE = "ode"
     ELLIPTIC = "elliptic"
@@ -38,6 +41,78 @@ class PdeType(Enum):
     FIRST_ORDER_STATIONARY = "first-order stationary"
     SADDLE_POINT = "saddle point"
     UNCLASSIFIED = "unclassified"
+
+
+@dataclass(frozen=True)
+class EquationType(Finding):
+    """The PDE type of the bulk equation `row`."""
+
+    rule = FindingKind.PDE_TYPE
+
+    row: Row
+    type: PdeType
+    why: str
+
+    @property
+    def subject(self) -> Constraint:
+        return self.row.constraint
+
+    @property
+    def value(self) -> PdeType:
+        return self.type
+
+    @property
+    def constraints(self) -> tuple[int, ...]:
+        return (self.row.index,)
+
+
+@dataclass(frozen=True)
+class Inequality(Finding):
+    """The relation of a constraint that is an inequality or a complementarity."""
+
+    rule = FindingKind.RELATION
+
+    row: Row
+    relation: Relation
+    why: str
+
+    @property
+    def subject(self) -> Constraint:
+        return self.row.constraint
+
+    @property
+    def value(self) -> Relation:
+        return self.relation
+
+    @property
+    def constraints(self) -> tuple[int, ...]:
+        return (self.row.index,)
+
+
+@dataclass(frozen=True)
+class BlockType(Finding):
+    """The type of a strongly coupled block: its `unknowns`, the indices of its
+    `equations`, and the `multiplier` that makes it a saddle point, if any."""
+
+    rule = FindingKind.BLOCK_TYPE
+
+    unknowns: tuple[FunctionSymbol, ...]
+    equations: tuple[int, ...]
+    type: PdeType
+    why: str
+    multiplier: FunctionSymbol | None = None
+
+    @property
+    def subject(self) -> str:
+        return ", ".join(sorted(u.name for u in self.unknowns))
+
+    @property
+    def value(self) -> PdeType:
+        return self.type
+
+    @property
+    def constraints(self) -> tuple[int, ...]:
+        return self.equations
 
 
 _BY_ORDERS = {
@@ -75,29 +150,32 @@ def pde_type(t: int, s: int) -> PdeType:
     return next((kind for applies, kind in rules if applies), PdeType.UNCLASSIFIED)
 
 
-def equation_types(rows: tuple[Row, ...], time: Variable | None) -> tuple[Fact, ...]:
-    """One fact per bulk constraint: its PDE type."""
-    facts = []
+def equation_types(
+    rows: tuple[Row, ...], time: Variable | None
+) -> tuple[EquationType, ...]:
+    """The PDE type of each bulk equation among `rows`; `time` is the time
+    coordinate or None."""
+    found = []
     for row in rows:
         if row.region is not Region.BULK:
             continue
         t, s = row.top_time_order(time), row.top_space_order(time)
         why = f"highest time order {t}, highest space order {s}"
-        facts.append(Fact("pde_type", row.constraint, pde_type(t, s), why, (row.index,)))
-    return tuple(facts)
+        found.append(EquationType(row, pde_type(t, s), why))
+    return tuple(found)
 
 
-def relations(rows: tuple[Row, ...]) -> tuple[Fact, ...]:
-    """One fact per constraint that is an inequality or a complementarity, in the
-    domain (an obstacle), on a boundary (contact) or without a set."""
-    facts = []
+def relations(rows: tuple[Row, ...]) -> tuple[Inequality, ...]:
+    """The relation of each constraint that is an inequality or a complementarity,
+    in the domain (an obstacle), on a boundary (contact) or without a set."""
+    found = []
     for row in rows:
         relation = row.constraint.rel
         if relation is not Relation.EQ:
             where = "" if row.region is Region.BULK else f" ({row.region.value})"
             note = f"the relation is '{relation.value}'{where}: a variational inequality"
-            facts.append(Fact("relation", row.constraint, relation, note, (row.index,)))
-    return tuple(facts)
+            found.append(Inequality(row, relation, note))
+    return tuple(found)
 
 
 def _saddle_multiplier(
@@ -122,26 +200,26 @@ def _saddle_multiplier(
 
 
 def block_types(
-    rows: tuple[Row, ...], graph: CouplingGraph, kinds: Mapping[int, PdeType]
-) -> tuple[Fact, ...]:
-    """One fact per coupled block: SADDLE_POINT, else the dominant equation type.
-
-    `kinds` maps the index of each bulk equation to its type.
-    """
+    rows: tuple[Row, ...], graph: CouplingGraph, equations: Iterable[EquationType]
+) -> tuple[BlockType, ...]:
+    """The type of each coupled block with a bulk equation: SADDLE_POINT if it has a
+    multiplier, else the dominant type among its `equations`."""
     by_index = {row.index: row for row in rows}
+    kinds = {e.row.index: e.type for e in equations}
     result = []
     for block in graph.blocks:
         indices = tuple(sorted({e.constraint for e in block.equations}))
         bulk = [kinds[i] for i in indices if i in kinds]
         if not bulk:
             continue
-        names = ", ".join(sorted(s.name for s in block.symbols))
         multiplier = _saddle_multiplier(block, by_index)
         if multiplier is not None:
-            why = f"{multiplier.variable.name} only appears in some of the equations"
-            result.append(Fact("block_type", names, PdeType.SADDLE_POINT, why, indices))
+            why = f"{multiplier.name} only appears in some of the equations"
+            result.append(
+                BlockType(block.symbols, indices, PdeType.SADDLE_POINT, why, multiplier)
+            )
             continue
         kind = next(k for k in _PRIORITY if k in bulk)
         why = f"dominant type of equations {', '.join(str(i + 1) for i in indices)}"
-        result.append(Fact("block_type", names, kind, why, indices))
+        result.append(BlockType(block.symbols, indices, kind, why))
     return tuple(result)
