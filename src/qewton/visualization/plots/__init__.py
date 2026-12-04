@@ -10,8 +10,12 @@ from .result import (
     ArrowResult,
     ParallelCoordinatesResult,
     ParallelDimension,
+)
+from .graph.result import (
     NodeCategory,
     PortLayout,
+    TextLayout,
+    LabelFrame,
     NodeLayout,
     ClusterBox,
     EdgeLayout,

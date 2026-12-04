@@ -4,10 +4,10 @@ that a renderer needs nothing but Results, cells and its theme."""
 import json
 
 from qewton.visualization.axes import Selector, SliderAxis, TimeAxis
+from qewton.visualization.plots.graph.result import GraphLayoutResult
 from qewton.visualization.plots.result import (
     ArrowResult,
     BarResult,
-    GraphLayoutResult,
     HeatmapResult,
     ImageResult,
     LineResult,

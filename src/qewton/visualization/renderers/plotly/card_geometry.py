@@ -1,8 +1,9 @@
 """Geometry helpers for drawing GraphPlot nodes as beveled "cards".
 
 A card is a rounded rectangle with a 3D bevel (depth) edge and a
-semicircular notch per port. The functions here turn positions, sizes and
-port counts into polygons, SVG path ``d`` strings and point lists; they use
+semicircular notch per port. Coordinates are a plot's, y growing upward;
+the bevel lies to the lower right of the card. The functions here turn positions, sizes and
+port counts into polygons and SVG path ``d`` strings; they use
 neither Plotly nor qewton's graph classes.
 :class:`~qewton.visualization.renderers.plotly.graph.NodeLinkArtist` turns
 the results into Plotly shapes and traces. The bevel outline is a polygon
@@ -14,7 +15,6 @@ import math
 import re
 from dataclasses import dataclass
 
-SQ = 0.70710678  # sin/cos(45 deg) - the 45-degree point on a corner's arc
 
 
 # ---------------------------------------------------------------------------
@@ -96,8 +96,8 @@ def build_flat_polygon(
     per input port and into the right edge per output port.
 
     Args:
-        x: x-coordinate of the top-left corner.
-        y: y-coordinate of the top-left corner (y grows downward).
+        x: x-coordinate of the lower left corner.
+        y: y-coordinate of the lower left corner.
         w: Width.
         h: Height.
         r: Corner radius.
@@ -122,10 +122,14 @@ def build_flat_polygon(
     return poly
 
 
-def _bridge_triangle(ax: float, ay: float, depth: float, vertical: bool) -> list[tuple[float, float]]:
-    bx, by = ax + depth, ay + depth
-    cx, cy = (ax, by) if vertical else (bx, ay)
-    return [(ax, ay), (bx, by), (cx, cy)]
+def _swept_edges(poly: list[tuple[float, float]], depth: float) -> list[list[tuple[float, float]]]:
+    # The parallelogram each outline edge sweeps when moved by `depth` to
+    # the lower right; edges along that diagonal sweep no area.
+    pieces = []
+    for (ax, ay), (bx, by) in zip(poly, poly[1:] + poly[:1]):
+        if abs((bx - ax) + (by - ay)) > 1e-9:
+            pieces.append([(ax, ay), (bx, by), (bx + depth, by - depth), (ax + depth, ay - depth)])
+    return pieces
 
 
 def _round_poly(poly: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -152,7 +156,7 @@ def _poly_union_all(polys: list[list[tuple[float, float]]]) -> list[tuple[float,
     if merged.geom_type == "Polygon":
         return list(merged.exterior.coords)[:-1]
     # Degenerate parameters may split the union; the silhouette is the
-    # piece with the most vertices (bridge triangles are tiny).
+    # piece with the most vertices.
     largest = max(merged.geoms, key=lambda g: len(g.exterior.coords))
     return list(largest.exterior.coords)[:-1]
 
@@ -163,9 +167,11 @@ def build_back_polygon(
 ) -> tuple[list[tuple[float, float]], dict]:
     """The beveled "back" silhouette of a card.
 
-    The union of the front polygon (:func:`build_flat_polygon`), a copy
-    shifted by `depth` along x and y, and bridge triangles at the top-right
-    and bottom-left corners and at each notch's outer tangent point.
+    The area the front polygon (:func:`build_flat_polygon`) sweeps when
+    moved by `depth` to the right and down: the union of the front, its shifted
+    copy and the parallelogram each outline edge sweeps on the way. This
+    covers the inside walls of the notches too, which bridges at a few
+    tangent points do not.
 
     Args:
         x: As in :func:`build_flat_polygon`.
@@ -176,7 +182,7 @@ def build_back_polygon(
         left_notches: As in :func:`build_flat_polygon`.
         right_notches: As in :func:`build_flat_polygon`.
         arc_n: As in :func:`build_flat_polygon`.
-        depth: Bevel offset along both x and y.
+        depth: Bevel offset, to the right and down.
 
     Returns:
         tuple: ``(polygon, registry)``, where ``polygon`` (list of tuple of
@@ -184,25 +190,18 @@ def build_back_polygon(
             (dict) is the arc registry (see :func:`arc`) covering the front
             polygon and its shifted copy, for :func:`path_from_poly`.
     """
-    x2, y2 = x + w, y + h
     front_registry: dict = {}
     front = build_flat_polygon(x, y, w, h, r, left_notches, right_notches, arc_n, registry=front_registry)
     back = []
     registry = dict(front_registry)
     for px, py in front:
-        bx, by = px + depth, py + depth
+        bx, by = px + depth, py - depth
         back.append((bx, by))
         sig = front_registry.get((round(px, 6), round(py, 6)))
         if sig is not None:
             cx, cy, rr = sig
-            registry[(round(bx, 6), round(by, 6))] = (cx + depth, cy + depth, rr)
-    polys = [front, back]
-    polys.append(_bridge_triangle(x2 - r + r * SQ, y + r - r * SQ, depth, True))  # top-right corner
-    polys.append(_bridge_triangle(x + r - r * SQ, y2 - r + r * SQ, depth, False))  # bottom-left corner
-    for nt in right_notches:
-        polys.append(_bridge_triangle(x2, nt.cy + nt.r, depth, True))  # output notch: bottom tangent
-    for nt in left_notches:
-        polys.append(_bridge_triangle(x, nt.cy - nt.r, depth, False))  # input notch: top tangent
+            registry[(round(bx, 6), round(by, 6))] = (cx + depth, cy - depth, rr)
+    polys = [front, back, *_swept_edges(front, depth)]
     return _poly_union_all(polys), registry
 
 
@@ -210,7 +209,7 @@ def build_crease_lines(
     x: float, y: float, w: float, h: float, r: float,
     left_notches: list[Notch], right_notches: list[Notch], depth: float,
 ) -> list[tuple[float, float, float, float]]:
-    """Diagonal bevel edge lines at the top tangent of each output notch.
+    """Diagonal bevel edge lines at the upper tangent of each output notch.
 
     These are the only bevel edges not already part of the back
     silhouette's outline (:func:`build_back_polygon`).
@@ -223,34 +222,16 @@ def build_crease_lines(
         r: As in :func:`build_flat_polygon`.
         left_notches: As in :func:`build_flat_polygon`.
         right_notches: As in :func:`build_flat_polygon`.
-        depth: Bevel offset along both x and y.
+        depth: Bevel offset, to the right and down.
 
     Returns:
         list of tuple of float: One ``(x1, y1, x2, y2)`` line per output notch.
     """
     lines = []
     for nt in right_notches:
-        ax, ay = x + w, nt.cy - nt.r
-        lines.append((ax, ay, ax + depth, ay + depth))
+        ax, ay = x + w, nt.cy + nt.r
+        lines.append((ax, ay, ax + depth, ay - depth))
     return lines
-
-
-def darken_hex(hex_color: str, factor: float) -> str:
-    """Scale the RGB channels of a ``#rrggbb`` color.
-
-    Args:
-        hex_color: Color as ``#rrggbb`` (the ``#`` is optional).
-        factor: Multiplier per channel; results are clipped to 0..255.
-
-    Returns:
-        str: The scaled color as ``#rrggbb``, or `hex_color` unchanged if it is
-            not a 6-digit hex color.
-    """
-    m = re.match(r"^#?([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$", hex_color)
-    if not m:
-        return hex_color
-    channels = [max(0, min(255, round(int(m.group(i), 16) * factor))) for i in (1, 2, 3)]
-    return "#" + "".join(f"{c:02x}" for c in channels)
 
 
 #: Largest sub-arc (radians) _bezier_arc_segments approximates with one
@@ -298,8 +279,8 @@ def path_from_poly(poly: list[tuple[float, float]], registry: dict | None = None
 
     Notes:
         The registry lookup also works on the output of
-        :func:`build_back_polygon`: its pieces only touch, so the union keeps
-        the input vertices. A vertex moved by more than the 1e-6 rounding
+        :func:`build_back_polygon`: the union keeps the input vertices on
+        its outline. A vertex moved by more than the 1e-6 rounding
         tolerance falls back to an ``L`` segment.
     """
     if not poly:
@@ -344,126 +325,6 @@ def path_from_poly(poly: list[tuple[float, float]], registry: dict | None = None
     if close:
         d += " Z"
     return d
-
-
-#: Minimum bezier-handle length of a wire, in GraphLayout data units.
-MIN_WIRE_HANDLE = 0.3
-
-
-def wire_control_points(p1: tuple[float, float], p2: tuple[float, float]):
-    """Control points of the cubic bezier wire from `p1` to `p2`.
-
-    Both handles are horizontal, with length 0.4 times the x-distance but
-    at least :data:`MIN_WIRE_HANDLE`.
-
-    Args:
-        p1: Start point.
-        p2: End point.
-
-    Returns:
-        tuple of tuple of float: The two control points ``(c1, c2)``.
-    """
-    dx_span = max(MIN_WIRE_HANDLE, abs(p2[0] - p1[0]) * 0.4)
-    return (p1[0] + dx_span, p1[1]), (p2[0] - dx_span, p2[1])
-
-
-def wire_path(p1: tuple[float, float], p2: tuple[float, float]) -> str:
-    """SVG path ``d`` string of the cubic bezier wire from `p1` to `p2`.
-
-    Args:
-        p1: Start point.
-        p2: End point.
-
-    Returns:
-        str: The path string, with control points from
-            :func:`wire_control_points`.
-    """
-    (c1x, c1y), (c2x, c2y) = wire_control_points(p1, p2)
-    return f"M {p1[0]:.2f} {p1[1]:.2f} C {c1x:.2f} {c1y:.2f}, {c2x:.2f} {c2y:.2f}, {p2[0]:.2f} {p2[1]:.2f}"
-
-
-def sample_bezier(p1: tuple[float, float], p2: tuple[float, float], n: int = 24) -> list[tuple[float, float]]:
-    """Sample the wire :func:`wire_path` draws as points.
-
-    Args:
-        p1: Start point.
-        p2: End point.
-        n: Number of segments.
-
-    Returns:
-        list of tuple of float: ``n + 1`` points along the curve.
-    """
-    (c1x, c1y), (c2x, c2y) = wire_control_points(p1, p2)
-    pts = []
-    for i in range(n + 1):
-        t = i / n
-        mt = 1 - t
-        x = mt**3 * p1[0] + 3 * mt**2 * t * c1x + 3 * mt * t**2 * c2x + t**3 * p2[0]
-        y = mt**3 * p1[1] + 3 * mt**2 * t * c1y + 3 * mt * t**2 * c2y + t**3 * p2[1]
-        pts.append((x, y))
-    return pts
-
-
-def _bezier_point(p1: tuple[float, float], p2: tuple[float, float], t: float) -> tuple[float, float]:
-    (c1x, c1y), (c2x, c2y) = wire_control_points(p1, p2)
-    mt = 1 - t
-    x = mt**3 * p1[0] + 3 * mt**2 * t * c1x + 3 * mt * t**2 * c2x + t**3 * p2[0]
-    y = mt**3 * p1[1] + 3 * mt**2 * t * c1y + 3 * mt * t**2 * c2y + t**3 * p2[1]
-    return x, y
-
-
-def _point_in_box(pt: tuple[float, float], box: tuple[float, float, float, float]) -> bool:
-    x0, y0, x1, y1 = box
-    return x0 <= pt[0] <= x1 and y0 <= pt[1] <= y1
-
-
-def edge_label_point(
-    p1: tuple[float, float], p2: tuple[float, float], node_boxes: list[tuple[float, float, float, float]],
-) -> tuple[float, float]:
-    """Point on the wire from `p1` to `p2` to place its label at.
-
-    Tries the curve parameters 0.5, 0.35, 0.65, 0.22 and 0.78 in this order
-    and returns the first point outside all `node_boxes`, or the midpoint if
-    none is.
-
-    Args:
-        p1: Start point of the wire.
-        p2: End point of the wire.
-        node_boxes: ``(x0, y0, x1, y1)`` boxes to avoid.
-
-    Returns:
-        tuple of float: The label position.
-    """
-    for t in (0.5, 0.35, 0.65, 0.22, 0.78):
-        pt = _bezier_point(p1, p2, t)
-        if not any(_point_in_box(pt, box) for box in node_boxes):
-            return pt
-    return _bezier_point(p1, p2, 0.5)
-
-
-#: Height per character of the background box behind an edge label (the
-#: label text is rotated 90 degrees, so the box grows vertically).
-EDGE_LABEL_CHAR_SIZE = 0.05
-#: Vertical padding of the edge-label box.
-EDGE_LABEL_PAD = 0.045
-#: Fixed width of the edge-label box.
-EDGE_LABEL_THICKNESS = 0.11
-
-
-def edge_label_box(label: str, cx: float, cy: float) -> tuple[float, float, float, float]:
-    """Background box for a vertically drawn edge label.
-
-    Args:
-        label: The label text; its length sets the box height.
-        cx: x-coordinate of the box center.
-        cy: y-coordinate of the box center.
-
-    Returns:
-        tuple of float: The box as ``(x0, y0, x1, y1)``.
-    """
-    half_h = max(0.06, len(label) * EDGE_LABEL_CHAR_SIZE * 0.5) + EDGE_LABEL_PAD
-    half_w = EDGE_LABEL_THICKNESS / 2
-    return cx - half_w, cy - half_h, cx + half_w, cy + half_h
 
 
 # ---------------------------------------------------------------------------
