@@ -1,7 +1,10 @@
+import contextlib
 from typing import Any, Optional
+
+import numpy as np
 import torch
 
-from qewton.backends.random import RandomBackend
+from qewton.backends.random import HostKeys, RandomBackend
 from qewton.backends.torch.device import get_torch_device
 from qewton.config.devices import Device, cpu
 
@@ -14,6 +17,31 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
     def set_seed(seed: int):
         """Sets the seed for the random number generator."""
         torch.random.manual_seed(seed)
+
+    @staticmethod
+    def key(seed: int | None = None) -> torch.Tensor:
+        """Keys are two integers on the CPU (`HostKeys`)."""
+        if seed is None:
+            seed = int(torch.randint(0, 2**62, ()).item())
+        return _tensor(HostKeys.key(seed))
+
+    @staticmethod
+    def split(key: torch.Tensor, n: int = 2) -> tuple:
+        return tuple(_tensor(k) for k in HostKeys.split(_words(key), n))
+
+    @staticmethod
+    def fold_in(key: torch.Tensor, data: int) -> torch.Tensor:
+        return _tensor(HostKeys.fold_in(_words(key), data))
+
+    @staticmethod
+    @contextlib.contextmanager
+    def keyed(key: torch.Tensor):
+        """The global generators (CPU and every GPU) seeded from `key`,
+        restored afterwards; torch has no draws from keys."""
+        devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
+        with torch.random.fork_rng(devices=devices):
+            torch.manual_seed(int(_words(key)[0] >> np.uint64(1)))
+            yield
 
     @staticmethod
     def normal(
@@ -262,3 +290,12 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         if dtype is not None:
             res = res.to(dtype)
         return res
+
+
+def _tensor(words: np.ndarray) -> torch.Tensor:
+    """A key of `HostKeys` as a tensor (int64 holds the bits of uint64)."""
+    return torch.from_numpy(np.asarray(words, np.uint64).view(np.int64).copy())
+
+
+def _words(key: torch.Tensor) -> np.ndarray:
+    return key.detach().cpu().numpy().view(np.uint64)

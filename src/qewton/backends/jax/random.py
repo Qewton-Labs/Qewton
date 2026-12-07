@@ -1,3 +1,4 @@
+import contextlib
 from typing import Any, Optional
 
 import jax
@@ -25,6 +26,18 @@ class KeyStream:
             self.seed(self._seed)
         self._key, key = jax.random.split(self._key)
         return key
+
+    @contextlib.contextmanager
+    def starting_at(self, key: jax.Array):
+        """The keys split from `key` (traced inside `jit`), then the stream
+        as before."""
+        if self._key is None:
+            self.seed(self._seed)
+        saved, self._key = self._key, key
+        try:
+            yield
+        finally:
+            self._key = saved
 
 
 KEYS = KeyStream()
@@ -58,6 +71,22 @@ class JaxRandomBackend(RandomBackend[jax.Array]):
     @staticmethod
     def set_seed(seed: int):
         KEYS.seed(seed)
+
+    @staticmethod
+    def key(seed: int | None = None) -> jax.Array:
+        return KEYS.next() if seed is None else jax.random.key(seed)
+
+    @staticmethod
+    def split(key: jax.Array, n: int = 2) -> tuple:
+        return tuple(jax.random.split(key, n))
+
+    @staticmethod
+    def fold_in(key: jax.Array, data: int) -> jax.Array:
+        return jax.random.fold_in(key, data)
+
+    @staticmethod
+    def keyed(key: jax.Array):
+        return KEYS.starting_at(key)
 
     @staticmethod
     def normal(shape: Any, mean: float = 0.0, std: float = 1.0, dtype: Any = None,

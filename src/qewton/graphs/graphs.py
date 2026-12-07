@@ -27,7 +27,7 @@ from qewton.graphs.nodes import (
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
-from qewton.graphs.plan import Plan, Step, plan_steps, value_at
+from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -103,6 +103,10 @@ class Graph(Serializable):
         self._steps: Plan | None = None
         # The places the last run was asked to keep; None if it kept all.
         self._kept: frozenset | None = None
+        # The keys of runs (`seed`): the seed of their first key, None until
+        # drawn; the number of runs so far.
+        self._seed: int | None = None
+        self._runs = 0
 
     #: Rebuilt from the structure when needed, never saved.
     _TRANSIENT = ("_matching", "_waiting", "_values", "_steps", "_kept")
@@ -115,6 +119,38 @@ class Graph(Serializable):
         super().load(serializer, data_config)
         self._matching, self._waiting, self._values, self._steps = Matching(), [], {}, None
         self._kept = None
+        self.__dict__.setdefault("_seed", None)  # files saved before keys of runs
+        self.__dict__.setdefault("_runs", 0)
+
+    def seed(self, seed: int | None) -> None:
+        """Make the random nodes of the following runs draw from keys of
+        `seed`: run n gives each random node a key from `seed`, n and the
+        node's place in the graph (`NodeProperty.RANDOM`). A replay for a
+        derivative draws the same numbers; a node draws the same numbers
+        whatever other random nodes there are. Without a seed, it is drawn
+        from the backend's global generator at the first run (`set_seed`
+        determines it). Seed and number of runs are saved with the graph.
+
+        Args:
+            seed: The seed; None draws one at the next run.
+        """
+        self._seed = seed
+        self._runs = 0
+
+    def _with_run_keys(self, plan: Plan, values: dict) -> dict:
+        """`values` with the key of this run for each backend of a random
+        step of `plan`."""
+        backends = sorted(plan.random_backends, key=lambda b: b.__name__)
+        if not backends:
+            return values
+        if self._seed is None:
+            first = backends[0]
+            self._seed = int(first.to_numpy(first.random.randint(0, 2**31 - 1)))
+        values = dict(values)
+        for backend in backends:
+            random = backend.random
+            values[run_key_place(backend)] = random.fold_in(random.key(self._seed), self._runs)
+        return values
 
     def _invalidate(self) -> None:
         self._steps = None
@@ -1046,10 +1082,12 @@ class Graph(Serializable):
             kept = frozenset(self._place_of(port) for port in keep)
         self._kept = None
         self._values = plan.evaluate(
-            self._values, mode, node_done if on_node_done else None, compiled=compiled, keep=kept
+            self._with_run_keys(plan, self._values), mode, node_done if on_node_done else None,
+            compiled=compiled, keep=kept,
         )
         self._kept = None if owners is not None else kept
         _assign_states(plan, self._values)
+        self._runs += 1
 
     def evaluate(
         self,
@@ -1070,10 +1108,11 @@ class Graph(Serializable):
             list: The value of each of `outputs` after the run.
         """
         self._ensure_plan()
-        given = dict(self._values)
+        given = self._with_run_keys(self._steps, self._values)
         given.update({((), port): value for port, value in inputs.items()})
         self._values = self._steps.evaluate(given, mode)
         _assign_states(self._steps, self._values)
+        self._runs += 1
         return [self._values.get(self._source((), port)) for port in outputs]
 
     # endregion

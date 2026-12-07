@@ -45,8 +45,9 @@ class DataLoader(DataNode[TensorType]):
             (1.0, 0.0, 0.0).
         shuffle_data (bool | CategoricalHyperparameter, optional): Whether
             to shuffle the indices at the start of an epoch.. Defaults to True.
-        shuffle_seed (int | None, optional): Random seed for reproducibility.
-            Defaults to None.
+        shuffle_seed (int | None, optional): Seed of the order of the
+            samples. None (default) draws it from the backend's generator
+            when the loader is created, so `set_seed` determines it.
         backend (type[Backend] | None, optional): The backend used for data
             types and device transfers. Defaults to that of `data_set`.
         name (str, optional): Name of this data loader. Defaults to "DataLoader".
@@ -87,7 +88,7 @@ class DataLoader(DataNode[TensorType]):
         self.splitting_ratio = splitting_ratio
         self.shuffle_data = HyperParameter.from_value(shuffle_data, "shuffle_data")
         self.shuffle_seed = shuffle_seed
-        self._rng = np.random.default_rng(self.shuffle_seed)
+        self._rng = np.random.default_rng(self._seed_of_order(shuffle_seed, backend))
         self.permutation = []
         self.test_permutation = []
         self._permutation_splits = {}
@@ -142,6 +143,14 @@ class DataLoader(DataNode[TensorType]):
                     name=config.variable_name,
                 )
             )
+
+    @staticmethod
+    def _seed_of_order(shuffle_seed: int | None, backend) -> int | None:
+        """`shuffle_seed`, else one drawn from the backend's generator (so
+        `set_seed` determines the order)."""
+        if shuffle_seed is not None or backend is None:
+            return shuffle_seed
+        return int(backend.to_numpy(backend.random.randint(0, 2**31 - 1)))
 
     def _set_permutation(self):
         """Resets the data permutation based on shuffling settings."""

@@ -1,8 +1,11 @@
 from qewton.data.dataloaders.sampler.point_sampler import PointSampler
+from qewton.graphs.node_properties import NodeProperty
 
 
 class RandomUniformSampler(PointSampler):
     """Samples points uniformly at random from a geometry."""
+
+    properties = PointSampler.properties | {NodeProperty.RANDOM}
 
     def sample_points(self):
         if self.filter_fn is None:

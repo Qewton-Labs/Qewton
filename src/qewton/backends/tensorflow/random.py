@@ -1,3 +1,4 @@
+import contextlib
 from typing import Any, Optional
 
 import tensorflow as tf
@@ -37,9 +38,18 @@ def _on(device: Device | str, value: tf.Tensor) -> tf.Tensor:
         return tf.identity(value)
 
 
+#: The keys of the `keyed` contexts entered, innermost last; each draw
+#: inside takes a seed split from the innermost one.
+_KEYS: list[tf.Tensor] = []
+
+
 def _seed() -> tf.Tensor:
-    """A seed for one of TensorFlow's stateless draws, from the generator."""
-    return GENERATOR.make_seeds(1)[:, 0]
+    """The seed of one stateless draw: split from the key of the innermost
+    `keyed` context, else from the global generator."""
+    if not _KEYS:
+        return GENERATOR.make_seeds(1)[:, 0]
+    _KEYS[-1], seed = tf.unstack(tf.random.experimental.stateless_split(_KEYS[-1], 2))
+    return seed
 
 
 def _open(u: tf.Tensor) -> tf.Tensor:
@@ -61,21 +71,46 @@ def _normal(shape: tuple, mean: float, std: float, dtype) -> tf.Tensor:
     """Normal numbers of `dtype`; complex ones, as in torch and JAX, with
     real and imaginary part each of half the variance."""
     if not dtype.is_complex:
-        return GENERATOR.normal(shape, mean, std, dtype)
+        return tf.random.stateless_normal(shape, _seed(), mean, std, dtype)
     part = dtype.real_dtype
     scale = std / 2**0.5
-    return tf.complex(GENERATOR.normal(shape, 0.0, scale, part), GENERATOR.normal(shape, 0.0, scale, part)) \
+    return tf.complex(tf.random.stateless_normal(shape, _seed(), 0.0, scale, part),
+                      tf.random.stateless_normal(shape, _seed(), 0.0, scale, part)) \
         + as_tensor(mean, dtype)
 
 
 class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
-    """Random numbers from one `tf.random.Generator` (Philox); draws that
-    the generator has no method for take a seed from it for TensorFlow's
-    stateless functions."""
+    """Random numbers from TensorFlow's stateless draws, seeded from one
+    `tf.random.Generator` (Philox) or, inside `keyed`, from the key."""
 
     @staticmethod
     def set_seed(seed: int):
         GENERATOR.reset_from_seed(seed)
+
+    @staticmethod
+    def key(seed: int | None = None) -> tf.Tensor:
+        """Keys are seeds of the stateless draws: two int64 numbers."""
+        if seed is None:
+            return _seed()
+        with tf.device("/CPU:0"):
+            return tf.random.experimental.stateless_fold_in(tf.constant([0, 0], tf.int64), seed)
+
+    @staticmethod
+    def split(key: tf.Tensor, n: int = 2) -> tuple:
+        return tuple(tf.unstack(tf.random.experimental.stateless_split(key, n)))
+
+    @staticmethod
+    def fold_in(key: tf.Tensor, data: int) -> tf.Tensor:
+        return tf.random.experimental.stateless_fold_in(key, data)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def keyed(key: tf.Tensor):
+        _KEYS.append(key)
+        try:
+            yield
+        finally:
+            _KEYS.pop()
 
     @staticmethod
     def normal(shape: Any, mean: float = 0.0, std: float = 1.0, dtype: Any = None,
@@ -89,14 +124,14 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
     @staticmethod
     def uniform(shape: Any, low: float = 0.0, high: float = 1.0, dtype: Any = None,
                 device: Device | str = cpu) -> tf.Tensor:
-        return _on(device, GENERATOR.uniform(_shape(shape), low, high, _float(dtype)))
+        return _on(device, tf.random.stateless_uniform(_shape(shape), _seed(), low, high, _float(dtype)))
 
     @staticmethod
     def randint(low: int, high: Optional[int] = None, shape: Any = None, dtype: Any = None,
                 device: Device | str = cpu) -> tf.Tensor:
         if high is None:
             low, high = 0, low
-        return _on(device, GENERATOR.uniform(_shape(shape), low, high, _int(dtype)))
+        return _on(device, tf.random.stateless_uniform(_shape(shape), _seed(), low, high, _int(dtype)))
 
     @staticmethod
     def choice(a: Any, shape: Any = None, replace: bool = True, p: Any = None,
@@ -108,16 +143,16 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
         for s in shape:
             count *= s
         if p is None and replace:
-            index = GENERATOR.uniform((count,), 0, n, tf.int64)
+            index = tf.random.stateless_uniform((count,), _seed(), 0, n, tf.int64)
         elif p is None:
-            index = tf.argsort(GENERATOR.uniform((n,)))[:count]
+            index = tf.argsort(tf.random.stateless_uniform((n,), _seed()))[:count]
         else:
             logits = tf.math.log(tf.cast(tf.convert_to_tensor(p), tf.float64))
             if replace:
                 index = tf.random.stateless_categorical(logits[None], count, _seed(), tf.int64)[0]
             else:
                 # the largest of the perturbed logits: weighted, without replacement
-                gumbel = -tf.math.log(-tf.math.log(_open(GENERATOR.uniform((n,), dtype=tf.float64))))
+                gumbel = -tf.math.log(-tf.math.log(_open(tf.random.stateless_uniform((n,), _seed(), dtype=tf.float64))))
                 index = tf.math.top_k(logits + gumbel, count).indices
         index = tf.reshape(tf.cast(index, tf.int64), shape)
         return _on(device, index if population is None else tf.gather(population, index))
@@ -125,15 +160,15 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
     @staticmethod
     def permutation(x: Any, device: Device | str = cpu) -> tf.Tensor:
         if isinstance(x, int):
-            return _on(device, tf.cast(tf.argsort(GENERATOR.uniform((x,))), tf.int64))
+            return _on(device, tf.cast(tf.argsort(tf.random.stateless_uniform((x,), _seed())), tf.int64))
         x = tf.convert_to_tensor(x)
-        return _on(device, tf.gather(x, tf.argsort(GENERATOR.uniform((int(x.shape[0]),)))))
+        return _on(device, tf.gather(x, tf.argsort(tf.random.stateless_uniform((int(x.shape[0]),), _seed()))))
 
     @staticmethod
     def exponential(shape: Any, scale: float = 1.0, dtype: Any = None,
                     device: Device | str = cpu) -> tf.Tensor:
         dtype = _float(dtype)
-        u = GENERATOR.uniform(_shape(shape), dtype=dtype)
+        u = tf.random.stateless_uniform(_shape(shape), _seed(), dtype=dtype)
         return _on(device, -scale * tf.math.log1p(-u))
 
     @staticmethod
@@ -142,12 +177,12 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
         dtype = _float(dtype)
         mean = tf.cast(tf.convert_to_tensor(mean), dtype)
         cov = tf.cast(tf.convert_to_tensor(cov), dtype)
-        z = GENERATOR.normal(_shape(shape) + tuple(mean.shape), dtype=dtype)
+        z = tf.random.stateless_normal(_shape(shape) + tuple(mean.shape), _seed(), dtype=dtype)
         return _on(device, mean + tf.linalg.matvec(tf.linalg.cholesky(cov), z))
 
     @staticmethod
     def shuffle(x: Any, axis: int = 0) -> tf.Tensor:
-        order = tf.argsort(GENERATOR.uniform((int(x.shape[axis]),)))
+        order = tf.argsort(tf.random.stateless_uniform((int(x.shape[axis]),), _seed()))
         with tf.device(x.device):
             return tf.gather(x, order, axis=axis)
 
@@ -157,7 +192,7 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
         shape = _parameter_shape(shape, n, p)
         counts = tf.broadcast_to(as_tensor(n, tf.float64), shape)
         probs = tf.broadcast_to(tf.cast(p, tf.float64), shape)
-        samples = GENERATOR.binomial(shape, counts, probs, dtype=tf.int64)
+        samples = tf.random.stateless_binomial(shape, _seed(), counts, probs, output_dtype=tf.int64)
         return _on(device, tf.cast(samples, _int(dtype)))
 
     @staticmethod
@@ -189,10 +224,10 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
     @staticmethod
     def lognormal(mean: float = 0.0, sigma: float = 1.0, shape: Any = None, dtype: Any = None,
                   device: Device | str = cpu) -> tf.Tensor:
-        return _on(device, tf.exp(GENERATOR.normal(_shape(shape), mean, sigma, _float(dtype))))
+        return _on(device, tf.exp(tf.random.stateless_normal(_shape(shape), _seed(), mean, sigma, _float(dtype))))
 
     @staticmethod
     def gumbel(loc: float = 0.0, scale: float = 1.0, shape: Any = None, dtype: Any = None,
                device: Device | str = cpu) -> tf.Tensor:
-        u = _open(GENERATOR.uniform(_shape(shape), dtype=_float(dtype)))
+        u = _open(tf.random.stateless_uniform(_shape(shape), _seed(), dtype=_float(dtype)))
         return _on(device, loc - scale * tf.math.log(-tf.math.log(u)))

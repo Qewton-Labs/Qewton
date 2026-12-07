@@ -35,6 +35,11 @@ class NodeProperty(Enum):
     #: Derivatives through the node run in reverse mode only (its own rule,
     #: `CustomDerivative`); derivatives in `AUTO` mode choose reverse modes.
     REVERSE_ONLY = ("reverse only", False)
+    #: Running draws random numbers (e.g. a random sampler): in a graph it
+    #: draws from a key of its own, derived from the key of the run and
+    #: its place in the graph, so it draws the same numbers again in a
+    #: replay and independently of other nodes.
+    RANDOM = ("random", False)
 
     def __init__(self, label: str, needs_every_inner_node: bool) -> None:
         self.label = label

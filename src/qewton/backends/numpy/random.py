@@ -1,7 +1,8 @@
+import contextlib
 from typing import Any, Optional
 import numpy as np
 
-from qewton.backends.random import RandomBackend
+from qewton.backends.random import HostKeys, RandomBackend
 from qewton.config.devices import Device, cpu
 
 
@@ -12,6 +13,29 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
     @staticmethod
     def set_seed(seed: int):
         np.random.seed(seed)
+
+    @staticmethod
+    def key(seed: int | None = None) -> np.ndarray:
+        return HostKeys.key(int(np.random.randint(0, 2**63, dtype=np.int64)) if seed is None else seed)
+
+    @staticmethod
+    def split(key: np.ndarray, n: int = 2) -> tuple:
+        return HostKeys.split(key, n)
+
+    @staticmethod
+    def fold_in(key: np.ndarray, data: int) -> np.ndarray:
+        return HostKeys.fold_in(key, data)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def keyed(key: np.ndarray):
+        """The global generator seeded from `key`, restored afterwards."""
+        state = np.random.get_state()
+        np.random.seed(HostKeys.seed_words(key))
+        try:
+            yield
+        finally:
+            np.random.set_state(state)
 
     @staticmethod
     def normal(

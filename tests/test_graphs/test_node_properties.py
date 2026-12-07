@@ -22,13 +22,14 @@ from qewton.graphs.node_properties import DEFAULT_PROPERTIES, NodeProperty
 from qewton.graphs.nodes import Node
 
 TRACEABLE, REPLAYABLE, STATEFUL = NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL
-REVERSE_ONLY = NodeProperty.REVERSE_ONLY
+REVERSE_ONLY, RANDOM = NodeProperty.REVERSE_ONLY, NodeProperty.RANDOM
 
 #: Class name -> the properties of its instances by default; "inner" for a
 #: container, "mode" where they depend on the mode of the node.
 DECLARED = {
     "Node": {TRACEABLE, REPLAYABLE},
     "DataNode": {STATEFUL},
+    "RandomUniformSampler": {STATEFUL, RANDOM},
     "PlotNode": set(),
     "FunctionWrappingNode": set(),
     "FunctionalBatchNorm": {TRACEABLE, REPLAYABLE, STATEFUL},

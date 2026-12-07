@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+import zlib
 from collections.abc import Callable, Iterable, Mapping
+import dataclasses
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +38,8 @@ class Step:
         states: For each output carrying the new value of a state (see
             :class:`~qewton.graphs.nodes.Updates`), its place and the
             StateNode it updates.
+        random: For a `RANDOM` node, the number its key is folded in from
+            the key of the run (from its place in the graph); else None.
     """
 
     node: Node
@@ -43,6 +47,20 @@ class Step:
     outputs: tuple[Place, ...]
     owner: Node
     states: tuple[tuple[Place, Node], ...] = field(default=(), kw_only=True)
+    random: int | None = field(default=None, kw_only=True)
+
+
+@dataclass(frozen=True)
+class RunKey:
+    """Where the key of a run lives for the random steps of one backend:
+    `(( ), RunKey(backend))` is a place of the plan's values."""
+
+    backend: type
+
+
+def run_key_place(backend: type) -> Place:
+    """The place of the key of a run for the random steps of `backend`."""
+    return ((), RunKey(backend))
 
 
 @dataclass(frozen=True, eq=False)
@@ -133,6 +151,11 @@ class Plan:
                 read.update(region.reads)
             self._read_after = read_after[::-1]
         return self._regions
+
+    @property
+    def random_backends(self) -> set[type]:
+        """The backends of the random steps, which read a key of the run."""
+        return {step.node.backend for step in self.steps if step.random is not None}
 
     @property
     def state_updates(self) -> dict[Node, Place]:
@@ -256,12 +279,24 @@ class Plan:
         if isinstance(step, DerivativeStep):
             result = _differentiate(step, values, mode, replaying)
         else:
-            result = step.node(*[value_at(values, place) for place in step.sources])
+            result = _call(step, values)
         outputs = (result,) if len(step.outputs) == 1 else (result if step.outputs else ())
         for place, value in zip(step.outputs, outputs):
             if not replaying and place in self.tracked:
                 value = self.tracked[place].grad.track(value)
             values[place] = value
+
+
+def _call(step: Step, values: dict[Place, Any]) -> Any:
+    """The result of the node of `step`; a random node draws from its key
+    (if the run has a key)."""
+    inputs = [value_at(values, place) for place in step.sources]
+    key = None if step.random is None else values.get(run_key_place(step.node.backend))
+    if key is None:
+        return step.node(*inputs)
+    random = step.node.backend.random
+    with random.keyed(random.fold_in(key, step.random)):
+        return step.node(*inputs)
 
 
 def _differentiate(step: DerivativeStep, values: dict[Place, Any], mode: EvaluationPhase, replaying: bool):
@@ -346,6 +381,8 @@ def _places_read(step: Step) -> list[Place]:
     """The places `step` reads, and for a derivative those its path reads
     when it is evaluated again."""
     places = list(step.sources)
+    if step.random is not None:
+        places.append(run_key_place(step.node.backend))
     if isinstance(step, DerivativeStep):
         places += [step.x, step.u]
         for path_step in step.path.steps:
@@ -382,8 +419,10 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
     planned: list[Step] = []
     tracked: dict[Place, type] = {}
     latest: dict[Place, Place] = {}  # place of a StateNode -> its latest value
+    names: dict[str, int] = {}  # place name of a random node -> how often it occurred
     for step in steps:
         step = _with_states(step, latest)
+        step = _with_random_number(step, names)
         node = step.node
         if NodeProperty.DIFFERENTIATES_INPUTS in node.properties:
             _check_differentiates_values(node)
@@ -393,6 +432,20 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
             tracked[step.x] = node.backend
         planned.append(step)
     return Plan(planned, tracked)
+
+
+def _with_random_number(step: Step, names: dict[str, int]) -> Step:
+    """`step` with the number of its random node: from the names of the
+    GraphNodes around it and its own (the n-th node of the same name gets
+    its own), so a graph built again gives its nodes the same numbers."""
+    if NodeProperty.RANDOM not in step.node.properties:
+        return step
+    places = step.outputs or step.sources
+    path = places[0][0] if places else ()
+    name = "/".join([n.name for n in path] + [step.node.name])
+    occurrence = names.get(name, 0)
+    names[name] = occurrence + 1
+    return dataclasses.replace(step, random=zlib.crc32(f"{name}#{occurrence}".encode()) & 0x7FFFFFFF)
 
 
 def _with_states(step: Step, latest: dict[Place, Place]) -> Step:

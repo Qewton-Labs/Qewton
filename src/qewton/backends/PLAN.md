@@ -257,15 +257,33 @@ A random value depends on a *key*, not on the draws before it: replays
 other node's numbers, and distributed runs derive keys per rank
 explicitly (`fold_in(key, rank)`).
 
-- `random.key(seed)`, `random.split(key, n)`, `random.fold_in(key, i)`;
-  every draw takes `key=`. Without a key it draws from the backend's
-  global key (`set_seed` sets it), as before.
-- A key is a value of the backend: JAX its keys, TF a seed tensor of
-  the stateless ops (`stateless_split`, `stateless_fold_in`), torch and
-  NumPy a pair of integers on the host from which a generator is seeded
-  (torch has no stateless keyed ops).
-- In a graph, the key of a run is state (D18, a `StateNode`); a random
-  node draws with `fold_in(run key, node)`.
+- `random.key(seed)` (None: drawn from the global generator),
+  `random.split(key, n)`, `random.fold_in(key, i)`, and the context
+  `random.keyed(key)`: inside, the backend's draws come from the key one
+  after the other; outside, from the global generator (`set_seed`), as
+  before. No draw takes a key itself; nodes and geometries draw as usual.
+- A key is a value of the backend: JAX its keys (the key stream starts
+  at the key), TF a seed of the stateless ops (every TF draw is
+  stateless, seeded from the key or from the global generator), torch
+  and NumPy two integers mixed by NumPy's `SeedSequence` (`HostKeys`):
+  `keyed` seeds the global generator from the key and restores it
+  afterwards (torch: `fork_rng`, covering `torch.distributions` too).
+- In a graph, nodes that draw declare `NodeProperty.RANDOM` (the random
+  sampler; a product sampler if a factor does). The plan gives each a
+  number from its place (names of the GraphNodes around it and its own)
+  and runs it in `keyed(fold_in(run key, number))`. The run key is a
+  value of the run at its own place per backend (`run_key_place`), so
+  compiled regions read it as an input and replays draw again what the
+  run drew. Run n of a graph has the key `fold_in(key(seed), n)`;
+  `graph.seed(seed)` sets the seed (else drawn at the first run); seed
+  and number of runs are saved with the graph.
+- The DataLoader shuffles with NumPy on the host; without `shuffle_seed`
+  its seed is drawn from the backend's generator.
+- Tests: `tests/test_graphs/test_matrix_random_keys.py` (same seed, runs,
+  compiled, independent nodes, replay, sampler, saving, `keyed`).
+- Open: evaluations within one optimization step (L-BFGS) run with keys
+  of their own, as with the global generator before; a key per step, and
+  distributed keys per rank, come with distributed training.
 - The same key gives different numbers per backend. Portable mode
   (`set_seed(seed, portable=True)`) makes them equal: keys are
   Threefry-2x32 keys in every backend (JAX's bits; torch, TF and NumPy
