@@ -8,10 +8,14 @@ ParameterNodes in a fixed order. Checks:
 - `seeded_build`: two builds after the same `set_seed` give the same
   output (their nodes are initialized in the same order);
 - `forward`, `laplacian`, `train`: output, the laplacian through a graph
-  (FCN) and the weights after Adam steps equal those of the reference
-  backend (torch), so they apply to the other backends.
+  (FCN) and the weights after optimizer steps equal those of the reference
+  backend (torch), so they apply to the other backends; `train` also
+  compares the states (running statistics of the UNet's batch norms);
+- `save_load`: a saved and loaded model computes the same output in its
+  backend.
 
-Saving and loading per model is `tests/test_saving/test_matrix_saving.py`.
+Saving and loading of the models of the library (torch) is
+`tests/test_saving/test_matrix_saving.py`.
 """
 
 from __future__ import annotations
@@ -22,20 +26,22 @@ from typing import Callable
 import numpy as np
 import pytest
 from backend_registry import DL_BACKEND_PARAMS
-from model_parameters import parameter_nodes
+from model_parameters import parameter_nodes, state_nodes
 
 from qewton.backends import resolve_backend
 from qewton.algorithms.building_blocks.parameters import ParameterNode
 from qewton.algorithms.dl_models.deeponet.deeponet_fcn import FCNDeepONet
+from qewton.algorithms.dl_models.convolutions.cnn import UNet
 from qewton.algorithms.dl_models.fcn import FCN
 from qewton.algorithms.dl_models.fno import FNO
 from qewton.backends import use_backend
 from qewton.config import dtypes as qd
 from qewton.config.data_configurations import DataConfiguration
+from qewton.config.saving.callables import load, save
 from qewton.graphs.control_nodes.graph_node import FromFunctionNode
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, OutputPort
-from qewton.optim import Adam, OptimizationPhase
+from qewton.optim import SGD, Adam, OptimizationPhase
 from qewton.optim.parameters.trainable_parameters import TrainableParameters
 from qewton.optim.trainer.function_trainer import FunctionBasedTrainer
 
@@ -66,11 +72,13 @@ def _connected(model, backend, *inputs):
 class Model:
     """`build(backend, inputs)` gives the model, created inside
     `use_backend(backend)`; `inputs(rng)` its NumPy inputs;
-    `numpy_forward(weights, *inputs)` a NumPy implementation."""
+    `numpy_forward(weights, *inputs)` a NumPy implementation; `optimizer`
+    the one of `train`."""
 
     build: Callable
     inputs: Callable
     numpy_forward: Callable | None = None
+    optimizer: type = Adam
 
 
 def _fcn_numpy(weights, x):
@@ -100,15 +108,24 @@ MODELS = {
             backend, *inputs),
         lambda rng: (rng.uniform(-1, 1, (4, 6, 1)), rng.uniform(-1, 1, (4, 5, 2))),
     ),
+    "unet": Model(
+        lambda backend, inputs: UNet(in_channels=2, channels=(4, 8), out_channels=1,
+                                     conv_kernel_size=(3, 3)),
+        lambda rng: (rng.uniform(-1, 1, (2, 2, 8, 8)),),
+        # the biases of convolutions before batch norms have a derivative of
+        # zero up to rounding, which Adam scales up to steps of its rate
+        optimizer=SGD,
+    ),
 }
 
-CHECKS = ["forward_numpy", "seeded_build", "forward", "laplacian", "train"]
+CHECKS = ["forward_numpy", "seeded_build", "forward", "laplacian", "train", "save_load"]
 
 #: The checks that apply to each model.
 APPLIES = {
     "fcn": CHECKS,
-    "fno": ["seeded_build", "forward", "train"],
-    "deeponet": ["seeded_build", "forward", "train"],
+    "fno": ["seeded_build", "forward", "train", "save_load"],
+    "deeponet": ["seeded_build", "forward", "train", "save_load"],
+    "unet": ["seeded_build", "forward", "train", "save_load"],
 }
 
 #: (backend name, model, check) -> reason; strict xfail until fixed.
@@ -145,20 +162,25 @@ def _run(backend, name, check, tmp_path):
 
     if check in ("forward", "forward_numpy"):
         return np.asarray(backend.to_numpy(model(*tensors))), weights, inputs
+    if check == "save_load":
+        save(model, tmp_path / "model", replace=True)
+        loaded = load(tmp_path / "model")
+        return [np.asarray(backend.to_numpy(m(*tensors))) for m in (model, loaded)], weights, inputs
     if check == "laplacian":
         def traced(x):
             return model(x).laplacian(x)
 
         return np.asarray(backend.to_numpy(FromFunctionNode(traced, backend=backend)(*tensors))), weights, inputs
-    # train: three Adam steps on the mean square of the output
+    # train: three steps on the mean square of the output
     def loss(step, state):
         return backend.math.mean(model(*tensors) ** 2)
 
-    trainer = FunctionBasedTrainer(OptimizationPhase(Adam(backend=backend), 0.01, 3), [loss], [model],
+    trainer = FunctionBasedTrainer(OptimizationPhase(model_spec.optimizer(backend=backend), 0.01, 3), [loss], [model],
                                    enable_logging=False, save_path=str(tmp_path))
     trainer.run()
     trained = [np.asarray(backend.to_numpy(n.trainable_parameters.parameters)) for n in parameter_nodes(model)]
-    return trained, weights, inputs
+    states = [np.asarray(backend.to_numpy(n.value)) for n in state_nodes(model)]
+    return trained + states, weights, inputs
 
 
 def _cells():
@@ -184,6 +206,10 @@ def test_model(backend, name, check, tmp_path, request):
             model.setup()
             outputs.append(np.asarray(backend.to_numpy(model(*tensors))))
         np.testing.assert_array_equal(outputs[0], outputs[1])
+        return
+    if check == "save_load":
+        (original, loaded), _, _ = _run(backend, name, check, tmp_path)
+        np.testing.assert_array_equal(loaded, original)
         return
     if check == "forward_numpy":
         result, weights, inputs = _run(backend, name, check, tmp_path)

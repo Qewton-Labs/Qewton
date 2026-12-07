@@ -115,8 +115,10 @@ class GraphEvalCallback(Callback):
 class FunctionEvalCallback(Callback):
     """Callback that records the values of functions as losses.
 
-    Every `evaluation_interval` steps, each function is called with the
-    step index and the trainer state, and its result is stored in
+    Every `evaluation_interval` steps, the nodes are set to the mode of
+    `evaluation_phase` (e.g. batch norms normalize by the batch and update
+    their running statistics in `TRAIN` only), then each function is called
+    with the step index and the trainer state, and its result is stored in
     ``state.losses[evaluation_phase]`` under the function's name.
 
     Args:
@@ -125,12 +127,15 @@ class FunctionEvalCallback(Callback):
         evaluation_interval (int, optional): The number of steps between
             evaluations. Defaults to 1.
         priority (int, optional): The priority of this callback. Defaults to 0.
+        nodes (list[Node], optional): The nodes the functions evaluate.
+            Defaults to none.
 
     Attributes:
         functions (list of callable): The functions to evaluate.
         evaluation_phase (EvaluationPhase): The phase the values are recorded
             for.
         evaluation_interval (int): The number of steps between evaluations.
+        nodes (list[Node]): The nodes set to the mode of the phase.
     """
 
     def __init__(
@@ -139,11 +144,13 @@ class FunctionEvalCallback(Callback):
         evaluation_phase: EvaluationPhase,
         evaluation_interval=1,
         priority=0,
+        nodes: list | None = None,
     ) -> None:
         super().__init__(priority)
         self.functions = functions
         self.evaluation_phase = evaluation_phase
         self.evaluation_interval = evaluation_interval
+        self.nodes = nodes or []
 
     def training_step(self, phase_idx: int, state: TrainerState):
         """Evaluate the functions and record their values, if the step is
@@ -157,6 +164,8 @@ class FunctionEvalCallback(Callback):
             ValueError: If two different functions have the same name.
         """
         if phase_idx % self.evaluation_interval == 0:
+            for node in self.nodes:
+                node.set_mode(self.evaluation_phase)
             _record_losses(
                 state,
                 self.evaluation_phase,

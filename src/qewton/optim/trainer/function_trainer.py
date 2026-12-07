@@ -22,7 +22,8 @@ class FunctionBasedTrainer(Trainer):
             get the current iteration index and train state as an input and return
             exactly one value (the loss)
         model_nodes (list[Node]): List of all models that should be trained
-            by this trainer.
+            by this trainer; set to the mode of the phase (`TRAIN` or
+            `VALIDATION`) before its functions are evaluated.
         hyperparameters (set[HyperParameter] | None, optional): All HyperParameters
             that appear in the problem. Defaults to None.
         validation_functions (list[Callable[[int, TrainerState], Any]] | None, optional):
@@ -74,6 +75,7 @@ class FunctionBasedTrainer(Trainer):
             FunctionEvalCallback(
                 self.training_functions,
                 EvaluationPhase.TRAIN,
+                nodes=model_nodes,
             )
         )
         if self.validation_functions:
@@ -82,6 +84,7 @@ class FunctionBasedTrainer(Trainer):
                     self.validation_functions,
                     EvaluationPhase.VALIDATION,
                     evaluation_interval=validation_interval,
+                    nodes=model_nodes,
                 )
             )
 
