@@ -88,7 +88,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
     def __sub__(self, other):
         raise NotImplementedError("Mesh combinations are not supported yet.")
 
-    def create_mesh(
+    def _create_mesh(
         self, max_vertex_distance: float | None = None, device: Device = cpu
     ) -> MeshGeometry:
         return self  # TODO: max_vertex_distance is currently ignored
@@ -162,13 +162,13 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         points = self.mesh.sample_grid_from_vertices(n_points, device=self.device)[0]
         return self._moved_to(points, device)
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
         points = self.mesh.sample_random_inside(n_points, device=self.device)[0]
         return self._moved_to(points, device)
 
-    def sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
+    def _sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
         return self._moved_to(self._sample_grid_here(n_points), device)
 
     def _sample_grid_here(self, n_points: int) -> TensorType:
@@ -223,7 +223,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
             grid_points = grid_points[idx]
         return grid_points
 
-    def contains(self, points):
+    def _contains(self, points):
         _, _, found = self.locate(points)
         return found
 
@@ -323,7 +323,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
             )[0]
             for cell in candidates:
                 u = (p - self.v0[cell]) @ self.inv_A[cell]  # type: ignore
-                l0 = 1.0 - u.sum()
+                l0 = 1.0 - self.backend.math.sum(u)
                 if l0 >= -self.contains_tol and self.backend.math.all(
                     u >= -self.contains_tol
                 ):
@@ -418,7 +418,7 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
     def bounding_box(self):
         return self.geometry.bounding_box()
 
-    def contains(self, points):
+    def _contains(self, points):
         points_device = self._device_of(points)
         inside, _ = self._search_here(self._moved_to(points, self.device))
         return self._moved_to(inside, points_device, warn=False)
@@ -431,7 +431,7 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
             return self._contains_point_based_search(points)
         return self._contains_cell_based_search(points)
 
-    def create_mesh(
+    def _create_mesh(
         self, max_vertex_distance: float | None = None, device: Device = cpu
     ) -> MeshBoundaryGeometry:
         return self
@@ -520,7 +520,7 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
             return self._moved_to(points, device), self._moved_to(normals, device, warn=False)
         return self._moved_to(points, device)
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         points, idx = self.mesh.sample_random_inside(n_points, device=self.device)
@@ -530,7 +530,7 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
             return self._moved_to(points, device), self._moved_to(normals, device, warn=False)
         return self._moved_to(points, device)
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         result = self._sample_grid_here(n_points, include_normals)
@@ -641,7 +641,7 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
                 self.backend.math.max(vertices, axis=1) + self.geometry.contains_tol
             )
 
-    def normal(self, points, device: Device | str = cpu):
+    def _normal(self, points, device: Device | str = cpu):
         points_device = self._device_of(points)
         points = self._moved_to(points, self.device)
         point_found, cell_idx = self._search_here(points)

@@ -47,7 +47,7 @@ class Box(ContinuousGeometry[TensorType]):
     def _move_data(self, device: Device | str) -> None:
         self.origin = self.backend.to(self.origin, device=device)
 
-    def contains(self, points):
+    def _contains(self, points):
         origin = self._on(self.origin, self._device_of(points))
         p_device = self._device_of(points)
         points = self.backend.build_tensor(points, dtype=Float32)
@@ -76,12 +76,12 @@ class Box(ContinuousGeometry[TensorType]):
             [self.width, self.height, self.depth], dtype=Float32, device=device
         )
 
-    def sample_random_uniform(self, n_points: int, device: Device = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device = cpu):
         origin = self._on(self.origin, device)
         points = self.backend.random.uniform((n_points, 3), device=device)
         return points * self._size(device) + origin
 
-    def sample_grid(self, n_points: int, device: Device = cpu):
+    def _sample_grid(self, n_points: int, device: Device = cpu):
         origin = self._on(self.origin, device)
         # Scale the number of points w.r.t. the shape of the box
         volume = self.width * self.height * self.depth
@@ -120,7 +120,7 @@ class Box(ContinuousGeometry[TensorType]):
     def create_boundary(self):
         return BoxBoundary(self)
 
-    def create_mesh(
+    def _create_mesh(
         self, max_vertex_distance: float | None = None, device: Device = cpu
     ) -> MeshGeometry:
         origin = self._on(self.origin, device)
@@ -191,7 +191,7 @@ class BoxBoundary(ContinuousBoundaryGeometry):
         super().__init__(geometry)
         self.geometry: Box = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         origin = self._on(self.geometry.origin, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32)
         points = points.reshape(-1, 3)
@@ -229,7 +229,7 @@ class BoxBoundary(ContinuousBoundaryGeometry):
         area_yz = h * d
         return 2 * (area_xy + area_xz + area_yz)
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         origin = self._on(self.geometry.origin, device)
@@ -280,7 +280,7 @@ class BoxBoundary(ContinuousBoundaryGeometry):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         origin = self._on(self.geometry.origin, device)
@@ -386,7 +386,7 @@ class BoxBoundary(ContinuousBoundaryGeometry):
             return points, normals
         return points
 
-    def normal(self, points, device: Device = cpu):
+    def _normal(self, points, device: Device = cpu):
         origin = self._on(self.geometry.origin, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32)
         points = points.reshape(-1, 3)

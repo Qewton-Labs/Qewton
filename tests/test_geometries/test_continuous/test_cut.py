@@ -84,7 +84,7 @@ def test_sample_random_uniform_cut_2d(backend, device):
     assert points.shape == (20, 2)
     assert backend.math.all(cut_domain.contains(points))
     if issubclass(backend, DeepLearningBackend):
-        assert points.device == backend.get_device(device)
+        assert backend.device_of(points) == device
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -98,7 +98,7 @@ def test_sample_random_uniform_cut_3d(backend, device):
     assert points.shape == (20, 3)
     assert backend.math.all(cut_domain.contains(points))
     if issubclass(backend, DeepLearningBackend):
-        assert points.device == backend.get_device(device)
+        assert backend.device_of(points) == device
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

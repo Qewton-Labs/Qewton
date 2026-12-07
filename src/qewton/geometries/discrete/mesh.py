@@ -495,7 +495,7 @@ class Mesh(Serializable, Generic[TensorType]):
 
         # (Dirichlet sampling via exponential function)
         w = self.backend.random.exponential(shape=verts.shape[:2], device=device)
-        w /= w.sum(axis=1, keepdims=True)
+        w = w / self.backend.math.sum(w, axis=1, keepdims=True)
 
         # Convex combination
         return self.backend.math.einsum("ni,nid->nd", w, verts), chosen_cells

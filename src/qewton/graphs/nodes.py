@@ -566,12 +566,14 @@ class Node(ABC, Serializable, Generic[TensorType]):
     def __call__(self, *args, **kwargs) -> Any:
         """Apply this node to the inputs.
 
-        Runs :meth:`forward`, or records the call in the tracked graph
-        while tracking is active.
+        Runs :meth:`forward` on the device of the inputs (see
+        :meth:`~qewton.backends.base.Backend.placed`), or records the call
+        in the tracked graph while tracking is active.
         """
         if self._tracking_phase:
             return self._track(*args, **kwargs)
-        return self.forward(*args, **kwargs)
+        with self.backend.placed(args):
+            return self.forward(*args, **kwargs)
 
     def forward(self, *args, **kwargs):
         """Compute the outputs of this node from its inputs.

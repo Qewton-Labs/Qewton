@@ -49,7 +49,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
         self.radius = self.backend.to(self.radius, device=device)
         self.height = self.backend.to(self.height, device=device)
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.center, self._device_of(points))
         radius = self._on(self.radius, self._device_of(points))
         height = self._on(self.height, self._device_of(points))
@@ -78,7 +78,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
         bounds.append(z_max)
         return self._bounds(bounds)
 
-    def sample_random_uniform(self, n_points: int, device: Device = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device = cpu):
         center = self._on(self.center, device)
         radius = self._on(self.radius, device)
         height = self._on(self.height, device)
@@ -101,7 +101,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
         points = self.backend.math.concatenate([x, y, z], axis=1)
         return points
 
-    def sample_grid(self, n_points: int, device: Device = cpu):
+    def _sample_grid(self, n_points: int, device: Device = cpu):
         center = self._on(self.center, device)
         height = self._on(self.height, device)
         # Use a single radial grid and replicate it evenly along the cylinder height.
@@ -156,7 +156,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
     def create_boundary(self):
         return CylinderBoundary(self)
 
-    def create_mesh(
+    def _create_mesh(
         self, max_vertex_distance: float | None = None, device: Device = cpu
     ) -> MeshGeometry:
         radius = self._on(self.radius, device)
@@ -229,7 +229,7 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: Cylinder = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.geometry.center, self._device_of(points))
         radius = self._on(self.geometry.radius, self._device_of(points))
         height = self._on(self.geometry.height, self._device_of(points))
@@ -263,7 +263,7 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
             self.backend.math.logical_or(on_side, on_bottom), on_top
         )
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         """Sample uniformly from all surfaces (side + bottom + top)."""
@@ -308,7 +308,7 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         """Sample on a grid from all surfaces."""
@@ -428,7 +428,7 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
         points = self.backend.math.concatenate([x, y, z], axis=-1)
         return points
 
-    def normal(self, points, device: Device = cpu):
+    def _normal(self, points, device: Device = cpu):
         """Compute outward normal vectors at boundary points."""
         center = self._on(self.geometry.center, self._device_of(points))
         height = self._on(self.geometry.height, self._device_of(points))

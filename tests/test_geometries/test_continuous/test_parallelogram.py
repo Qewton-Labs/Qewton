@@ -33,7 +33,7 @@ def test_sample_random_uniform(backend, device):
         assert 0.0 <= float(p[0]) <= 1.0
         assert 0.0 <= float(p[1]) <= 5.0
     if issubclass(backend, DeepLearningBackend):
-        assert points.device == backend.get_device(device)
+        assert backend.device_of(points) == device
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

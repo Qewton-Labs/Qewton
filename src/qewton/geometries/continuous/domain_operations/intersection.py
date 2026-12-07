@@ -37,7 +37,7 @@ class IntersectionGeometry(ContinuousGeometry[TensorType]):
     def _related_geometries(self) -> list:
         return [self.geometry_a, self.geometry_b, *super()._related_geometries()]
 
-    def contains(self, points):
+    def _contains(self, points):
         in_a = self.geometry_a.contains(points)
         in_b = self.geometry_b.contains(points)
         return self.backend.math.logical_and(in_a, in_b)
@@ -51,12 +51,12 @@ class IntersectionGeometry(ContinuousGeometry[TensorType]):
             bounds.append(min([bounds_a[2 * i + 1], bounds_b[2 * i + 1]]))
         return self._bounds(bounds)
 
-    def sample_random_uniform(self, n_points: int, device: Device = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device = cpu):
         return _inside_random_with_n(
             self.geometry_a, self.geometry_b, n_points, invert=False, device=device
         )
 
-    def sample_grid(self, n_points: int, device: Device = cpu):
+    def _sample_grid(self, n_points: int, device: Device = cpu):
         return _inside_grid_with_n(
             self.geometry_a, self.geometry_b, n_points, invert=False, device=device
         )
@@ -79,7 +79,7 @@ class IntersectionBoundaryGeometry(ContinuousBoundaryGeometry):
         super().__init__(geometry)
         self.geometry: IntersectionGeometry = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         in_a = self.geometry.geometry_a.contains(points)
         in_b = self.geometry.geometry_b.contains(points)
         on_a_bound = self.geometry.geometry_a.create_boundary().contains(points)
@@ -97,7 +97,7 @@ class IntersectionBoundaryGeometry(ContinuousBoundaryGeometry):
         volume_b = self.geometry.geometry_b.create_boundary().volume()
         return volume_a + volume_b
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         points = _boundary_random_with_n(
@@ -112,7 +112,7 @@ class IntersectionBoundaryGeometry(ContinuousBoundaryGeometry):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         points = _boundary_grid_with_n(
@@ -126,7 +126,7 @@ class IntersectionBoundaryGeometry(ContinuousBoundaryGeometry):
             normals = self.normal(points, device=device)
             return points, normals
 
-    def normal(self, points, device: Device = cpu):
+    def _normal(self, points, device: Device = cpu):
         on_a = self.geometry.geometry_a.create_boundary().contains(points)
         a_normals = self.geometry.geometry_a.create_boundary().normal(
             points, device=device

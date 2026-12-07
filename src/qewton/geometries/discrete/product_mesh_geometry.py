@@ -227,7 +227,7 @@ class ProductMeshGeometry(DiscreteGeometry[TensorType]):
             )
         return self._mesh
 
-    def create_mesh(
+    def _create_mesh(
         self, max_vertex_distance=None, device: Device = cpu
     ) -> ProductMeshGeometry:
         """Return this geometry, which is already a mesh.

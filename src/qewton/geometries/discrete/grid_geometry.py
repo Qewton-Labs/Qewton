@@ -290,12 +290,12 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         idx = self.backend.random.choice(valid_idx, shape=(n_points, 1), device=device)
         return self._moved_to(valid_points[idx], target_device)
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
         return self.sample_random_uniform_from_discretization(n_points, device)
 
-    def sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
+    def _sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
         return self.sample_grid_from_discretization(n_points=n_points, device=device)
 
     def sample_grid_from_discretization(
@@ -320,7 +320,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
 
         return self._moved_to(self.backend.math.vstack([base, extra]), target_device)
 
-    def contains(self, points):
+    def _contains(self, points):
         points_device = self._device_of(points)
         points = self._moved_to(points, self.device)
         # a point is contained if all its coordinates equal those of one

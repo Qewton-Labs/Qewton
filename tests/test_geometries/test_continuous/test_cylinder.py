@@ -50,7 +50,7 @@ def test_sample_random_uniform(backend, device):
         assert radial_dist <= 1.01
         assert -1.01 <= z <= 1.01
     if issubclass(backend, DeepLearningBackend):
-        assert points.device == backend.get_device(device)
+        assert backend.device_of(points) == device
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -66,7 +66,7 @@ def test_sample_random_uniform_repeat(backend, device):
         assert radial_dist <= 0.81
         assert 1.2 <= z <= 1.8
     if issubclass(backend, DeepLearningBackend):
-        assert pts.device == backend.get_device(device)
+        assert backend.device_of(pts) == device
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

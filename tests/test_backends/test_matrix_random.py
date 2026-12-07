@@ -29,14 +29,20 @@ DEVICES = [cpu] + ([cuda(0)] if torch.cuda.is_available() else [])
 @dataclass
 class Distribution:
     """`draw(random, n, **options)` draws n samples (`options` are dtype
-    and device); `mean` and `var` are those of the distribution; `support`
-    checks a sample as NumPy array."""
+    and device); `mean` and `var` are those of the distribution (of the
+    component `column` of vectors); `support` checks a sample as NumPy array."""
 
     draw: Callable
     mean: float
     var: float
     integer: bool = False
     support: Callable = lambda x: np.isfinite(x).all()
+    column: int | None = None
+
+    def values(self, backend, sample) -> np.ndarray:
+        """The sample (its component `column`) as NumPy array of floats."""
+        x = np.asarray(backend.to_numpy(sample), dtype=np.float64)
+        return x if self.column is None else x[:, self.column]
 
 
 def _gumbel_moments(loc, scale):
@@ -67,7 +73,7 @@ DISTRIBUTIONS = {
     "gumbel": Distribution(lambda r, n, **o: r.gumbel(1.0, 2.0, shape=(n,), **o), *_gumbel_moments(1.0, 2.0)),
     "multivariate_normal": Distribution(
         lambda r, n, **o: r.multivariate_normal(np.array([1.0, -1.0]), np.array([[2.0, 0.5], [0.5, 1.0]]),
-                                                shape=(n,), **o)[:, 0], 1.0, 2.0),
+                                                shape=(n,), **o), 1.0, 2.0, column=0),
 }
 
 CHECKS = ["shape", "default_dtype", "dtype", "device", "support", "moments", "seed"]
@@ -96,7 +102,8 @@ def test_distribution(backend, name, check, request):
     default = qd.Int64 if distribution.integer else qd.Float32
 
     if check == "shape":
-        assert tuple(backend.math.shape(_sample(backend, name))) == (N,)
+        expected = (N,) if distribution.column is None else (N, 2)
+        assert tuple(backend.math.shape(_sample(backend, name))) == expected
     elif check == "default_dtype":
         assert backend.dtype_of(_sample(backend, name)) is default
     elif check == "dtype":
@@ -110,9 +117,9 @@ def test_distribution(backend, name, check, request):
                 continue  # test_unsupported_device in test_matrix_tensors
             assert backend.device_of(_sample(backend, name, device=device)) == device
     elif check == "support":
-        assert distribution.support(np.asarray(backend.to_numpy(_sample(backend, name)), dtype=np.float64))
+        assert distribution.support(distribution.values(backend, _sample(backend, name)))
     elif check == "moments":
-        x = np.asarray(backend.to_numpy(_sample(backend, name)), dtype=np.float64)
+        x = distribution.values(backend, _sample(backend, name))
         assert abs(x.mean() - distribution.mean) < 6 * math.sqrt(distribution.var / N)
         assert abs(x.var() - distribution.var) < 0.05 * distribution.var
     elif check == "seed":

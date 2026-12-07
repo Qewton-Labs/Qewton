@@ -41,7 +41,7 @@ class Sphere(ContinuousGeometry[TensorType]):
         self.center = self.backend.to(self.center, device=device)
         self.radius = self.backend.to(self.radius, device=device)
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.center, self._device_of(points))
         radius = self._on(self.radius, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
@@ -58,7 +58,7 @@ class Sphere(ContinuousGeometry[TensorType]):
             bounds.append(self.center[i] + self.radius)
         return self._bounds(bounds)
 
-    def sample_random_uniform(self, n_points: int, device: Device = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device = cpu):
         center = self._on(self.center, device)
         radius = self._on(self.radius, device)
         # Sample directions from normal distribution and scale radii with cube-root
@@ -71,7 +71,7 @@ class Sphere(ContinuousGeometry[TensorType]):
         points = vec * r + center
         return points
 
-    def sample_grid(self, n_points: int, device: Device = cpu):
+    def _sample_grid(self, n_points: int, device: Device = cpu):
         center = self._on(self.center, device)
         radius = self._on(self.radius, device)
         # Create a grid inside the bounding box, keep points inside sphere.
@@ -114,7 +114,7 @@ class SphereBoundary(ContinuousBoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: Sphere = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.geometry.center, self._device_of(points))
         radius = self._on(self.geometry.radius, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
@@ -128,7 +128,7 @@ class SphereBoundary(ContinuousBoundaryGeometry[TensorType]):
         # Surface area
         return 4.0 * math.pi * self.geometry.radius**2
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         center = self._on(self.geometry.center, device)
@@ -142,7 +142,7 @@ class SphereBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         center = self._on(self.geometry.center, device)
@@ -163,7 +163,7 @@ class SphereBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def normal(self, points: TensorType, device: Device = cpu):
+    def _normal(self, points: TensorType, device: Device = cpu):
         center = self._on(self.geometry.center, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
         normal = points - center

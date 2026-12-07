@@ -38,14 +38,14 @@ class Interval(ContinuousGeometry[TensorType]):
         self.upper_bound = upper_bound
         super().__init__(variable=variable, backend=backend)
 
-    def contains(self, points):
+    def _contains(self, points):
         bigger_then_low = points >= self.lower_bound
         smaller_then_up = points <= self.upper_bound
         return self.backend.math.logical_and(bigger_then_low, smaller_then_up).reshape(
             -1, 1
         )
 
-    def create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
+    def _create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
         size = self.upper_bound - self.lower_bound
         if max_vertex_distance is None:
             max_vertex_distance = size
@@ -68,7 +68,7 @@ class Interval(ContinuousGeometry[TensorType]):
             backend=self.backend,
         )
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
         points = self.backend.random.uniform((n_points, 1), device=device)
@@ -76,7 +76,7 @@ class Interval(ContinuousGeometry[TensorType]):
         points += self.lower_bound
         return points
 
-    def sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
+    def _sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
         points = self.backend.math.linspace(
             self.lower_bound, self.upper_bound, n_points + 2, device=device
         )[1:-1, None]
@@ -113,7 +113,7 @@ class IntervalBoundary(ContinuousBoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: Interval = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         close_left = self.backend.math.isclose(
             points, self.backend.build_tensor(self.geometry.lower_bound)
         )
@@ -122,7 +122,7 @@ class IntervalBoundary(ContinuousBoundaryGeometry[TensorType]):
         )
         return self.backend.math.logical_or(close_left, close_right).reshape(-1, 1)
 
-    def create_mesh(
+    def _create_mesh(
         self,
         max_vertex_distance: float | None = None,  # pylint: disable=unused-argument
         device: Device = cpu,
@@ -139,7 +139,7 @@ class IntervalBoundary(ContinuousBoundaryGeometry[TensorType]):
             backend=self.backend,
         )
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         rand_side = self.backend.random.uniform((n_points, 1), device=device)
@@ -152,7 +152,7 @@ class IntervalBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         lb = self.geometry.lower_bound
@@ -167,7 +167,7 @@ class IntervalBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def normal(self, points, device: Device | str = cpu) -> TensorType:
+    def _normal(self, points, device: Device | str = cpu) -> TensorType:
         close_left = self.backend.math.isclose(
             points, self.backend.build_tensor(self.geometry.lower_bound)
         )
@@ -185,11 +185,11 @@ class IntervalSingleBoundaryPoint(ContinuousBoundaryGeometry[TensorType]):
         self.side = side
         self.normal_vec = normal_vec
 
-    def contains(self, points):
+    def _contains(self, points):
         inside = self.backend.math.isclose(points, self.backend.build_tensor(self.side))
         return inside.reshape(-1, 1)
 
-    def create_mesh(
+    def _create_mesh(
         self,
         max_vertex_distance: float | None = None,  # pylint: disable=unused-argument
         device: Device = cpu,
@@ -206,7 +206,7 @@ class IntervalSingleBoundaryPoint(ContinuousBoundaryGeometry[TensorType]):
             backend=self.backend,
         )
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         points = self.side * self.backend.math.ones((n_points, 1), device=device)
@@ -215,14 +215,14 @@ class IntervalSingleBoundaryPoint(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         return self.sample_random_uniform(
             n_points=n_points, device=device, include_normals=include_normals
         )
 
-    def normal(self, points, device: Device | str = cpu):
+    def _normal(self, points, device: Device | str = cpu):
         return self.normal_vec * self.backend.math.ones((len(points), 1), device=device)
 
     def _get_volume(self):

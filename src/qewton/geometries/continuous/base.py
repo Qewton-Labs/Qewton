@@ -33,7 +33,7 @@ class ContinuousGeometry(Geometry[TensorType]):
     # Every continuous geometry is of a concrete kind that knows its inside,
     # which also makes `ContinuousGeometry` itself abstract.
     @abstractmethod
-    def contains(self, points):
+    def _contains(self, points):
         """Check for every point whether it lies inside the geometry (see
         :meth:`Geometry.contains`)."""
 
@@ -63,7 +63,7 @@ class ContinuousBoundaryGeometry(BoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: ContinuousGeometry = geometry
 
-    def create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
+    def _create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
         return self.geometry.create_mesh(
             max_vertex_distance=max_vertex_distance, device=device
         ).boundary

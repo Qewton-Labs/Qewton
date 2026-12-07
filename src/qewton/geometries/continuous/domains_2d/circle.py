@@ -37,7 +37,7 @@ class Circle(ContinuousGeometry[TensorType]):
         self.radius = radius
         super().__init__(variable=variable, backend=backend)
 
-    def create_mesh(
+    def _create_mesh(
         self, max_vertex_distance: float | None = None, device: Device = cpu
     ) -> MeshGeometry:
         vertices, triangles = self.triangulate_circle(
@@ -111,7 +111,7 @@ class Circle(ContinuousGeometry[TensorType]):
     def _move_data(self, device: Device | str) -> None:
         self.center = self.backend.to(self.center, device=device)
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.center, self._device_of(points))
         points = self.backend.build_tensor(points)
         norm = self.backend.linalg.norm(points - center, order=2, axis=1).reshape(
@@ -127,7 +127,7 @@ class Circle(ContinuousGeometry[TensorType]):
             bounds.append(self.center[i] + self.radius)  # type: ignore
         return self._bounds(bounds)
 
-    def sample_random_uniform(self, n_points: int, device: Device | str = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device | str = cpu):
         center = self._on(self.center, device)
         rand_radius = self.backend.random.uniform((n_points, 1), device=device)
         r = self.radius * self.backend.math.sqrt(rand_radius)
@@ -138,7 +138,7 @@ class Circle(ContinuousGeometry[TensorType]):
         points += self.backend.to(center[None, :], device)  # type: ignore
         return points
 
-    def sample_grid(self, n_points: int, device: Device | str = cpu):
+    def _sample_grid(self, n_points: int, device: Device | str = cpu):
         center = self._on(self.center, device)
         grid = self._equidistant_points_in_circle(n_points, device=device)
         points = self.radius * grid
@@ -172,7 +172,7 @@ class CircleBoundary(ContinuousBoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: Circle = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.geometry.center, self._device_of(points))
         points = self.backend.build_tensor(points)
         norm = self.backend.linalg.norm(
@@ -182,7 +182,7 @@ class CircleBoundary(ContinuousBoundaryGeometry[TensorType]):
             norm, self.backend.build_tensor(self.geometry.radius, dtype=norm.dtype)
         )
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         center = self._on(self.geometry.center, device)
@@ -200,7 +200,7 @@ class CircleBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         center = self._on(self.geometry.center, device)
@@ -220,7 +220,7 @@ class CircleBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def normal(self, points, device: Device | str = cpu):
+    def _normal(self, points, device: Device | str = cpu):
         center = self._on(self.geometry.center, self._device_of(points))
         normal = points - self.backend.to(center[None, :], device)
         return (normal / self.geometry.radius).reshape(-1, 2)

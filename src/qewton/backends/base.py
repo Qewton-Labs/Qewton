@@ -1,4 +1,5 @@
 from __future__ import annotations
+import contextlib
 import inspect
 from pathlib import Path
 from collections.abc import Callable
@@ -55,6 +56,9 @@ class ArrayLike(Protocol):
 
 TensorType = TypeVar("TensorType", bound=ArrayLike)
 
+#: The context of a computation that needs none (reentrant, so shared).
+_NOWHERE = contextlib.nullcontext()
+
 
 class Backend(Serializable, Generic[TensorType]):
     """A Container that allows the connection of Qewton to any other library,
@@ -84,6 +88,22 @@ class Backend(Serializable, Generic[TensorType]):
             raise TypeError(
                 f"{cls.__name__} must implement or declare Unsupported: {', '.join(missing)}."
             )
+
+    @classmethod
+    def placed(cls, values: tuple | list) -> contextlib.AbstractContextManager:
+        """The context a computation on `values` runs in so that it runs on
+        their device, as a node call does (`Node.__call__`). Nothing in
+        libraries that compute where their inputs are (NumPy, torch, JAX);
+        TensorFlow places computations on its first GPU unless told
+        otherwise."""
+        return _NOWHERE
+
+    @classmethod
+    def on(cls, device: Device | str) -> contextlib.AbstractContextManager:
+        """The context computations run in so that they run on `device`, as a
+        geometry's do when it samples onto `device`. Nothing in libraries
+        that compute where their inputs are (see :meth:`placed`)."""
+        return _NOWHERE
 
     @classmethod
     def unsupported_ops(cls) -> frozenset[str]:

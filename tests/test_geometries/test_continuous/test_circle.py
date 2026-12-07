@@ -32,7 +32,7 @@ def test_sample_random_uniform(backend, device):
     for p in points:
         assert p[0] ** 2 + p[1] ** 2 <= 1.5**2
     if issubclass(backend, DeepLearningBackend):
-        assert points.device == backend.get_device(device)
+        assert backend.device_of(points) == device
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

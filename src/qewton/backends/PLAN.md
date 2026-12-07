@@ -108,8 +108,19 @@ reported node, so that `value_of` sees its values).
   the values (its own leaf tensors), runs, sums the losses and calls
   `backward`. L-BFGS calls it repeatedly; the losses of the last call are
   the step's.
-- TF (W10): parameters are `tf.Variable`s; a `tf.function` step with
-  `GradientTape` and Keras `apply_gradients`.
+- TF: parameters are tensors, as in JAX (no `tf.Variable`s: they are no
+  `tf.Tensor`s, so type checks, saving and StateNodes would need a second
+  class). A step differentiates the summed `losses_of` with a
+  `GradientTape` that watches the values; the update is a `tf.function`
+  over the values. The optimizers are torch's algorithms written in TF
+  (Adam/AMSGrad, SGD, L-BFGS with torch's two-loop recursion, tolerances
+  and strong Wolfe line search), so results equal torch's; Keras has no
+  L-BFGS and its Adam decouples the weight decay. The optimizer's own state
+  (moments) lives in its `tf.Variable`s, updated in place: a step
+  allocates only the new parameter values (measured, 34M parameters on
+  one GPU: same step time as variables for everything, +10 % peak memory;
+  moments as tensors too: +60 %). Every evaluation of the losses, also in
+  the line search, passes its states on, as torch's closure.
 - `optimization_step` returns the losses and the parameter values after
   the step; the phase assigns them to the nodes
   (`trainable_parameters.assign(values)`; torch returns its tensors,
@@ -181,7 +192,7 @@ and arrays created there are placed with the computation.
 ### D6 Parameters (R13)
 
 `ParameterNode` holds the backend's parameter object (torch leaf tensor,
-`tf.Variable`, JAX array). `TrainableParameters` know their node; a
+TF tensor, JAX array). `TrainableParameters` know their node; a
 collection gives the values in order and binds other values for a run
 (`bound`, restored afterwards). Saving stays per backend; moving a
 project to another backend converts the saved arrays (later).
@@ -219,8 +230,11 @@ graphs are evaluated as functions (D2) under a backend primitive:
 
 - torch imports Triton when the torch backend is imported (TensorFlow
   loaded first crashes Triton).
-- TF: memory growth, JAX: no preallocation, unless the user configured
-  them.
+- TF: memory growth (`TF_FORCE_GPU_ALLOW_GROWTH`), JAX: no
+  preallocation, unless the user configured them.
+- TF runs with NumPy behavior (`experimental_enable_numpy_behavior`):
+  tensors are indexed with arrays and masks and promote types as NumPy,
+  like the values of every other backend.
 - One precision switch for float32 matmuls applied to every registered
   backend (`set_float32_precision(Float32Precision)` in
   `backends/selection.py`; each backend module calls `register_backend`,
@@ -386,6 +400,24 @@ the output's annotation); such a node is `STATEFUL` and stays
 - Later: distributed training combines states per kind (mean of
   statistics; keys stay different per device); random nodes need
   explicit keys in every backend (W11) to be replayable.
+
+### D19 Placement of computations
+
+torch, JAX and NumPy compute where their inputs are; TensorFlow runs every
+operation without a `tf.device` context on its first GPU. Two backend
+methods give the context a computation needs: `placed(values)` (on the
+device of the values) and `on(device)`; both are empty contexts except in
+TF. They are entered at the entries of computations only, not per op (a
+`tf.device` costs up to 10 µs):
+- `Node.__call__`: a node computes on the device of its inputs; compiled
+  regions run under the device of their inputs.
+- Geometries: the public methods of `Geometry` and `BoundaryGeometry`
+  (`sample_random_uniform`, `sample_grid`, `contains`, `normal`,
+  `create_mesh`) enter the context and call the implementations
+  (`_sample_random_uniform`, ...) of the concrete geometries.
+
+Operations of user code outside nodes and geometries follow TF's own
+placement (a `tf.device` of the user places them).
 
 ### D9 Mixing backends (R6)
 
