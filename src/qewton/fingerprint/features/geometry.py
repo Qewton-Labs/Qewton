@@ -2,42 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-from enum import Enum
+from collections.abc import Iterator
 from math import prod
 
 from qewton.equations.model.layout import PointLayout
 from qewton.equations.geometry.sets import Boundary, Domain, Interface, Part
+from qewton.fingerprint.features.domains import DomainKind
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
 from qewton.fingerprint.features.names import GeometryFeature
 from qewton.fingerprint.features.source import FingerprintSource
-from qewton.geometries.base import DiscreteGeometry, Geometry
-
-
-class DomainKind(Enum):
-    """How a domain is given: without a geometry, by a continuous one, or by the
-    points of a discrete one (see `geometries.base.Structure`)."""
-
-    SYMBOLIC = "symbolic"
-    CONTINUOUS = "continuous"
-    GRID = "grid"
-    MESH = "mesh"
-    POINTS = "points"
-
-    @classmethod
-    def of(
-        cls, domain: Domain, meshes: Mapping[object, object] | None = None
-    ) -> DomainKind:
-        """The kind of `domain`, from the geometry a task's `meshes` give it, or
-        else the one it was made from."""
-        given = (meshes or {}).get(domain)
-        geometry = given if isinstance(given, Geometry) else domain.geometry
-        if geometry is None:
-            return cls.SYMBOLIC
-        if isinstance(geometry, DiscreteGeometry):
-            return cls[geometry.structure.name]
-        return cls.CONTINUOUS
 
 
 class GeometryFeatures(FeatureExtractor):

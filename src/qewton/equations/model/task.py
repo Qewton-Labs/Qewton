@@ -19,6 +19,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import cached_property
+from math import prod
 from typing import TYPE_CHECKING
 
 from qewton.config.variables import Variable
@@ -28,8 +29,10 @@ from qewton.equations.expr.leaves import FunctionSymbol
 from qewton.equations.expr.ops import Shape, ShapeError
 from qewton.equations.geometry.coordinates import axes_text
 from qewton.equations.geometry.sets import Domain, SetNode, depends_on, with_factors
+from qewton.equations.model.axes import BatchRule, UnreadableShape
+from qewton.equations.model.batches import BatchMatcher, BatchMismatch
 from qewton.equations.model.data import FunctionData
-from qewton.equations.model.layout import PointLayout, ShapeReader, UnreadableShape
+from qewton.equations.model.layout import PointLayout, ShapeReader
 from qewton.equations.model.ranges import Range
 from qewton.equations.model.samples import Samples
 from qewton.equations.model.shapes import infer_shapes
@@ -116,7 +119,8 @@ class Task:
     Both can be added to or replaced later with `set_data`, which checks the data
     first. `batch_axes` maps each varying function or set to its parameter axis: one
     axis `p_<name>` each, or for a task made by `learn` one `sample` axis shared by
-    all inputs.
+    all inputs; varying functions whose DataConfigurations start with the same
+    `BatchAxes` object share one (see `model/batches.py`).
 
     Sets are fixed unless said otherwise. If a set changes from instance to instance
     (a moving boundary), list it as varying, with a mesh per instance. Sets derived
@@ -180,23 +184,36 @@ class Task:
         return {u: d for u, d in self.data.items() if self.roles[u] is Role.UNKNOWN}
 
     def per_instance(self, function: FunctionSymbol) -> bool:
-        """Whether array data of `function` has one entry per instance along its first
-        axis: for a varying function, and for an unknown when anything varies."""
+        """Whether array data of `function` without a DataConfiguration has one entry
+        per instance along its first axis: for a varying function, and for an
+        unknown when anything varies."""
+        return self.batch_rule(function) is not BatchRule.NONE
+
+    def batch_rule(self, function: FunctionSymbol) -> BatchRule:
+        """How many batch axes array data of `function` has: one, its own, for a
+        varying function; any number, one per batch axis it depends on, for an
+        unknown when anything varies; else none."""
         role = self.roles.get(function)
-        return role is Role.VARYING or (role is Role.UNKNOWN and bool(self.batch_axes))
+        if role is Role.VARYING:
+            return BatchRule.ONE
+        if role is Role.UNKNOWN and self.batch_axes:
+            return BatchRule.ANY
+        return BatchRule.NONE
 
     @property
     def sample_count(self) -> int | None:
-        """The number of samples on the shared `sample` axis of a learned mapping,
-        None without a mapping or data."""
+        """The number of samples of a learned mapping: the product of the numbers of
+        instances along the batch axes of its inputs; None without a mapping or
+        without data along them."""
         if self.mapping is None:
             return None
-        counts = [
-            len(self.data[f].samples)  # type: ignore[arg-type]
-            for f in self.mapping.functions
-            if f in self.data and self.data[f].samples is not None
-        ]
-        return counts[0] if counts else None
+        axes = dict.fromkeys(
+            self.batch_axes[f] for f in self.mapping.inputs if f in self.batch_axes
+        )
+        lengths = BatchMatcher(self).lengths()
+        if not axes or any(axis not in lengths for axis in axes):
+            return None
+        return prod(lengths[axis] for axis in axes)
 
     def set_data(self, key: FunctionSymbol | SetNode, data: object) -> None:
         """Give data to a function, or a mesh to a set, replacing what it had.
@@ -214,31 +231,39 @@ class Task:
         if key not in self.roles:
             raise TaskError(f"{key.name} has no role in this task.")
         checked = checker.check(key, data, self)
-        self._check_shared_count(key, checked)
+        self._check_batches(key, checked)
         self.data[key] = checked
 
     def snapshot(self) -> Task:
         """A copy whose data does not change when this task's does."""
         return replace(self, data=dict(self.data), meshes=dict(self.meshes))
 
-    def _check_shared_count(self, function: FunctionSymbol, data: FunctionData) -> None:
-        """Raise a TaskError if data on the shared sample axis has another count."""
-        if self.mapping is None or function not in self.mapping.functions:
-            return
+    def _check_batches(self, function: FunctionSymbol, data: FunctionData) -> None:
+        """Raise a TaskError if the batch axes of `data` conflict with those of the
+        other data: a varying function starting with the BatchAxes of another on a
+        different batch axis, two BatchAxes standing for one batch axis, or another
+        number of instances along a batch axis."""
         if data.samples is None:
             return
-        others = {
-            f.name: len(self.data[f].samples)  # type: ignore[arg-type]
-            for f in self.mapping.functions
-            if f != function and f in self.data and self.data[f].samples is not None
-        }
-        if others and set(others.values()) != {len(data.samples)}:
-            each = ", ".join(f"{name}: {n}" for name, n in others.items())
-            raise TaskError(
-                "Sample i is the i-th entry of every function's samples, so all need "
-                f"the same number of them; {function.name} has {len(data.samples)}, "
-                f"others {each}."
-            )
+        if self.batch_rule(function) is BatchRule.ONE:
+            for other, found in self.data.items():
+                if (
+                    other != function
+                    and self.batch_rule(other) is BatchRule.ONE
+                    and self.batch_axes[other] != self.batch_axes[function]
+                    and any(t is u for t in data.batch_tokens for u in found.batch_tokens)
+                ):
+                    raise TaskError(
+                        f"The data of {function.name} and {other.name} start with the "
+                        "same BatchAxes, so they vary along one batch axis, but the "
+                        f"task gives them two ({self.batch_axes[function].name}, "
+                        f"{self.batch_axes[other].name}); give both when the task is "
+                        "built."
+                    )
+        try:
+            BatchMatcher(self, {**self.data, function: data}).check_all(function)
+        except BatchMismatch as problem:
+            raise TaskError(str(problem)) from problem
 
     # endregion
 
@@ -326,16 +351,24 @@ class DataChecker:
 
         A range gives each instance one number, so it fits a varying scalar. An
         expression may only use the function's own inputs. An array is read sample by
-        sample (see `ShapeReader`); for a fixed or varying function outside a learned
-        mapping, an array over its inputs also needs a mesh for each of them (time
-        excepted), given by the set it lives on: fixed={Omega: mesh}. Array lengths
-        are not checked against the mesh sizes.
+        sample (see `ShapeReader`), with the axes its DataConfiguration gives, if it
+        has one; for a fixed or varying function outside a learned mapping, an array
+        over its inputs also needs a mesh for each of them (time excepted), given by
+        the set it lives on (fixed={Omega: mesh}) or by a discrete geometry of the
+        configuration. Array lengths are not checked against the mesh sizes of a set.
         """
         data = FunctionData.of(data)
         if data.on is not None:
             _check_lies_within(function, data.on)
         value = data.value
         role = task.roles[function]
+        if data.config is not None and (
+            value is None or isinstance(value, (Range, Expr))
+        ):
+            raise TaskError(
+                f"{function.name} has a DataConfiguration, which describes the axes of "
+                "an array, but its value is no array."
+            )
         if isinstance(value, Range):
             self._check_range(function, role)
         elif isinstance(value, Expr):
@@ -346,9 +379,14 @@ class DataChecker:
                     "which is not among its inputs."
                 )
         elif value is not None:
-            samples = self._samples(function, value, task.per_instance(function))
-            self._check_samples(function, samples, data.on, role, task)
+            batched = (
+                bool(data.batch_tokens)
+                if data.config is not None
+                else task.per_instance(function)
+            )
+            samples = self._samples(function, value, batched)
             data = replace(data, value=samples)
+            self._check_samples(function, data, role, task)
         return data
 
     @staticmethod
@@ -365,11 +403,11 @@ class DataChecker:
             )
 
     @staticmethod
-    def _samples(function: FunctionSymbol, value: object, per_instance: bool) -> Samples:
-        """The value as `Samples`: its first axis the instances if `per_instance`,
-        else one sample."""
+    def _samples(function: FunctionSymbol, value: object, batched: bool) -> Samples:
+        """The value as `Samples`: its first axis the instances if `batched`, else
+        one sample."""
         try:
-            if per_instance:
+            if batched:
                 if is_real(value) or getattr(value, "ndim", None) == 0:
                     raise TaskError(
                         f"{function.name} varies: give one value per instance along "
@@ -396,37 +434,44 @@ class DataChecker:
             ) from problem
 
     def _check_samples(
-        self,
-        function: FunctionSymbol,
-        samples: Samples,
-        on: SetNode | None,
-        role: Role,
-        task: Task,
+        self, function: FunctionSymbol, data: FunctionData, role: Role, task: Task
     ) -> None:
+        """Raise TaskError if the samples of `data` do not read, or an array over
+        coordinates without a mesh needs one (see `check`)."""
+        samples = data.samples
         output = (
             function.shape if function.shape is not None else self.shapes.get(function)
         )
-        if output is None:
+        if output is None or samples is None:
             return  # an undeclared shape that cannot be inferred: the analysis reports
-        points = PointLayout.of(on, task.meshes) if on is not None else None
-        reader = ShapeReader(function, output, points)
         try:
-            readings = [reader.read(shape) for shape in samples.shapes]
+            reader = ShapeReader.of(
+                function,
+                output,
+                data.on,
+                task.meshes,
+                data.config,
+                task.batch_rule(function),
+            )
+            readings = reader.readings(samples)
         except UnreadableShape as problem:
             raise TaskError(str(problem)) from problem
-        if role is Role.UNKNOWN or all(not r.size for r in readings):
+        if role is Role.UNKNOWN or all(not r.size for r in readings.values()):
             return  # observations need no mesh; one value per sample needs none
         if task.mapping is not None and function in task.mapping.functions:
             return  # learning data may sit at unknown points; the analysis says so
         needed = {axis.whole for axis in function.free_axes}
         if self.problem.time is not None:
             needed.discard(self.problem.time.whole)
-        missing = needed - self._meshed(task, on)
+        axes = reader.placed(readings)
+        if axes is not None:
+            needed -= axes.placed
+        missing = needed - self._meshed(task, data.on)
         if missing:
             raise TaskError(
                 f"The value of {function.name} is an array over {axes_text(missing)}; "
                 "give a mesh for it by passing the set it lives on, e.g. "
-                "fixed={Omega: mesh}."
+                "fixed={Omega: mesh}, or a discrete geometry in its DataConfiguration."
             )
 
     def _meshed(self, task: Task, on: SetNode | None) -> frozenset[Variable]:
@@ -502,23 +547,38 @@ class TaskBuilder:
         return task
 
     def _batch_axes(self, mapping: LearnedMapping | None) -> dict:
-        """One parameter axis p_<label> per varying function or set, in order of
-        label; the inputs of `mapping` share the axis `sample`. Axis names avoid the
-        problem's coordinates and each other."""
-        taken = {str(axis.name) for axis in self.problem.coordinates()}
+        """The parameter axis of each varying function or set, in order of label.
+
+        Varying functions whose DataConfigurations start with the same BatchAxes
+        object share one axis. Of the others, the inputs of `mapping` share the axis
+        `sample`, and every other one has its own, p_<label>; a shared axis that is
+        not `sample` is named after all of its functions, p_<label>_<label>. Axis
+        names avoid the problem's coordinates and each other.
+        """
         shared = set(mapping.inputs) if mapping is not None else set()
-        sample = _fresh_axis("sample", taken) if shared else None
-        if sample is not None:
-            taken.add(str(sample.name))
-        axes: dict = {}
+        groups: dict[object, list] = {}
         varying = (k for k, r in self.roles.items() if r is Role.VARYING)
         for key in sorted(varying, key=_axis_label):
-            if key in shared:
-                axes[key] = sample
+            data = self.data.get(key) if isinstance(key, FunctionSymbol) else None
+            tokens = FunctionData.of(data).batch_tokens if data is not None else ()
+            if tokens:
+                group: object = id(tokens[0])
+            elif key in shared:
+                group = "sample"
             else:
-                axes[key] = _fresh_axis(f"p_{_axis_label(key)}", taken)
-                taken.add(str(axes[key].name))
-        return axes
+                group = key
+            groups.setdefault(group, []).append(key)
+        taken = {str(axis.name) for axis in self.problem.coordinates()}
+        axes: dict = {}
+        for group, keys in groups.items():
+            if group == "sample" or (shared and set(keys) == shared):
+                base = "sample"
+            else:
+                base = "p_" + "_".join(_axis_label(key) for key in keys)
+            axis = _fresh_axis(base, taken)
+            taken.add(str(axis.name))
+            axes.update(dict.fromkeys(keys, axis))
+        return dict(sorted(axes.items(), key=lambda item: _axis_label(item[0])))
 
 
 def _check_lies_within(function: FunctionSymbol, where: SetNode) -> None:

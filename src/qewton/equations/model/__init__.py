@@ -14,7 +14,14 @@ from qewton.equations.model.constraints import (
     PendingConstraint,
     Relation,
 )
-from qewton.equations.model.layout import Discretization, PointLayout, SampleLayout
+from qewton.equations.model.axes import (
+    CoordinateAxes,
+    Discretization,
+    GridSpacing,
+    SampleAxes,
+)
+from qewton.equations.model.batches import BatchMatcher, BatchMismatch, Instances
+from qewton.equations.model.layout import PointLayout, SampleLayout
 from qewton.equations.model.learning import learn
 from qewton.equations.model.data import FunctionData
 from qewton.equations.model.problem import Problem
@@ -32,7 +39,13 @@ __all__ = [
     "PendingConstraint",
     "Relation",
     "FunctionData",
+    "CoordinateAxes",
     "Discretization",
+    "GridSpacing",
+    "SampleAxes",
+    "BatchMatcher",
+    "BatchMismatch",
+    "Instances",
     "PointLayout",
     "SampleLayout",
     "Inference",

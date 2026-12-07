@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 import qewton.equations as eq
-from qewton.equations import fixtures
+from qewton.equations import Discretization, fixtures
 from qewton.fingerprint import (
+    DataFeature,
     Feature,
     FeatureError,
     FeatureExtractor,
@@ -146,12 +147,46 @@ def fixture_registry():
 
 
 class CountFeature(FeatureName):
-    CONSTRAINTS = "count.constraints"
+    CONSTRAINTS = "count.constraints", FeatureKind.INT, "The number of constraints."
 
 
 class ExampleFeature(FeatureName):
-    ONE = "example.one"
-    OTHER = "example.other"
+    ONE = "example.one", FeatureKind.INT, "A number."
+    OTHER = "example.other", FeatureKind.INT, "Another number."
+    LAYOUT = (
+        "example.layout",
+        FeatureKind.CATEGORY,
+        "A discretization.",
+        Discretization,
+    )
+
+
+class TestFeatureNames:
+    def test_a_name_documents_its_feature(self):
+        name = DataFeature.INPUTS_DISCRETIZATIONS
+        assert name.value == "data.inputs.discretizations" and name.group == "data"
+        assert name.kind is FeatureKind.CATEGORIES
+        assert name.choices == ("one value per sample", "grid", "points")
+        assert name.describe().startswith("data.inputs.discretizations (categories):")
+
+    def test_every_built_in_name_has_a_kind_and_a_description(self):
+        for group in FeatureName.__subclasses__():
+            for name in group:
+                assert isinstance(name.kind, FeatureKind) and name.description
+                assert name.value.startswith(name.group + ".")
+
+    def test_the_catalog_lists_every_feature(self):
+        catalog = FeatureName.catalog()
+        for group in (TaskFeature, DataFeature):
+            assert group.__name__ in catalog
+            assert all(name.value in catalog for name in group)
+        assert "task.kind" not in DataFeature.catalog()
+
+    def test_a_name_needs_a_kind_and_a_description(self):
+        with pytest.raises(TypeError, match="needs a FeatureKind and a description"):
+
+            class Bare(FeatureName):  # pylint: disable=unused-variable
+                ONE = "bare.one", "int", ""
 
 
 class TestExtractor:
@@ -213,6 +248,23 @@ class TestExtractor:
         assert not Fingerprint.of(task, extractors=[NeedsData])
 
     @pytest.mark.usefixtures("registry")
+    def test_values_must_fit_the_declared_kind_and_choices(self):
+        problem = fixtures.poisson()
+        task = problem.task(unknown=by_name(problem, "u"))
+        for name, value, message in [
+            (ExampleFeature.ONE, "many", "declared int"),
+            (ExampleFeature.LAYOUT, "mesh", "cannot be 'mesh'"),
+        ]:
+
+            class Wrong(FeatureExtractor, register=False):
+                produces = (name,)
+
+                def extract(self, source, name=name, value=value):
+                    yield self.feature(name, value)
+
+            with pytest.raises(FeatureError, match=message):
+                Fingerprint.of(task, extractors=[Wrong])
+
     def test_names_must_be_feature_names(self):
         with pytest.raises(FeatureError, match="members of a FeatureName enum"):
 

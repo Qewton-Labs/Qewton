@@ -20,6 +20,13 @@ the samples of a function to a set, whose geometry says where their values sit:
 
     Omega = eq.domain(mesh_geometry)
     task = eq.learn(inputs={f: fs}, outputs={u: us}, on={f: Omega, u: Omega})
+
+A sample is read in the order of its function's inputs, the output components last.
+Data stored in another order says which axis holds what by a `DataConfiguration`,
+whose geometries also place the values (see `model/axes.py`):
+
+    config = DataConfiguration(BatchAxes(None), GeometryAxes(times), GeometryAxes(mesh))
+    task = eq.learn(inputs={f: fs}, outputs={u: eq.FunctionData(us, config=config)})
 """
 
 from __future__ import annotations

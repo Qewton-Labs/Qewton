@@ -105,6 +105,25 @@ class TestLazySequences:
         assert samples.subsample(10, seed=1)[0] == indices
         assert len(samples.subsample(500)[0]) == 100
 
+    def test_samples_of_one_length_draw_the_same_indices(self):
+        a, b = Samples.of(np.zeros((50, 3))), Samples.of([np.ones(2)] * 50)
+        assert a.indices(10, seed=4) == b.indices(10, seed=4)
+        assert a.indices(80) == tuple(range(50))
+
+    @pytest.mark.parametrize(
+        ("data", "backend", "kind"),
+        [
+            (np.arange(6.0).reshape(2, 3), TorchBackend, torch.Tensor),
+            (torch.arange(6.0).reshape(2, 3), NumPyBackend, np.ndarray),
+            (torch.arange(6.0).reshape(2, 3), TorchBackend, torch.Tensor),
+            ([1.0, 2.0], TorchBackend, torch.Tensor),
+        ],
+    )
+    def test_a_sample_as_a_tensor_of_a_backend(self, data, backend, kind):
+        sample = Samples.of(data).tensor(1, backend)
+        assert isinstance(sample, kind)
+        assert np.asarray(backend.to_numpy(sample)).dtype == np.float64
+
 
 class TestRefused:
     @pytest.mark.parametrize(

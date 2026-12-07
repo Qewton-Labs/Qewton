@@ -13,14 +13,23 @@ The same record serves every role; the role says what it means:
         varying={nu: Range(0.1, 1.0)},
     )
     task.set_data(u, FunctionData(more_samples, on=Gamma))   # later
+
+An array whose axes are not in the order of the function's inputs, components last,
+says which axis holds what by a `DataConfiguration` (see `model/axes.py`):
+
+    FunctionData(u_samples, config=DataConfiguration(
+        BatchAxes(None), GeometryAxes(times), GeometryAxes(mesh), FeatureAxes(shape=(1,))
+    ))
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from qewton.config.data_configurations.base import DataConfiguration
 from qewton.equations.expr.base import Expr
 from qewton.equations.geometry.sets import SetNode
+from qewton.equations.model.axes import SampleAxes
 from qewton.equations.model.ranges import Range
 from qewton.equations.model.samples import Samples
 
@@ -34,18 +43,25 @@ class FunctionData:
     inputs, a `Range` of a varying scalar, or None if the values come later. A task
     stores arrays as `Samples`. `on` is the set the values lie on, None for
     everywhere the function lives; a set with a discrete geometry also says at which
-    points they sit. `noisy` says whether they carry measurement noise.
+    points they sit. `noisy` says whether they carry measurement noise. `config`
+    says which axis of an array holds what, and its geometries where the values sit
+    (see `model/axes.py`); None reads the axes in the order of the function's inputs.
     """
 
     value: object = None
     on: SetNode | None = None
     noisy: bool = False
+    config: DataConfiguration | None = None
 
     def __post_init__(self):
         if self.on is not None and not isinstance(self.on, SetNode):
             raise TypeError(f"`on` must be a set, got {type(self.on).__name__}.")
         if not isinstance(self.noisy, bool):
             raise TypeError(f"`noisy` must be True or False, got {self.noisy!r}.")
+        if self.config is not None and not isinstance(self.config, DataConfiguration):
+            raise TypeError(
+                f"`config` must be a DataConfiguration, got {type(self.config).__name__}."
+            )
 
     @classmethod
     def of(cls, value: object) -> FunctionData:
@@ -56,6 +72,13 @@ class FunctionData:
     def given(self) -> bool:
         """Whether values are given, not only where they will lie."""
         return self.value is not None
+
+    @property
+    def batch_tokens(self) -> tuple[object, ...]:
+        """The BatchAxes its configuration starts with, one per batch axis its data
+        varies along; the same object in the data of several functions is the same
+        batch axis (see `model/batches.py`). () without a configuration."""
+        return SampleAxes.batch_axes_of(self.config)
 
     @property
     def samples(self) -> Samples | None:
@@ -79,6 +102,8 @@ class FunctionData:
             parts = [f"value {self.value}"]
         if self.on is not None:
             parts.append(f"on {self.on}")
+        if self.config is not None:
+            parts.append(f"axes ({', '.join(SampleAxes.labels_of(self.config))})")
         if self.noisy:
             parts.append("noisy")
         return ", ".join(parts)

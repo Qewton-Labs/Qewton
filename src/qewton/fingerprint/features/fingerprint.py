@@ -6,13 +6,16 @@ import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.model.task import Task
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature, FeatureError
 from qewton.fingerprint.features.source import FingerprintSource
+
+if TYPE_CHECKING:
+    from qewton.fingerprint.measures.analysis import DataAnalysis
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,7 @@ class Fingerprint:
     differently.
 
         fingerprint = Fingerprint.of(task)
+        fingerprint = Fingerprint.of(task, analysis=DataAnalysis())  # with measures
         fingerprint["data.samples"]           # the value of a feature
         fingerprint.feature("data.samples")   # the feature, with its reason
         fingerprint.to_json()
@@ -46,12 +50,17 @@ class Fingerprint:
         cls,
         task: Task | AnalysisContext,
         extractors: Iterable[type[FeatureExtractor]] | None = None,
+        analysis: DataAnalysis | None = None,
     ) -> Fingerprint:
         """The fingerprint of `task`, from every registered extractor or only from
-        `extractors`."""
-        source = FingerprintSource.of(task)
+        `extractors`; with `analysis`, followed by the features of its measures on
+        the values of the samples, and how it ran."""
+        source = FingerprintSource.of(task, analysis)
         chosen = FeatureExtractor.registry.values() if extractors is None else extractors
-        return cls(tuple(f for extractor in chosen for f in extractor().run(source)))
+        found = [f for extractor in chosen for f in extractor().run(source)]
+        if analysis is not None:
+            found += analysis.features(source)
+        return cls(tuple(found))
 
     # Reading features.
 

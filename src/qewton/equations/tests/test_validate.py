@@ -78,6 +78,38 @@ class TestPartitions:
         found = messages(self.problem((GD, GN), held=(GD,)), Severity.WARNING)
         assert found == ["No constraint holds on Gamma_N."]
 
+    def test_a_condition_on_the_whole_boundary_covers_its_parts(self):
+        assert messages(self.problem((GD, GN), held=(dO,)), Severity.WARNING) == []
+
+    def test_an_equation_on_the_domain_covers_its_subdomains(self):
+        left, right = Part("left", Omega), Part("right", Omega)
+        problem = Problem(
+            constraints=(Eq(-lap(u, x), f).on(Omega), Eq(u, 0).on(dO)),
+            partitions=(Partition(Omega, (left, right)),),
+        )
+        assert messages(problem, Severity.WARNING) == []
+
+    def test_an_equation_on_the_domain_does_not_cover_boundary_parts(self):
+        found = messages(self.problem((GD, GN), held=(Omega,)), Severity.WARNING)
+        assert found == [
+            "No constraint holds on Gamma_D.",
+            "No constraint holds on Gamma_N.",
+        ]
+
+    def test_a_condition_on_a_product_covers_the_parts_of_its_factors(self):
+        I = Domain("I", ambient=t)
+        w = FunctionSymbol(Variable("w", dim=1), x * t)
+        problem = Problem(
+            constraints=(
+                Eq(dt(w, t) - lap(w, x), 0).on(Product((Omega, I))),
+                Eq(w, 0).on(Product((dO, I))),
+            ),
+            partitions=(Partition(dO, (GD, GN)),),
+        )
+        assert not any(
+            "No constraint holds" in m for m in messages(problem, Severity.WARNING)
+        )
+
     def test_part_of_another_set(self):
         other = Part("Other", Boundary(Domain("Q", ambient=x)))
         found = messages(self.problem((GD, other)), Severity.ERROR)

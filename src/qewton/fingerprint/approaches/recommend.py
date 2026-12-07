@@ -1,21 +1,28 @@
 """recommend: assess every approach for a task and rank them.
 
     recommendation = recommend(task)       # a Task, an AnalysisContext or a Fingerprint
+    recommendation = recommend(task, analysis=DataAnalysis())  # measure the data too
     print(recommendation)                  # every approach with its fit and reasons
     recommendation.best                    # the suitable approaches, best first
 
-Approaches rank by their `Fit`, then by the number of preferences that hold.
+Approaches rank by their `Fit`, then by their score: the weighted evidence of their
+preferences (see `Approach`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from qewton.equations.analysis.context import AnalysisContext
 from qewton.equations.model.task import Task
 from qewton.fingerprint.approaches.approach import Approach, Assessment, Fit
 from qewton.fingerprint.features.fingerprint import Fingerprint
+from qewton.fingerprint.features.names import AnalysisFeature
+
+if TYPE_CHECKING:
+    from qewton.fingerprint.measures.analysis import DataAnalysis
 
 
 @dataclass(frozen=True)
@@ -38,16 +45,30 @@ class Recommendation:
         raise KeyError(f"{approach.__name__} was not assessed.")
 
     def __str__(self) -> str:
-        return "\n".join(str(a) for a in self.assessments) or "(no approaches)"
+        lines = [str(a) for a in self.assessments] or ["(no approaches)"]
+        analysis = self.fingerprint.group(AnalysisFeature.SAMPLES.group)
+        if analysis:
+            lines += ["", "Data analysis:"] + [f"  {f}" for f in analysis]
+        return "\n".join(lines)
 
 
 def recommend(
     task: Task | AnalysisContext | Fingerprint,
     approaches: Iterable[type[Approach]] | None = None,
+    analysis: DataAnalysis | None = None,
 ) -> Recommendation:
     """Assess every registered approach, or only `approaches`, for `task`, and rank
-    them by fit and then by the number of preferences that hold."""
-    fingerprint = task if isinstance(task, Fingerprint) else Fingerprint.of(task)
+    them by fit and then by score. `analysis` measures
+    the values of the samples first (see `DataAnalysis`); a fingerprint has its
+    measures already, so it takes none (a ValueError)."""
+    if isinstance(task, Fingerprint):
+        if analysis is not None:
+            raise ValueError(
+                "A fingerprint is measured already; pass the task to analyse its data."
+            )
+        fingerprint = task
+    else:
+        fingerprint = Fingerprint.of(task, analysis=analysis)
     chosen = Approach.registry.values() if approaches is None else approaches
     assessments = sorted(
         (approach.assess(fingerprint) for approach in chosen),

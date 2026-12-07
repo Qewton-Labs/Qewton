@@ -13,6 +13,7 @@ from qewton.fingerprint import (
     Approach,
     AtLeast,
     AtMost,
+    DataAnalysis,
     DataDrivenDeepOnet,
     DataFeature,
     EquationFeature,
@@ -23,12 +24,17 @@ from qewton.fingerprint import (
     FiniteElements,
     Fit,
     Has,
+    Higher,
     Includes,
     Is,
+    Lower,
+    MappingFeature,
     Not,
     OneOf,
+    PCANetApproach,
     PhysicsInformedDeepOnet,
     PinnWithFcn,
+    PodFeature,
     TaskFeature,
     recommend,
 )
@@ -99,6 +105,25 @@ class TestConditions:
             "task.equations is True"
         )
 
+    @pytest.mark.parametrize(
+        ("make", "error", "message"),
+        [
+            (lambda: AtLeast(TaskFeature.EQUATIONS, 1), TypeError, "float, int"),
+            (lambda: Is(EquationFeature.PDE_TYPES, "elliptic"), TypeError, "categories"),
+            (lambda: Includes(TaskFeature.KIND, "forward solve"), TypeError, "category"),
+            (lambda: Is(TaskFeature.KIND, "forwards"), ValueError, "cannot be"),
+            (
+                lambda: Includes(EquationFeature.PDE_TYPES, "eliptic"),
+                ValueError,
+                "values",
+            ),
+            (lambda: Has("task.kind"), TypeError, "FeatureName"),
+        ],
+    )
+    def test_a_condition_is_checked_against_its_feature(self, make, error, message):
+        with pytest.raises(error, match=message):
+            make()
+
     def test_an_unknown_feature_fails_every_condition(self):
         for condition in (
             Has(DataFeature.SAMPLES),
@@ -128,14 +153,17 @@ class TestApproaches:
             prefers = (Is(TaskFeature.KIND, TaskKind.FORWARD),)
 
         assert registry["Spectral"] is Spectral
-        assert recommend(poisson_task()).of(Spectral).fit is Fit.GOOD
+        assessment = recommend(poisson_task()).of(Spectral)
+        assert assessment.fit is Fit.SUITABLE and assessment.score == 1
 
     def test_a_subclass_replaces_a_built_in_approach(self, registry):
         class StrictFem(FiniteElements):
             prefers = FiniteElements.prefers + (AtMost(EquationFeature.SPACE_ORDER, 1),)
 
         assert "FiniteElements" not in registry and registry["StrictFem"] is StrictFem
-        assert recommend(poisson_task()).of(StrictFem).fit is Fit.POSSIBLE
+        assessment = recommend(poisson_task()).of(StrictFem)
+        assert assessment.fit is Fit.SUITABLE
+        assert assessment.preferences[-1].points == -1 and assessment.score == 6
 
     @pytest.mark.usefixtures("registry")
     def test_an_approach_needs_a_title_and_a_family(self):
@@ -166,24 +194,187 @@ class TestRecommend:
 
     def test_a_parameter_sweep(self):
         found = recommend(poisson_task(varying=("nu",)))
-        assert found.of(PhysicsInformedDeepOnet).fit is Fit.GOOD
-        assert found.of(PinnWithFcn).fit is Fit.POSSIBLE
-        assert found.assessments[-1].approach is DataDrivenDeepOnet
+        assert [a.approach for a in found.best[:2]] == [
+            FiniteElements,
+            PhysicsInformedDeepOnet,
+        ]
+        assert found.of(PhysicsInformedDeepOnet).score == 5
+        pinn = found.of(PinnWithFcn)
+        assert pinn.fit is Fit.SUITABLE and pinn.preferences[0].points == -2
+        assert {a.approach for a in found.assessments[-2:]} == {
+            DataDrivenDeepOnet,
+            PCANetApproach,
+        }
 
-    def test_learning_from_data(self):
+    def test_learning_from_data_without_an_analysis(self):
         found = recommend(grid_learning())
-        assert [a.approach for a in found.best] == [DataDrivenDeepOnet]
-        assert found.of(DataDrivenDeepOnet).fit is Fit.GOOD
+        assert [a.approach for a in found.best] == [DataDrivenDeepOnet, PCANetApproach]
+        pca = found.of(PCANetApproach)
+        assert pca.known == 1 and "?  pod.outputs.rank_share is not known" in str(pca)
 
-    def test_few_samples_make_a_deeponet_possible_only(self):
+    def test_few_samples_lower_the_score_of_a_deeponet(self):
         f = eq.FunctionSymbol(eq.Variable("f", dim=1), x)
         u = eq.FunctionSymbol(eq.Variable("u", dim=1), x)
         task = eq.learn(inputs={f: np.zeros((20, 8))}, outputs={u: np.zeros((20, 8))})
         assessment = recommend(task).of(DataDrivenDeepOnet)
-        assert assessment.fit is Fit.POSSIBLE
-        assert "data.samples is 20, needs at least 100" in str(assessment)
+        assert assessment.fit is Fit.SUITABLE
+        assert assessment.preferences[0].points == -1
+        assert "-1.0  data.samples is 20 (good at 1000 or more" in str(assessment)
 
     def test_the_text_lists_the_reasons(self):
         text = str(recommend(poisson_task()))
-        assert "Finite elements (FEMBackend) [classical numerics]: good fit" in text
+        assert (
+            "Finite elements (FEMBackend) [classical numerics]: suitable, score +7.0 "
+            "(6 of 6 preferences known)"
+        ) in text
         assert "missing: task.varying is 0, needs at least 1" in text
+
+
+def sine_learning(count, modes, seed=0):
+    """Learning on a 1D grid of 64 points: inputs of `modes` sine modes, and outputs
+    a linear map of them."""
+    s = eq.Variable("s", dim=1)
+    f = eq.FunctionSymbol(eq.Variable("f", dim=1), s)
+    u = eq.FunctionSymbol(eq.Variable("u", dim=1), s)
+    grid = np.linspace(0.0, 2 * np.pi, 64, endpoint=False)
+    weights = np.random.default_rng(seed).normal(size=(count, modes))
+    inputs = sum(weights[:, [k]] * np.sin((k + 1) * grid) for k in range(modes))
+    outputs = sum(
+        weights[:, [k]] / (k + 1) * np.cos((k + 1) * grid) for k in range(modes)
+    )
+    return eq.learn(inputs={f: inputs}, outputs={u: outputs})
+
+
+class TestMeasuredRanking:
+    def test_a_fast_pod_decay_ranks_pca_net_first(self):
+        found = recommend(sine_learning(400, 3), analysis=DataAnalysis())
+        assert found.best[0].approach is PCANetApproach
+        assert found.of(PCANetApproach).known == 5
+
+    def test_fields_of_high_rank_rank_pca_net_lower(self):
+        found = recommend(sine_learning(400, 30), analysis=DataAnalysis())
+        pca = found.of(PCANetApproach)
+        assert pca.fit is Fit.SUITABLE and pca.preferences[0].points < 0
+        assert found.best[0].approach is DataDrivenDeepOnet
+
+
+GRADED = Fingerprint(
+    (
+        Feature.of(PodFeature.OUTPUTS_RANK_SHARE, 0.1),
+        Feature.of(MappingFeature.LINEAR_SCORE, 0.75),
+        Feature.of(DataFeature.SAMPLES, 200),
+    )
+)
+
+
+class TestGraded:
+    @pytest.mark.parametrize(
+        ("condition", "evidence"),
+        [
+            (Lower(PodFeature.OUTPUTS_RANK_SHARE, good=0.1, bad=0.5), 1.0),
+            (Lower(PodFeature.OUTPUTS_RANK_SHARE, good=0.01, bad=0.1), -1.0),
+            (Lower(PodFeature.OUTPUTS_RANK_SHARE, good=0.0, bad=0.2), 0.0),
+            (Higher(MappingFeature.LINEAR_SCORE, good=1.0, bad=0.5), 0.0),
+            (Higher(MappingFeature.LINEAR_SCORE, good=0.9, bad=0.4), 0.4),
+            (Higher(DataFeature.SAMPLES, good=2000, bad=20), 0.0),
+            (Higher(DataFeature.SAMPLES, good=380, bad=20, log=False), 0.0),
+        ],
+    )
+    def test_the_evidence_runs_from_bad_to_good(self, condition, evidence):
+        check = condition.check(GRADED)
+        assert check.evidence == pytest.approx(evidence)
+        assert check.holds is (evidence > 0)
+
+    def test_a_check_says_where_the_value_lies(self):
+        check = Lower(PodFeature.OUTPUTS_RANK_SHARE, good=0.05, bad=0.5).check(GRADED)
+        assert check.reason == (
+            "pod.outputs.rank_share is 0.1 (good at 0.05 or less, bad at 0.5 or more)"
+        )
+
+    def test_conditions_that_hold_or_not_give_full_evidence(self):
+        assert Is(DataFeature.SAMPLES, 200).check(GRADED).evidence == 1
+        assert (~Is(DataFeature.SAMPLES, 200)).check(GRADED).evidence == -1
+
+    def test_an_unknown_feature_gives_no_evidence(self):
+        check = Higher(DataFeature.BYTES, good=10, bad=1).check(GRADED)
+        assert not check.known and not check and check.evidence == 0
+
+    def test_combinations_decide_from_their_known_parts(self):
+        unknown = Has(DataFeature.BYTES)
+        assert AnyOf((Is(DataFeature.SAMPLES, 200), unknown)).check(GRADED)
+        failed = AllOf((Is(DataFeature.SAMPLES, 1), unknown)).check(GRADED)
+        assert failed.known and failed.evidence == -1
+        graded = AllOf(
+            (
+                Higher(MappingFeature.LINEAR_SCORE, good=0.9, bad=0.4),
+                Is(DataFeature.SAMPLES, 200),
+            )
+        )
+        assert graded.graded and graded.check(GRADED).evidence == pytest.approx(0.4)
+
+    @pytest.mark.parametrize(
+        ("make", "error", "message"),
+        [
+            (
+                lambda: Lower(PodFeature.OUTPUTS_RANK_SHARE, good=0.5, bad=0.1),
+                ValueError,
+                "below",
+            ),
+            (
+                lambda: Higher(MappingFeature.LINEAR_SCORE, good=0.1, bad=0.5),
+                ValueError,
+                "above",
+            ),
+            (lambda: Lower(TaskFeature.EQUATIONS, good=0, bad=1), TypeError, "float"),
+            (
+                lambda: Higher(DataFeature.SAMPLES, good=10, bad=0, log=True),
+                ValueError,
+                "positive",
+            ),
+            (lambda: Is(DataFeature.SAMPLES, 1, weight=0), ValueError, "positive"),
+            (lambda: Is(DataFeature.SAMPLES, 1, weight=True), ValueError, "positive"),
+            (
+                lambda: AllOf((Is(DataFeature.SAMPLES, 1, weight=2),)),
+                ValueError,
+                "on the AllOf",
+            ),
+        ],
+    )
+    def test_invalid_graded_and_weighted_conditions(self, make, error, message):
+        with pytest.raises(error, match=message):
+            make()
+
+    def test_not_keeps_the_weight(self):
+        assert (~Is(DataFeature.SAMPLES, 1, weight=3)).weight == 3
+
+    @pytest.mark.usefixtures("registry")
+    @pytest.mark.parametrize(
+        "requirement",
+        [
+            Higher(DataFeature.SAMPLES, good=100, bad=10),
+            Is(DataFeature.SAMPLES, 1, weight=2),
+        ],
+    )
+    def test_requirements_are_neither_graded_nor_weighted(self, requirement):
+        with pytest.raises(TypeError, match="neither graded nor weighted"):
+
+            class Graded(Approach):  # pylint: disable=unused-variable
+                title = "Graded"
+                family = Family.CLASSICAL
+                requires = (requirement,)
+
+    def test_the_score_sums_weight_times_evidence(self, registry):
+        class Weighted(Approach):
+            title = "Weighted"
+            family = Family.REGRESSION
+            prefers = (
+                Lower(PodFeature.OUTPUTS_RANK_SHARE, good=0.05, bad=0.5, weight=3),
+                Higher(MappingFeature.LINEAR_SCORE, good=0.9, bad=0.4, weight=2),
+                Is(DataFeature.IN_MEMORY, True, weight=5),
+            )
+
+        assessment = Weighted.assess(GRADED)
+        assert registry["Weighted"] is Weighted
+        evidence = 2 * np.log(0.5 / 0.1) / np.log(0.5 / 0.05) - 1
+        assert assessment.score == pytest.approx(3 * evidence + 2 * 0.4)
+        assert assessment.known == 2

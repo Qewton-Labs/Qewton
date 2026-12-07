@@ -34,11 +34,16 @@ A mapping can also be learned from data, without equations or next to known ones
 
 The samples may be numpy arrays, torch tensors, lists of them, or sequences that
 load lazily (`eq.Samples`); the analysis reads only their shapes and sizes. Data of
-any function is a `FunctionData` (values, where they lie, whether they are noisy),
-and can also be given later:
+any function is a `FunctionData` (values, where they lie, whether they are noisy,
+and a `DataConfiguration` saying which axis holds what if they are not in the order
+of the function's inputs), and can also be given later:
 
     task = problem.task(unknown=[u], varying=[nu])
     task.set_data(nu, eq.FunctionData(nu_samples, noisy=True))
+
+Each varying function has a batch axis; those whose configurations start with the
+same `BatchAxes` object share one, and observations of an unknown that depends on
+several vary along each, one per combination (see `model/batches.py`).
 
 The package is layered; each layer builds only on the ones before it, and its
 `__init__.py` lists its public names, which are all available from here:

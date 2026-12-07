@@ -34,6 +34,7 @@ from typing import Any
 import numpy as np
 
 from qewton.backends import ComputingBackend, NumPyBackend, resolve_backend
+from qewton.config.dtypes import Float64
 from qewton.equations.expr.ops import Shape
 
 # A sequence that has to be read to know its shapes is probed at this many samples.
@@ -234,13 +235,60 @@ class Samples:
         """Whether `nbytes` is the size itself, not an estimate or unknown."""
         return self.nbytes is not None and (self.stacked or isinstance(self.source, list))
 
-    def subsample(self, count: int, seed: int = 0) -> tuple[tuple[int, ...], list]:
-        """Up to `count` samples drawn without replacement, as numpy arrays, with
-        their indices in increasing order."""
+    def batch_shape(self, stored: int) -> Shape:
+        """The lengths of the first `stored` axes of the data, its batch axes: the
+        number of entries, then the lengths each entry starts with. Raises
+        ValueError if the entries start with different lengths."""
+        if stored == 0:
+            return ()
+        leading = {shape[: stored - 1] for shape in self.shapes}
+        if any(len(lengths) < stored - 1 for lengths in leading):
+            raise ValueError(
+                f"An entry of the samples has fewer than the {stored - 1} batch axes "
+                "it should start with."
+            )
+        if len(leading) > 1:
+            each = ", ".join(str(lengths) for lengths in sorted(leading))
+            raise ValueError(
+                f"The entries of the samples start with different batch lengths: {each}."
+            )
+        return (len(self), *(leading.pop() if leading else ()))
+
+    def indices(self, count: int, seed: int = 0) -> tuple[int, ...]:
+        """Up to `count` sample indices drawn without replacement, in increasing
+        order; every index if there are no more than `count` samples. Samples of the
+        same length give the same indices for the same seed."""
+        if count >= len(self):
+            return tuple(range(len(self)))
         rng = np.random.default_rng(seed)
-        chosen = sorted(rng.choice(len(self), min(count, len(self)), replace=False))
-        indices = tuple(int(i) for i in chosen)
+        return tuple(int(i) for i in sorted(rng.choice(len(self), count, replace=False)))
+
+    def subsample(self, count: int, seed: int = 0) -> tuple[tuple[int, ...], list]:
+        """Up to `count` samples drawn without replacement (see `indices`), as numpy
+        arrays, with their indices."""
+        indices = self.indices(count, seed)
         return indices, [self.numpy(i) for i in indices]
+
+    def tensor(
+        self,
+        index: int | tuple[int, ...],
+        backend: type[ComputingBackend],
+        dtype: Any = Float64,
+    ) -> Any:
+        """Sample `index` as a tensor of `backend` with `dtype`: cast where it is if
+        it is a tensor of that backend already, else converted through numpy. A
+        tuple indexes the entry first and then its leading axes, for data with
+        several batch axes (see `batch_shape`)."""
+        first, rest = (
+            (index[0], tuple(index[1:])) if isinstance(index, tuple) else (index, ())
+        )
+        sample = self.source[first]
+        found = _sample_backend(sample, first)
+        if found is backend and not isinstance(sample, (Number, np.generic)):
+            tensor = backend.cast_dtype(sample, dtype)
+        else:
+            tensor = backend.build_tensor(np.asarray(found.to_numpy(sample)), dtype)
+        return tensor[rest] if rest else tensor
 
     def __str__(self) -> str:
         shapes = sorted(self.shapes)

@@ -61,9 +61,11 @@ qewton/equations/
     │   ├── problem.py           # Problem; checks the axes of each constraint
     │   ├── shapes.py            # infer_shapes: shapes of undeclared outputs
     │   ├── task.py              # Task, Role, TaskKind, TaskBuilder, DataChecker, LearnedMapping
-    │   ├── data.py              # FunctionData(value, on, noisy)
+    │   ├── data.py              # FunctionData(value, on, noisy, config)
     │   ├── ranges.py            # Range: where the values of a varying function lie
     │   ├── samples.py           # Samples: data of any backend, read one sample at a time
+    │   ├── axes.py              # SampleAxes: which axis of a sample holds what, from a DataConfiguration
+    │   ├── batches.py           # BatchMatcher, Instances: the batch axes of data, shared or as products
     │   ├── layout.py            # ShapeReader: one value, a grid or points per sample
     │   └── learning.py          # learn: a task from inputs and outputs
     ├── analysis/
@@ -122,11 +124,14 @@ an interval, not a slice.
 time, which normalisation lifts.
 
 **Task.** `problem.task(unknown=..., fixed=..., varying=...)` or `learn(inputs,
-outputs, ...)`. Data of any function is one `FunctionData(value, on, noisy)` in
+outputs, ...)`. Data of any function is one `FunctionData(value, on, noisy, config)` in
 `Task.data`, given with the task or later with `task.set_data`; its meaning follows
 the role (fixed: one value, varying: one per instance, unknown: observations). Set
-meshes are in `Task.meshes`. A varying function gets a batch axis; a varying set
-(one mesh per instance) makes the sets derived from it vary too. `DataChecker` checks
+meshes are in `Task.meshes`. A varying function gets a batch axis; varying
+functions whose DataConfigurations start with the same `BatchAxes` object share
+one, and data of an unknown varies along every axis it depends on, one entry per
+combination (`model/batches.py`). A varying set (one mesh per instance) makes the
+sets derived from it vary too. `DataChecker` checks
 data when it is given and raises `TaskError`; mistakes in roles raise `TaskError` as
 well. `Task.kind` (`TaskKind`) names what is asked: forward solve, parameter sweep,
 inverse problem, learned mapping.
@@ -200,9 +205,12 @@ invertible operators; what stays open defaults to scalar with a warning.
   H(curl), none L², higher orders Hʲ, dual mixed form for first-order systems).
 
 **Data** (`layouts.py`, `training.py`): the sample shape of each function read as one
-value, a grid or points per sample, and matched against the points of the discrete
-geometry of its set; a `TrainingMode` per unknown (physics informed, data driven,
-hybrid).
+value, a grid or points per sample, in the order of its inputs or as its
+`DataConfiguration` says (`model/axes.py`), and matched against the points of the
+discrete geometries of the configuration or of its set. Its batch axes are matched
+with the task's (`BatchMatcher`) and checked against the inherited batch axes: an
+unknown's observations vary along each axis it depends on, and the values along it
+are given. A `TrainingMode` per unknown (physics informed, data driven, hybrid).
 
 ---
 
@@ -261,8 +269,9 @@ numeric data and geometry go through their own encoders, not into the graph.
 
 ## 7. Open questions
 
-- Several varying functions: zip their instances onto one axis, or form a product
-  with an explicit `grid=` option?
+- Several varying functions (settled): data whose configurations start with the
+  same `BatchAxes` object shares one axis, others form a product
+  (`model/batches.py`); observations at chosen combinations are still open.
 - Sign and definiteness for "elliptic": check symbolically or only flag?
 - Closure: an explicit set node or implicit in the subset queries?
 - When to offer a mixed formulation (flux in H(div)) or DG (transport)?

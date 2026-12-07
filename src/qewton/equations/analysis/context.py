@@ -217,7 +217,7 @@ class AnalysisContext:  # pylint: disable=too-many-public-methods
     def sample_layouts(self) -> SampleLayouts:
         """How the samples of each function are laid out: values, a grid or points,
         and where; read from their shapes, not their values."""
-        return build_sample_layouts(self.task, self.signatures)
+        return build_sample_layouts(self.task, self.signatures, self.inherited_batch_axes)
 
     @cached_property
     def training_modes(self) -> dict[FunctionSymbol, TrainingMode]:

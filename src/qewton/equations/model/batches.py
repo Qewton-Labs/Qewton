@@ -1,0 +1,347 @@
+"""batches: the batch axes the data of each function varies along, and its instances.
+
+A varying function has one batch axis (`Task.batch_axes`). Varying functions whose
+DataConfigurations start with the same `BatchAxes` object share it: their instances
+pair up, the i-th of each belonging together. Different objects give separate axes,
+and data that depends on several varies along all of them, one entry per combination:
+
+    Ba, Bf, points = BatchAxes(None), BatchAxes(None), GeometryAxes(mesh)
+    problem.task(
+        varying={
+            a: FunctionData(a_samples, config=DataConfiguration(Ba, points)),
+            f: FunctionData(f_samples, config=DataConfiguration(Bf, points)),
+        },
+        unknown={u: FunctionData(u_samples, config=DataConfiguration(Bf, Ba, points))},
+    )
+
+Without configurations, each varying function of `problem.task` has an axis of its
+own and the inputs of `learn` share one, `sample`. Observations of an unknown vary
+along one batch axis per varying function it depends on, which the equations or the
+learned mapping tell (`AnalysisContext.inherited_batch_axes`); `BatchMatcher` finds
+which of their BatchAxes is which. An instance is one index per batch axis
+(`Instances`), and the same index along an axis picks the same instance in the data
+of every function along it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from math import prod
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from qewton.config.variables import Variable
+from qewton.equations.expr.leaves import FunctionSymbol
+from qewton.equations.expr.ops import Shape
+from qewton.equations.model.axes import BatchRule
+from qewton.equations.model.data import FunctionData
+
+if TYPE_CHECKING:
+    from qewton.equations.model.task import Task
+
+
+@dataclass(frozen=True)
+class Instances:
+    """Every combination of one index per batch axis in `axes`, of the lengths in
+    `lengths`, numbered in row-major order (the last axis fastest). Without axes
+    there is one instance."""
+
+    axes: tuple[Variable, ...]
+    lengths: tuple[int, ...]
+
+    def __len__(self) -> int:
+        return prod(self.lengths)
+
+    def index(self, number: int) -> tuple[int, ...]:
+        """The index along each axis of the instance numbered `number`."""
+        if not self.lengths:
+            return ()
+        return tuple(int(i) for i in np.unravel_index(number, self.lengths))
+
+    def draw(self, count: int, seed: int = 0) -> tuple[tuple[int, ...], ...]:
+        """Up to `count` instances drawn without replacement, in increasing order;
+        every one if there are no more than `count`. Along one axis this draws the
+        indices `Samples.indices` draws."""
+        total = len(self)
+        if count >= total:
+            numbers: Sequence[int] = range(total)
+        else:
+            rng = np.random.default_rng(seed)
+            numbers = sorted(int(n) for n in rng.choice(total, count, replace=False))
+        return tuple(self.index(n) for n in numbers)
+
+    def project(
+        self, index: tuple[int, ...], axes: Sequence[Variable]
+    ) -> tuple[int, ...]:
+        """The part of the instance `index` along `axes`, in their order."""
+        position = dict(zip(self.axes, index))
+        return tuple(position[axis] for axis in axes)
+
+
+class BatchMismatch(ValueError):
+    """Data whose batch axes do not fit those of its task."""
+
+
+class BatchMatcher:
+    """Matches the batch axes of the data of a task's functions with its batch axes.
+
+    The data of a varying function varies along its own axis. A BatchAxes of other
+    data is the axis of the varying function whose data starts with the same
+    object. One axis left over, a BatchAxes no varying function's data has or the
+    one batch axis of data without a configuration, is the one axis it can be: the
+    one axis the function depends on that no other BatchAxes is, or, if it depends
+    on none that are left, the one batch axis of the task no other BatchAxes is.
+
+    `data` is the data of the task's functions, by default `task.data`.
+    """
+
+    def __init__(
+        self, task: Task, data: Mapping[FunctionSymbol, FunctionData] | None = None
+    ) -> None:
+        self.task = task
+        self.data = dict(task.data if data is None else data)
+        self.tokens = [
+            (token, task.batch_axes[function])
+            for function, found in self.data.items()
+            if task.batch_rule(function) is BatchRule.ONE
+            for token in found.batch_tokens
+        ]
+
+    @property
+    def axes(self) -> tuple[Variable, ...]:
+        """The batch axes of the task, each once."""
+        return tuple(dict.fromkeys(self.task.batch_axes.values()))
+
+    def owners(self, axis: Variable) -> str:
+        """The varying functions and sets along `axis`, as text."""
+        return ", ".join(
+            owner.name if isinstance(owner, FunctionSymbol) else str(owner)
+            for owner, found in self.task.batch_axes.items()
+            if found == axis
+        )
+
+    def stored(self, function: FunctionSymbol) -> int:
+        """The number of batch axes the data of `function` is stored with: one per
+        BatchAxes its configuration starts with, without one a single axis for
+        data per instance."""
+        data = self.data[function]
+        if data.config is not None:
+            return len(data.batch_tokens)
+        return 1 if self.task.per_instance(function) else 0
+
+    def shape(self, function: FunctionSymbol) -> Shape:
+        """The lengths of the batch axes of the data of `function`, in stored order;
+        () for data that is no array. Raises BatchMismatch for entries of different
+        lengths."""
+        samples = self.data[function].samples
+        if samples is None:
+            return ()
+        try:
+            return samples.batch_shape(self.stored(function))
+        except ValueError as problem:
+            raise BatchMismatch(f"The data of {function.name}: {problem}") from problem
+
+    def expected(
+        self, function: FunctionSymbol, inherited: Sequence[Variable] | None = None
+    ) -> tuple[Variable, ...] | None:
+        """The batch axes `function` depends on: `inherited`, else for an output of
+        a learned mapping those of its inputs; None if not known."""
+        if inherited is not None:
+            return tuple(inherited)
+        mapping = self.task.mapping
+        if mapping is not None and function in mapping.outputs:
+            return tuple(
+                dict.fromkeys(
+                    self.task.batch_axes[f]
+                    for f in mapping.inputs
+                    if f in self.task.batch_axes
+                )
+            )
+        return None
+
+    def axes_of(
+        self,
+        function: FunctionSymbol,
+        inherited: Sequence[Variable] | None = None,
+        strict: bool = False,
+    ) -> tuple[Variable | None, ...]:
+        """The batch axis of each batch axis of the data of `function`, in stored
+        order, None where it cannot be told; `inherited` are the axes it depends on
+        (see `expected`). Raises BatchMismatch if two are the same axis, and with
+        `strict` also if one cannot be told."""
+        task = self.task
+        if task.batch_rule(function) is BatchRule.ONE:
+            return (task.batch_axes[function],)
+        data = self.data[function]
+        tokens = (
+            data.batch_tokens
+            if data.config is not None
+            else (None,) * self.stored(function)
+        )
+        found = [self._owner(token) for token in tokens]
+        expected = self.expected(function, inherited)
+        left = [i for i, axis in enumerate(found) if axis is None]
+        candidates = self._candidates(found, expected)
+        if len(left) == 1 and len(candidates) == 1:
+            found[left[0]] = candidates[0]
+        matched = [axis for axis in found if axis is not None]
+        if len(set(matched)) < len(matched):
+            twice = sorted({str(a.name) for a in matched if matched.count(a) > 1})
+            raise BatchMismatch(
+                f"Two BatchAxes of the data of {function.name} stand for the batch "
+                f"axis {', '.join(twice)}; each batch axis appears once."
+            )
+        if strict and None in found:
+            raise BatchMismatch(self._untold(function, found, expected, candidates))
+        return tuple(found)
+
+    def lengths(self) -> dict[Variable, int]:
+        """The number of instances along each batch axis that some data varies
+        along."""
+        found: dict[Variable, int] = {}
+        for function in self.data:
+            for axis, length in self._along(function):
+                found.setdefault(axis, length)
+        return found
+
+    def check(self, function: FunctionSymbol) -> None:
+        """Raise BatchMismatch if the data of `function` has another number of
+        instances along a batch axis than other data along it, or two of its batch
+        axes are the same."""
+        for axis, length in self._along(function, quiet=False):
+            others = {
+                other.name: found
+                for other in self.data
+                if other != function
+                for along, found in self._along(other)
+                if along == axis
+            }
+            if others and set(others.values()) != {length}:
+                each = ", ".join(f"{name}: {n}" for name, n in others.items())
+                raise BatchMismatch(
+                    f"The instances along {axis.name} pair up, so all data along it "
+                    f"needs as many; {function.name} has {length}, others {each}."
+                )
+
+    def check_all(self, first: FunctionSymbol | None = None) -> None:
+        """`check` the data of every function, that of `first` before the others:
+        the BatchAxes of one function's data tell the axes of other data, so data
+        that fit before can conflict once more is given."""
+        leading = [first] if first is not None else []
+        for function in dict.fromkeys([*leading, *self.data]):
+            self.check(function)
+
+    def resolve(
+        self, function: FunctionSymbol, inherited: Sequence[Variable] | None = None
+    ) -> tuple[Variable, ...]:
+        """The batch axes of the data of `function` in stored order, checked against
+        the axes it depends on, `inherited` (see `expected`). Raises BatchMismatch if
+        one cannot be told, one it depends on is missing or has no values, or the
+        numbers of instances differ from other data."""
+        observed = self.task.batch_rule(function) is not BatchRule.ONE
+        expected = self.expected(function, inherited) or ()
+        if observed:
+            self._check_values(function, expected)
+        axes = self.axes_of(function, inherited, strict=True)
+        if observed:
+            self._check_values(function, axes)  # type: ignore[arg-type]
+            missing = [axis for axis in expected if axis not in axes]
+            if missing:
+                names = ", ".join(str(a.name) for a in missing)
+                owners = "; ".join(self.owners(a) for a in missing)
+                what = "batch axis" if len(missing) == 1 else "batch axes"
+                raise BatchMismatch(
+                    f"{function.name} depends on {owners} ({what} {names}), but its "
+                    f"observations do not vary along the {what}; give it a "
+                    "DataConfiguration that starts with the BatchAxes of their data, "
+                    "one per batch axis."
+                )
+        self.check(function)
+        return axes  # type: ignore[return-value]
+
+    def _owner(self, token: object) -> Variable | None:
+        """The batch axis of the varying function whose data starts with `token`."""
+        for found, axis in self.tokens:
+            if found is token:
+                return axis
+        return None
+
+    def _candidates(
+        self, found: list[Variable | None], expected: tuple[Variable, ...] | None
+    ) -> list[Variable]:
+        """The axes a batch axis not matched by its BatchAxes can be."""
+        taken = {axis for axis in found if axis is not None}
+        if expected is not None:
+            left = [axis for axis in expected if axis not in taken]
+            if left:
+                return left
+        return [axis for axis in self.axes if axis not in taken]
+
+    def _untold(
+        self,
+        function: FunctionSymbol,
+        found: list[Variable | None],
+        expected: tuple[Variable, ...] | None,
+        candidates: list[Variable],
+    ) -> str:
+        """Why the batch axes of the data of `function` cannot be told."""
+        name = function.name
+        names = ", ".join(str(a.name) for a in candidates) or "none"
+        if self.data[function].config is None:
+            if expected is not None and len(expected) > 1:
+                return (
+                    f"{name} depends on {len(expected)} batch axes "
+                    f"({', '.join(str(a.name) for a in expected)}), so its observations "
+                    "vary along each; give it a DataConfiguration that starts with the "
+                    "BatchAxes of the data of the varying functions, one per batch axis."
+                )
+            return (
+                f"The observations of {name} vary along one batch axis, but which of "
+                f"the task's it is ({names}) cannot be told; give it a "
+                "DataConfiguration that starts with the BatchAxes of the data of the "
+                "varying function it depends on."
+            )
+        count = sum(axis is None for axis in found)
+        return (
+            f"{count} BatchAxes of the data of {name} are no varying function's, and "
+            f"which of the batch axes left ({names}) they are cannot be told; use the "
+            "BatchAxes objects of the data of the varying functions."
+        )
+
+    def _check_values(self, function: FunctionSymbol, axes: Sequence[Variable]) -> None:
+        """Raise BatchMismatch if `function` varies along an axis whose varying
+        functions have no values, such as one given by a Range."""
+        for axis in dict.fromkeys(axes):
+            owners = [
+                owner
+                for owner, found in self.task.batch_axes.items()
+                if found == axis and isinstance(owner, FunctionSymbol)
+            ]
+            if owners and not any(
+                owner in self.data and self.data[owner].samples is not None
+                for owner in owners
+            ):
+                raise BatchMismatch(
+                    f"The observations of {function.name} depend on {self.owners(axis)} "
+                    f"(batch axis {axis.name}), whose values are not given; give the "
+                    "value of each instance as data, so that each observation has its "
+                    "own."
+                )
+
+    def _along(
+        self, function: FunctionSymbol, quiet: bool = True
+    ) -> list[tuple[Variable, int]]:
+        """The told batch axes of the data of `function` with its number of instances
+        along each; with `quiet`, none where the data does not fit."""
+        if self.data[function].samples is None:
+            return []
+        try:
+            axes = self.axes_of(function)
+            shape = self.shape(function)
+        except BatchMismatch:
+            if quiet:
+                return []
+            raise
+        return [(axis, n) for axis, n in zip(axes, shape) if axis is not None]

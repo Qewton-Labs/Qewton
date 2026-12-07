@@ -19,7 +19,7 @@ from qewton.equations.analysis import classification, prepare, structure
 from qewton.equations.analysis.classification import *
 from qewton.equations.analysis.context import AnalysisContext, Section
 from qewton.equations.analysis.prepare import *
-from qewton.equations.analysis.layouts import SampleLayouts
+from qewton.equations.analysis.layouts import SampleLayouts, SampleSides
 from qewton.equations.analysis.problem_overview import Overview, overview
 from qewton.equations.analysis.structure import *
 from qewton.equations.analysis.training import TrainingMode
@@ -31,6 +31,7 @@ __all__ = [
     "overview",
     "TrainingMode",
     "SampleLayouts",
+    "SampleSides",
 ]
 __all__ += prepare.__all__
 __all__ += structure.__all__

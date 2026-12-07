@@ -377,3 +377,29 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
             return x.ravel()
         new_shape = shape[:start_dim] + (-1,) + shape[end_dim + 1 :]
         return x.reshape(new_shape)
+
+    @staticmethod
+    def rfftn(
+        x: Any,
+        s: tuple[int, ...] | None = None,
+        dim: tuple[int, ...] | None = None,
+        norm: str | None = None,
+    ) -> np.ndarray:
+        return np.fft.rfftn(x, s=s, axes=dim, norm=norm)
+
+    @staticmethod
+    def irfftn(
+        x: Any,
+        s: tuple[int, ...] | None = None,
+        dim: tuple[int, ...] | None = None,
+        norm: str | None = None,
+    ) -> np.ndarray:
+        return np.fft.irfftn(x, s=s, axes=dim, norm=norm)
+
+    @staticmethod
+    def fftshift(x: Any, dim: int | tuple[int, ...] | None = None) -> np.ndarray:
+        return np.fft.fftshift(x, axes=dim)
+
+    @staticmethod
+    def ifftshift(x: Any, dim: int | tuple[int, ...] | None = None) -> np.ndarray:
+        return np.fft.ifftshift(x, axes=dim)

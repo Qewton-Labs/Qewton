@@ -5,7 +5,7 @@ and the inputs it `needs`, and implements `extract`, which yields one feature pe
 fact:
 
     class GridFeature(FeatureName):
-        CELLS = "grid.cells"
+        CELLS = "grid.cells", FeatureKind.INT, "The number of cells of the grid."
 
     class GridFeatures(FeatureExtractor):
         produces = tuple(GridFeature)
@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import ClassVar
 
 from qewton.equations.registry import Registered
-from qewton.fingerprint.features.feature import Feature, FeatureError
+from qewton.fingerprint.features.feature import Feature, FeatureError, FeatureKind
 from qewton.fingerprint.features.names import FeatureName
 from qewton.fingerprint.features.source import FingerprintSource, Needs
 
@@ -70,8 +70,20 @@ class FeatureExtractor(Registered):
         raise NotImplementedError
 
     def feature(self, name: FeatureName, value: object, why: str = "") -> Feature:
-        """The feature `name` with its kind read from `value`."""
-        return Feature.of(name.value, value, why, type(self).__name__)
+        """The feature `name` with `value`. Raises FeatureError if the value is not of
+        the kind `name` declares, or a category is not one of its choices."""
+        found = Feature(name.value, value, name.kind, why, type(self).__name__)
+        if name.choices:
+            values = (
+                found.value if name.kind is FeatureKind.CATEGORIES else (found.value,)
+            )
+            unknown = sorted(set(values) - set(name.choices))
+            if unknown:
+                raise FeatureError(
+                    f"{name} cannot be {', '.join(map(repr, unknown))}; its values are "
+                    f"{', '.join(map(repr, name.choices))}."
+                )
+        return found
 
     def run(self, source: FingerprintSource) -> tuple[Feature, ...]:
         """The features of `source`, or none if its needs are not met. Raises

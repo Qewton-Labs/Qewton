@@ -5,20 +5,40 @@
     OneOf(TaskFeature.KIND, (TaskKind.FORWARD, TaskKind.INVERSE))
     Includes(EquationFeature.PDE_TYPES, PdeType.ELLIPTIC)
     Is(EquationFeature.LINEAR, True) & ~Is(EquationFeature.NONLOCAL, True)
+    Lower(PodFeature.OUTPUTS_RANK_SHARE, good=0.05, bad=0.5, weight=3)
 
-Each condition checks a fingerprint and says why it holds or not (`Check`). A feature
-the fingerprint does not have fails every condition on it, with the reason. Values
-are compared the way features store them, so enums can be used directly. Conditions
-combine with `&` (`AllOf`), `|` (`AnyOf`) and `~` (`Not`).
+Each condition checks a fingerprint and says why it holds or not (`Check`), and how
+strongly: its evidence runs from -1 (fails clearly) to +1 (holds clearly). A
+condition that holds or not has evidence +1 or -1; a graded one (`Lower`, `Higher`)
+anything in between. A feature the fingerprint does not have fails every condition
+on it, with the reason, and gives no evidence (0). Values are compared the way
+features store them, so enums can be used directly. Conditions combine with `&`
+(`AllOf`), `|` (`AnyOf`) and `~` (`Not`).
+
+As a preference of an approach, a condition adds its `weight` times its evidence to
+the approach's score (see `Approach`); the weight of a combination is set on the
+combination, e.g. `AllOf((a, b), weight=2)`. Requirements hold or not, so they are
+neither graded nor weighted.
+
+A condition on one feature is checked against what the feature declares (see
+`FeatureName`) when it is made: `AtLeast`, `AtMost`, `Lower` and `Higher` need a
+number, `Includes` and `Excludes` a set of categories, `Is` and `OneOf` a single
+value, and a category must be one of the feature's choices. A mistake raises a
+TypeError or ValueError at once.
 
 A new kind of condition is a subclass of `Condition` that implements `check`, or of
-`FeatureCondition` that implements `test` on the value of one feature.
+`FeatureCondition` that implements `test` on the value of one feature (and sets
+`kinds` and `values` to have it checked the same way); a graded one subclasses
+`Graded`.
 """
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from numbers import Real
+from typing import ClassVar
 
 from qewton.fingerprint.features.feature import Feature, FeatureKind
 from qewton.fingerprint.features.fingerprint import Fingerprint
@@ -27,17 +47,45 @@ from qewton.fingerprint.features.names import FeatureName
 
 @dataclass(frozen=True)
 class Check:
-    """Whether a condition holds for a fingerprint, and why."""
+    """Whether a condition holds for a fingerprint, how strongly, and why.
+
+    `evidence` runs from -1 (fails clearly) to +1 (holds clearly); by default +1 if
+    it holds and -1 if not. `known` is False if the fingerprint lacks a feature the
+    condition reads: then it does not hold and its evidence is 0.
+    """
 
     holds: bool
     reason: str
+    evidence: float | None = None
+    known: bool = True
+
+    def __post_init__(self):
+        if not self.known:
+            object.__setattr__(self, "holds", False)
+            object.__setattr__(self, "evidence", 0.0)
+        elif self.evidence is None:
+            object.__setattr__(self, "evidence", 1.0 if self.holds else -1.0)
 
     def __bool__(self) -> bool:
         return self.holds
 
 
+@dataclass(frozen=True)
 class Condition(ABC):
-    """Something a fingerprint satisfies or not."""
+    """Something a fingerprint satisfies or not; as a preference, `weight` scales
+    what its evidence adds to an approach's score."""
+
+    weight: float = field(default=1.0, kw_only=True)
+
+    def __post_init__(self):
+        if (
+            isinstance(self.weight, bool)
+            or not isinstance(self.weight, Real)
+            or self.weight <= 0
+        ):
+            raise ValueError(
+                f"The weight of a condition is a positive number, got {self.weight!r}."
+            )
 
     @abstractmethod
     def check(self, fingerprint: Fingerprint) -> Check:
@@ -48,6 +96,11 @@ class Condition(ABC):
         del fingerprint
         return True
 
+    @property
+    def graded(self) -> bool:
+        """Whether the evidence may lie between -1 and +1."""
+        return False
+
     def __and__(self, other: Condition) -> Condition:
         return AllOf((self, other))
 
@@ -55,22 +108,58 @@ class Condition(ABC):
         return AnyOf((self, other))
 
     def __invert__(self) -> Condition:
-        return Not(self)
+        return Not(self, weight=self.weight)
+
+
+ALL_KINDS = frozenset(FeatureKind)
+NUMBERS = frozenset({FeatureKind.INT, FeatureKind.FLOAT})
+SINGLE = ALL_KINDS - {FeatureKind.CATEGORIES}
+SETS = frozenset({FeatureKind.CATEGORIES})
 
 
 @dataclass(frozen=True)
 class FeatureCondition(Condition):
     """A condition on the value of one feature; subclasses implement `test` and
-    `describe`."""
+    `describe`.
+
+    `kinds` are the kinds of feature the condition applies to; `values` gives the
+    values it compares with, which must be among the feature's choices.
+    """
 
     feature: FeatureName
+    kinds: ClassVar[frozenset[FeatureKind]] = ALL_KINDS
+
+    def __post_init__(self):
+        super().__post_init__()
+        name = self.feature
+        if not isinstance(name, FeatureName):
+            raise TypeError(
+                f"{type(self).__name__} needs a member of a FeatureName enum, got "
+                f"{name!r}."
+            )
+        if name.kind not in self.kinds:
+            allowed = ", ".join(sorted(k.value for k in self.kinds))
+            raise TypeError(
+                f"{type(self).__name__} applies to {allowed} features; {name} is "
+                f"{name.kind.value}."
+            )
+        unknown = [v for v in self.values() if name.choices and v not in name.choices]
+        if unknown:
+            raise ValueError(
+                f"{name} cannot be {', '.join(map(repr, unknown))}; its values are "
+                f"{', '.join(map(repr, name.choices))}."
+            )
+
+    def values(self) -> tuple[object, ...]:
+        """The values the condition compares with, as features store them."""
+        return ()
 
     def known(self, fingerprint: Fingerprint) -> bool:
         return self.feature in fingerprint
 
     def check(self, fingerprint: Fingerprint) -> Check:
         if not self.known(fingerprint):
-            return Check(False, f"{self.feature} is not known for this task")
+            return Check(False, f"{self.feature} is not known for this task", known=False)
         value = fingerprint[self.feature]
         holds = self.test(value)
         reason = f"{self.feature} is {_shown(value, fingerprint.feature(self.feature))}"
@@ -101,6 +190,10 @@ class Is(FeatureCondition):
     """The feature equals `value` (an enum, a number, a bool or a category)."""
 
     value: object
+    kinds: ClassVar[frozenset[FeatureKind]] = SINGLE
+
+    def values(self) -> tuple[object, ...]:
+        return (_stored(self.value),)
 
     def test(self, value: object) -> bool:
         return value == _stored(self.value)
@@ -125,6 +218,7 @@ class AtLeast(FeatureCondition):
     """The numeric feature is at least `bound`."""
 
     bound: float
+    kinds: ClassVar[frozenset[FeatureKind]] = NUMBERS
 
     def test(self, value: object) -> bool:
         return value >= self.bound  # type: ignore[operator]
@@ -138,6 +232,7 @@ class AtMost(FeatureCondition):
     """The numeric feature is at most `bound`."""
 
     bound: float
+    kinds: ClassVar[frozenset[FeatureKind]] = NUMBERS
 
     def test(self, value: object) -> bool:
         return value <= self.bound  # type: ignore[operator]
@@ -151,6 +246,10 @@ class OneOf(FeatureCondition):
     """The feature is one of `options`."""
 
     options: tuple[object, ...]
+    kinds: ClassVar[frozenset[FeatureKind]] = SINGLE
+
+    def values(self) -> tuple[object, ...]:
+        return tuple(_stored(o) for o in self.options)
 
     def test(self, value: object) -> bool:
         return value in {_stored(o) for o in self.options}
@@ -164,6 +263,10 @@ class Includes(FeatureCondition):
     """The set of categories the feature holds includes `category`."""
 
     category: object
+    kinds: ClassVar[frozenset[FeatureKind]] = SETS
+
+    def values(self) -> tuple[object, ...]:
+        return (_stored(self.category),)
 
     def test(self, value: object) -> bool:
         return _stored(self.category) in value  # type: ignore[operator]
@@ -177,6 +280,10 @@ class Excludes(FeatureCondition):
     """The set of categories the feature holds does not include `category`."""
 
     category: object
+    kinds: ClassVar[frozenset[FeatureKind]] = SETS
+
+    def values(self) -> tuple[object, ...]:
+        return (_stored(self.category),)
 
     def test(self, value: object) -> bool:
         return _stored(self.category) not in value  # type: ignore[operator]
@@ -186,50 +293,163 @@ class Excludes(FeatureCondition):
 
 
 @dataclass(frozen=True)
-class AllOf(Condition):
-    """Every condition in `conditions` holds."""
+class Graded(FeatureCondition):
+    """A graded preference on a numeric feature: evidence +1 at `good` or beyond, -1
+    at `bad` or beyond, and in between linear in the value, or in its logarithm if
+    `log`. By default `log` is used when `good` and `bad` are positive and a factor
+    of 10 or more apart, as for sample counts. It holds if the evidence is positive,
+    that is if the value is closer to `good` than to `bad`.
 
-    conditions: tuple[Condition, ...]
+    `Lower` and `Higher` say which way is good; a subclass sets `lower`.
+    """
+
+    good: float
+    bad: float
+    log: bool | None = field(default=None, kw_only=True)
+    kinds: ClassVar[frozenset[FeatureKind]] = NUMBERS
+    lower: ClassVar[bool] = True
+
+    def __post_init__(self):
+        super().__post_init__()
+        name = type(self).__name__
+        if not all(
+            isinstance(v, Real) and not isinstance(v, bool) for v in (self.good, self.bad)
+        ):
+            raise TypeError(f"{name} needs numbers for `good` and `bad`.")
+        if (self.good < self.bad) is not self.lower or self.good == self.bad:
+            relation = "below" if self.lower else "above"
+            raise ValueError(
+                f"{name} needs `good` {relation} `bad`, got good={self.good}, "
+                f"bad={self.bad}."
+            )
+        if self.log and min(self.good, self.bad) <= 0:
+            raise ValueError(f"{name} on a log scale needs positive `good` and `bad`.")
+
+    @property
+    def graded(self) -> bool:
+        return True
+
+    @property
+    def logarithmic(self) -> bool:
+        """Whether the evidence is linear in the logarithm of the value."""
+        if self.log is not None:
+            return self.log
+        low, high = sorted((self.good, self.bad))
+        return low > 0 and high >= 10 * low
+
+    def grade(self, value: float) -> float:
+        """The evidence of `value`, from -1 at `bad` to +1 at `good`."""
+        scale = (
+            (lambda v: math.log(max(v, 1e-300))) if self.logarithmic else (lambda v: v)
+        )
+        position = (scale(value) - scale(self.bad)) / (scale(self.good) - scale(self.bad))
+        return 2.0 * min(1.0, max(0.0, position)) - 1.0
+
+    def test(self, value: object) -> bool:
+        return self.grade(value) > 0  # type: ignore[arg-type]
 
     def check(self, fingerprint: Fingerprint) -> Check:
-        checks = [c.check(fingerprint) for c in self.conditions]
-        failed = [c for c in checks if not c]
-        if failed:
-            return Check(False, "; ".join(c.reason for c in failed))
-        return Check(True, "; ".join(c.reason for c in checks))
+        if not self.known(fingerprint):
+            return super().check(fingerprint)
+        value = fingerprint[self.feature]
+        evidence = self.grade(value)
+        reason = f"{self.feature} is {value} ({self.describe()})"
+        return Check(evidence > 0, reason, evidence)
 
-    def known(self, fingerprint: Fingerprint) -> bool:
-        return all(c.known(fingerprint) for c in self.conditions)
+    def describe(self) -> str:
+        better, worse = ("less", "more") if self.lower else ("more", "less")
+        return f"good at {self.good} or {better}, bad at {self.bad} or {worse}"
 
 
 @dataclass(frozen=True)
-class AnyOf(Condition):
-    """At least one condition in `conditions` holds."""
+class Lower(Graded):
+    """Lower values of the numeric feature are better: +1 at `good` or below, -1 at
+    `bad` or above (see `Graded`)."""
+
+    lower: ClassVar[bool] = True
+
+
+@dataclass(frozen=True)
+class Higher(Graded):
+    """Higher values of the numeric feature are better: +1 at `good` or above, -1 at
+    `bad` or below (see `Graded`)."""
+
+    lower: ClassVar[bool] = False
+
+
+@dataclass(frozen=True)
+class _Combination(Condition):  # pylint: disable=abstract-method
+    """Several conditions combined; a weight is set on the combination, not on its
+    parts."""
 
     conditions: tuple[Condition, ...]
 
-    def check(self, fingerprint: Fingerprint) -> Check:
-        checks = [c.check(fingerprint) for c in self.conditions]
-        held = [c for c in checks if c]
-        if held:
-            return Check(True, held[0].reason)
-        return Check(False, " or ".join(c.reason for c in checks))
+    def __post_init__(self):
+        super().__post_init__()
+        weighted = [c for c in self.conditions if c.weight != 1]
+        if weighted:
+            raise ValueError(
+                f"Set the weight on the {type(self).__name__}, not on its parts: "
+                f"{weighted[0]!r}."
+            )
 
     def known(self, fingerprint: Fingerprint) -> bool:
-        return all(c.known(fingerprint) for c in self.conditions)
+        return self.check(fingerprint).known
+
+    @property
+    def graded(self) -> bool:
+        return any(c.graded for c in self.conditions)
+
+
+@dataclass(frozen=True)
+class AllOf(_Combination):
+    """Every condition in `conditions` holds; the evidence is the weakest. A part
+    that fails decides even if another part is not known."""
+
+    def check(self, fingerprint: Fingerprint) -> Check:
+        checks = [c.check(fingerprint) for c in self.conditions]
+        known = [c for c in checks if c.known]
+        failed = [c for c in checks if not c]
+        weakest = min((c.evidence for c in known), default=0.0)  # type: ignore[type-var]
+        if any(not c for c in known):
+            return Check(False, "; ".join(c.reason for c in failed), weakest)
+        if failed:
+            return Check(False, "; ".join(c.reason for c in failed), known=False)
+        return Check(True, "; ".join(c.reason for c in checks), weakest)
+
+
+@dataclass(frozen=True)
+class AnyOf(_Combination):
+    """At least one condition in `conditions` holds; the evidence is the strongest.
+    A part that holds decides even if another part is not known."""
+
+    def check(self, fingerprint: Fingerprint) -> Check:
+        checks = [c.check(fingerprint) for c in self.conditions]
+        known = [c for c in checks if c.known]
+        strongest = max((c.evidence for c in known), default=0.0)  # type: ignore[type-var]
+        held = [c for c in checks if c]
+        if held:
+            return Check(True, held[0].reason, strongest)
+        reason = " or ".join(c.reason for c in checks)
+        return Check(False, reason, strongest, known=len(known) == len(checks))
 
 
 @dataclass(frozen=True)
 class Not(Condition):
-    """`condition` does not hold. A feature that is not known fails `Not` too."""
+    """`condition` does not hold; the evidence is the opposite of its own. A feature
+    that is not known fails `Not` too."""
 
     condition: Condition
 
     def check(self, fingerprint: Fingerprint) -> Check:
         inner = self.condition.check(fingerprint)
-        if not self.condition.known(fingerprint):
+        if not inner.known:
             return inner
-        return Check(not inner.holds, inner.reason)
+        return Check(not inner.holds, inner.reason, -inner.evidence)  # type: ignore[operator]
 
     def known(self, fingerprint: Fingerprint) -> bool:
-        return self.condition.known(fingerprint)
+        return self.check(fingerprint).known
+
+    @property
+    def graded(self) -> bool:
+        return self.condition.graded

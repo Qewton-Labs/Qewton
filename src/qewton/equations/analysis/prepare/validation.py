@@ -5,7 +5,8 @@ derivatives along missing axes, constraint axes). `validate` checks what only sh
 across constraints and declarations, and reports it as diagnostics instead of
 raising, so several findings arrive together:
 
-- partitions: parts belong to the whole, are distinct, and each has a constraint;
+- partitions: parts belong to the whole, are distinct, and a constraint holds on
+  each, on the part itself or on a set it lies in (the whole);
 - periodic declarations: a constraint relates the two sets, with the declared offset;
 - time: a derivative along a lone coordinate of a product that is not a
   `TimeVariable`, in a problem without time;
@@ -43,6 +44,7 @@ from qewton.equations.geometry.sets import (
     SetNode,
     factor_along,
     factors,
+    is_subset,
     marker_of,
     set_free_axes,
     sliced_axes,
@@ -145,12 +147,21 @@ def _nodes(problem: Problem) -> Iterator[tuple[Constraint, Expr]]:
             yield constraint, node
 
 
-def _partitions(problem: Problem) -> Found:
+def _held_on(problem: Problem) -> set[SetNode]:
+    """The sets constraints hold on, with the factors of products split up. A
+    periodic condition, held on one side, constrains the other side too."""
     held_on = {f for constraint in problem.constraints for f in factors(constraint.on)}
-    # A periodic condition, held on one side, constrains the other side too.
     for declaration in problem.periodic:
         if {declaration.first, declaration.second} & held_on:
             held_on |= {declaration.first, declaration.second}
+    return held_on
+
+
+def _partitions(problem: Problem) -> Found:
+    """A constraint on a set holds on every part inside it, so a part is covered by
+    a constraint on itself or on its whole (u = g on all of the boundary covers
+    each marked part of it, an equation on Omega each subdomain)."""
+    held_on = _held_on(problem)
     for partition in problem.partitions:
         if not partition.parts:
             yield error("A partition needs at least one part.", partition)
@@ -161,7 +172,7 @@ def _partitions(problem: Problem) -> Found:
                 yield error(
                     f"{part} is a part of {part.of}, not of {partition.whole}.", partition
                 )
-            elif part not in held_on:
+            elif not any(is_subset(part, held) for held in held_on):
                 yield warning(f"No constraint holds on {part}.", partition)
 
 
