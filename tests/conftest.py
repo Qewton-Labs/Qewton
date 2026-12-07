@@ -12,6 +12,12 @@ if "PYTEST_XDIST_WORKER" in os.environ:
 
     torch.set_num_threads(1)
 
+# Every backend computes deterministically in the tests: set before the
+# first computation, as the GPU libraries read it when they start.
+from qewton.backends import set_deterministic  # noqa: E402
+
+set_deterministic(True)
+
 
 def pytest_collection_modifyitems(items):
     """NumPy has no CUDA device; combinations of a NumPy backend with a CUDA

@@ -79,6 +79,25 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
         torch.backends.cuda.matmul.allow_tf32 = tf32
         torch.backends.cudnn.allow_tf32 = tf32
 
+    #: The cuBLAS workspace setting deterministic matrix products need.
+    _CUBLAS_WORKSPACES = (":4096:8", ":16:8")
+
+    @classmethod
+    def apply_determinism(cls, deterministic: bool) -> None:
+        """`torch.use_deterministic_algorithms` and deterministic cuDNN;
+        cuBLAS needs `CUBLAS_WORKSPACE_CONFIG` before CUDA starts."""
+        if deterministic and os.environ.get("CUBLAS_WORKSPACE_CONFIG") not in cls._CUBLAS_WORKSPACES:
+            if torch.cuda.is_initialized():
+                warnings.warn(
+                    "Deterministic computing was switched on after CUDA started; cuBLAS may "
+                    "still compute non-deterministically. Call set_deterministic before the "
+                    "first computation on the GPU, or set CUBLAS_WORKSPACE_CONFIG=:4096:8.",
+                    stacklevel=3,
+                )
+            os.environ["CUBLAS_WORKSPACE_CONFIG"] = cls._CUBLAS_WORKSPACES[0]
+        torch.use_deterministic_algorithms(deterministic)
+        torch.backends.cudnn.deterministic = deterministic
+
     @classmethod
     @torch.compiler.disable
     def _numpy_call(cls, f, args, results) -> tuple:

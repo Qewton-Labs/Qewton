@@ -273,7 +273,7 @@ class GraphNode(Node[TensorType]):
             self.require_known_sizes()
         inputs = dict(zip(self.input_ports, args))
         inputs.update({self.get_input_port(key): value for key, value in kwargs.items()})
-        outputs = self._graph.evaluate(inputs, self.output_ports, self.mode)
+        outputs = self._graph.evaluate(inputs, self.output_ports, self.mode, self.step)
         if len(outputs) == 1:
             return outputs[0]
         return tuple(outputs)
@@ -335,6 +335,11 @@ class GraphNode(Node[TensorType]):
         for node in self._graph.nodes:
             node.set_mode(new_mode)
         return super().set_mode(new_mode)
+
+    def set_step(self, step: int | None):
+        for node in self._graph.nodes:
+            node.set_step(step)
+        return super().set_step(step)
 
     def reset(self):
         """Make this node and every node of its inner graph unbuilt (see

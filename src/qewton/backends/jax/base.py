@@ -1,4 +1,5 @@
 import os
+import warnings
 from pathlib import Path
 
 # JAX reserves most of a GPU's memory at its first use unless told not to;
@@ -151,6 +152,30 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
             "jax_default_matmul_precision",
             "highest" if precision is Float32Precision.FULL else "tensorfloat32",
         )
+
+    _DETERMINISTIC_FLAG = "--xla_gpu_deterministic_ops"
+
+    @classmethod
+    def apply_determinism(cls, deterministic: bool) -> None:
+        """XLA's deterministic GPU operations, a flag in `XLA_FLAGS` read
+        when JAX starts its backends (on the CPU, XLA is deterministic)."""
+        from jax._src import xla_bridge
+
+        flags = os.environ.get("XLA_FLAGS", "").split()
+        kept = [flag for flag in flags if not flag.startswith(cls._DETERMINISTIC_FLAG)]
+        wanted = kept + [f"{cls._DETERMINISTIC_FLAG}=true"] if deterministic else kept
+        if wanted == flags:
+            return
+        os.environ["XLA_FLAGS"] = " ".join(wanted)
+        if xla_bridge.backends_are_initialized() and any(
+            device.platform != "cpu" for device in jax.devices()
+        ):
+            warnings.warn(
+                "Deterministic computing was switched after JAX started its GPU backend; it "
+                "takes effect in the next process. Call set_deterministic before the first "
+                "computation.",
+                stacklevel=3,
+            )
 
 
 

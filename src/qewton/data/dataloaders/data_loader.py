@@ -33,6 +33,11 @@ class DataLoader(DataNode[TensorType]):
     asks for the same batch, i.e. in the same phase with the same batch
     size; otherwise it is dropped. This keeps one more batch in memory.
 
+    In a graph run, each step of a phase (see
+    :meth:`~qewton.graphs.graphs.Graph.run`) takes the next batch; a
+    repeated step, e.g. another evaluation of an L-BFGS step, gets the same
+    batch again.
+
     Args:
         data_set (DataSet): The source dataset, split into Train/Validation/
             Test according to `splitting_ratio`.
@@ -88,14 +93,20 @@ class DataLoader(DataNode[TensorType]):
         self.splitting_ratio = splitting_ratio
         self.shuffle_data = HyperParameter.from_value(shuffle_data, "shuffle_data")
         self.shuffle_seed = shuffle_seed
-        self._rng = np.random.default_rng(self._seed_of_order(shuffle_seed, backend))
+        # the seed of the orders: of the first order, and of the reshuffles
+        # of each phase (independent, so a phase does not change another)
+        self._order_seed = self._seed_of_order(shuffle_seed, backend)
+        self._rng = np.random.default_rng(self._order_seed)
+        self._phase_rngs: dict[EvaluationPhase, np.random.Generator] = {}
         self.permutation = []
         self.test_permutation = []
         self._permutation_splits = {}
         self._phase_data_sets = {}
-        # per phase: the position in its split and the batch started ahead
+        # per phase: the position in its split, the batch started ahead and
+        # the step of the last batch with the batch
         self._progress: dict[EvaluationPhase, int] = {}
         self._next_batches: dict[EvaluationPhase, _StartedBatch] = {}
+        self._last_batches: dict[EvaluationPhase, tuple[int, Any]] = {}
         self._placed_splits: dict[EvaluationPhase, Any] = {}
         if self.data_set.data_set_loaded:
             self._setup_iteration()
@@ -147,11 +158,14 @@ class DataLoader(DataNode[TensorType]):
             )
 
     @staticmethod
-    def _seed_of_order(shuffle_seed: int | None, backend) -> int | None:
+    def _seed_of_order(shuffle_seed: int | None, backend) -> int:
         """`shuffle_seed`, else one drawn from the backend's generator (so
-        `set_seed` determines the order)."""
-        if shuffle_seed is not None or backend is None:
+        `set_seed` determines the order), without a backend from the
+        operating system."""
+        if shuffle_seed is not None:
             return shuffle_seed
+        if backend is None:
+            return int(np.random.SeedSequence().generate_state(1)[0])
         return int(backend.to_numpy(backend.random.randint(0, 2**31 - 1)))
 
     def _set_permutation(self):
@@ -171,6 +185,7 @@ class DataLoader(DataNode[TensorType]):
         """
         self._progress = {}
         self._next_batches = {}
+        self._last_batches = {}
         self._placed_splits = {}
         self._set_permutation()
         n_samples = len(self.permutation)
@@ -230,11 +245,16 @@ class DataLoader(DataNode[TensorType]):
         current phase on the device, advances the position (reshuffling the
         split once it is exhausted) and starts the next batch. Each phase
         keeps its own position: a validation run in between does not move
-        the training data.
+        the training data. In the step of the last batch of the phase
+        (:meth:`~qewton.graphs.nodes.Node.set_step`), returns that batch
+        again.
         """
         split_indices = self._permutation_splits[self.mode]
         if len(split_indices) == 0:
             return
+        last = self._last_batches.get(self.mode)
+        if self.step is not None and last is not None and last[0] == self.step:
+            return last[1]
         if self._progress.get(self.mode, 0) >= len(split_indices):
             self._restart_split(split_indices)
         started = self._start_batch(self._progress.get(self.mode, 0))
@@ -243,12 +263,18 @@ class DataLoader(DataNode[TensorType]):
         if self._progress[self.mode] >= len(split_indices):
             self._restart_split(split_indices)
         self._next_batches[self.mode] = self._start_batch(self._progress[self.mode])
-        return tuple(batch) if len(batch) > 1 else batch[0]
+        batch = tuple(batch) if len(batch) > 1 else batch[0]
+        if self.step is not None:
+            self._last_batches[self.mode] = (self.step, batch)
+        return batch
 
     def _restart_split(self, split_indices: np.ndarray) -> None:
         self._progress[self.mode] = 0
         if self.shuffle_data.value:
-            self._rng.shuffle(split_indices)
+            if self.mode not in self._phase_rngs:
+                order = np.random.SeedSequence(self._order_seed, spawn_key=(self.mode.value,))
+                self._phase_rngs[self.mode] = np.random.default_rng(order)
+            self._phase_rngs[self.mode].shuffle(split_indices)
             # splits are views of one permutation: every order changed
             self._placed_splits = {}
 
@@ -287,6 +313,7 @@ class DataLoader(DataNode[TensorType]):
         # placed orders are placed anew
         state = self.__dict__.copy()
         state["_next_batches"] = {}
+        state["_last_batches"] = {}
         state["_placed_splits"] = {}
         return state
 
@@ -296,6 +323,10 @@ class DataLoader(DataNode[TensorType]):
         state.pop("_next_batch", None)
         state.setdefault("_progress", {})
         state.setdefault("_next_batches", {})
+        state.setdefault("_last_batches", {})
+        # loaders saved before orders per phase
+        state.setdefault("_order_seed", int(state["_rng"].integers(2**31)))
+        state.setdefault("_phase_rngs", {})
         self.__dict__.update(state)
 
     def cache(self, n_batches=-1):

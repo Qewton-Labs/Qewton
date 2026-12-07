@@ -189,6 +189,7 @@ class Plan:
         on_node_done: Callable[[Node, dict[Place, Any]], None] | None = None,
         compiled: bool = False,
         keep: Iterable[Place] | None = None,
+        step: int | None = None,
     ) -> dict[Place, Any]:
         """Run the steps on the given values.
 
@@ -202,13 +203,23 @@ class Plan:
                 compiled by their backend.
             keep: In a compiled evaluation, the places whose values are
                 returned besides those read by later steps; None returns all.
+            step: The step of the run in its phase, set on every node
+                during the run (:meth:`~qewton.graphs.nodes.Node.set_step`).
 
         Returns:
             dict: `given` and the value of every output of the steps; in a
                 compiled evaluation with `keep`, without the outputs of
                 compiled regions that are neither read later nor kept.
         """
-        values = dict(given)
+        for plan_step in self.steps:
+            plan_step.node.set_step(step)
+        try:
+            return self._evaluate(dict(given), mode, on_node_done, compiled, keep)
+        finally:
+            for plan_step in self.steps:
+                plan_step.node.set_step(None)
+
+    def _evaluate(self, values, mode, on_node_done, compiled, keep) -> dict[Place, Any]:
         for place in self.tracked.keys() & values.keys():
             values[place] = self.tracked[place].grad.track(values[place])
         if on_node_done is not None or not compiled:

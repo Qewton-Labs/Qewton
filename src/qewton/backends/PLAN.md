@@ -249,6 +249,18 @@ graphs are evaluated as functions (D2) under a backend primitive:
   library (torch `set_float32_matmul_precision` and cuDNN, JAX
   `default_matmul_precision`, TF `enable_tensor_float_32_execution`).
   Tests run at full precision. JAX float64 enables x64.
+- One determinism switch the same way (`set_deterministic(True)`,
+  `apply_determinism`): off by default (faster algorithms), on in the
+  tests (`tests/conftest.py`). torch `use_deterministic_algorithms`,
+  deterministic cuDNN and `CUBLAS_WORKSPACE_CONFIG=:4096:8`; TF op
+  determinism (switched off through its private config, the public API
+  only switches on; it requires seeded draws, which all of Qewton's
+  are); JAX `--xla_gpu_deterministic_ops` in `XLA_FLAGS`; NumPy is
+  deterministic. cuBLAS and XLA read their setting when the GPU starts:
+  switched later, torch and JAX warn. torch and TF raise for an operation
+  without a deterministic implementation. With the seed and the steps of
+  runs (D11), a training repeats bit for bit on one machine. Tests:
+  `tests/test_backends/test_matrix_determinism.py`.
 
 ### D11 Random numbers (R11)
 
@@ -274,20 +286,34 @@ explicitly (`fold_in(key, rank)`).
   and runs it in `keyed(fold_in(run key, number))`. The run key is a
   value of the run at its own place per backend (`run_key_place`), so
   compiled regions read it as an input and replays draw again what the
-  run drew. Run n of a graph has the key `fold_in(key(seed), n)`;
-  `graph.seed(seed)` sets the seed (else drawn at the first run); seed
-  and number of runs are saved with the graph.
+  run drew. `graph.seed(seed)` sets the seed (else drawn at the first
+  run); seed and steps are saved with the graph.
+- The *step* is the unit of repetition: `graph.run(mode, step=n)`; the
+  run of step n in a phase has the key
+  `fold_in(fold_in(key(seed), phase), n)`. Without `step`, a run takes
+  the step after the last run of its phase; the phases count apart, so
+  validation runs shift no training keys. The plan sets the step on
+  every node during the run (`Node.set_step`, like `set_mode`; None
+  outside runs): runs of the same step are repetitions of one
+  evaluation, a node whose output depends on more than its inputs gives
+  the same output again. The trainers run with their iteration as step,
+  so all evaluations of an L-BFGS step (line search too) see one batch
+  and one key; `FunctionEvalCallback` draws in
+  `keyed(fold_in(fold_in(key(seed), phase), iteration))`.
 - The DataLoader shuffles with NumPy on the host; without `shuffle_seed`
-  its seed is drawn from the backend's generator.
+  its seed is drawn from the backend's generator. Each phase keeps its
+  position and reshuffles with a generator of its own; a new step takes
+  the next batch, the same step the same batch again. Unlike keys,
+  batches follow each other: step n is the n-th batch only if each step
+  ran once.
 - Tests: `tests/test_graphs/test_matrix_random_keys.py` (same seed, runs,
-  compiled, independent nodes, replay, sampler, saving, `keyed`).
-- Open (W11d): evaluations within one optimization step (L-BFGS) run
-  with keys of their own and take the next batch, and validation runs
-  shift the keys of training runs; keys, data positions and counters are
-  to advance per step and phase. To be checked with each feature that
-  evaluates again: checkpointing (no state updated twice), loops (a key
-  per iteration), `vmap` (same or different numbers per element),
-  distributed training (keys per rank).
+  compiled, independent nodes, replay, sampler, saving, `keyed`),
+  `tests/test_graphs/test_matrix_steps.py` (same step, keys of steps,
+  phases apart, L-BFGS in both trainers).
+- To be checked with each feature that evaluates again: checkpointing
+  (no state updated twice), loops (a key per iteration), `vmap` (same or
+  different numbers per element), distributed training (keys per
+  rank).
 - The same key gives different numbers per backend. Portable mode
   (`qewton.backends.set_seed(seed, portable=True)`, for every registered
   backend and those imported later) makes them equal: every public method

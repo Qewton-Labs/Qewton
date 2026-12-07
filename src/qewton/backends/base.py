@@ -192,6 +192,13 @@ class ComputingBackend(Backend[TensorType]):
         raise NotImplementedError("The float32 precision is backend dependent.")
 
     @classmethod
+    def apply_determinism(cls, deterministic: bool) -> None:
+        """Sets the library to compute deterministically or not
+        (process-wide); called through
+        :func:`~qewton.backends.set_deterministic`."""
+        raise NotImplementedError("Deterministic computing is backend dependent.")
+
+    @classmethod
     def compile(
         cls, function: Callable[[list], list], differentiated: bool
     ) -> Callable[[list], list]:

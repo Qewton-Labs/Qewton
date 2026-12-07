@@ -95,5 +95,10 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
         # NumPy computes on the CPU in full precision only.
         return None
 
+    @classmethod
+    def apply_determinism(cls, deterministic: bool) -> None:
+        # NumPy computes deterministically.
+        return None
+
 
 register_backend(NumPyBackend)

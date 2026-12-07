@@ -19,6 +19,7 @@ precision of float32 matrix products, are set here for every backend:
 
 ```python
 qewton.backends.set_float32_precision(Float32Precision.TF32)
+qewton.backends.set_deterministic(True)
 ```
 
 Every backend of Qewton has a name (`KNOWN_BACKENDS`), under which its
@@ -75,6 +76,7 @@ _float32_precision = Float32Precision.FULL
 #: The seed of `set_seed` (None until set) and whether it is portable.
 _seed: int | None = None
 _portable = False
+_deterministic = False
 
 
 def register_backend(backend: type[ComputingBackend]) -> None:
@@ -83,6 +85,7 @@ def register_backend(backend: type[ComputingBackend]) -> None:
     if backend not in _registered:
         _registered.append(backend)
     backend.apply_float32_precision(_float32_precision)
+    backend.apply_determinism(_deterministic)
     if _seed is not None:
         _seed_backend(backend)
 
@@ -155,3 +158,30 @@ def set_float32_precision(precision: Float32Precision) -> None:
 def float32_precision() -> Float32Precision:
     """The precision of float32 matrix products and convolutions."""
     return _float32_precision
+
+
+def set_deterministic(deterministic: bool = True) -> None:
+    """Makes every backend (also those imported later) compute the same
+    results from the same inputs, or lets it choose faster algorithms that
+    may differ in rounding (default). Together with the seed and the steps
+    of runs (`Graph.run`), a training is then repeated bit for bit on the
+    same machine and versions.
+
+    Deterministic algorithms are slower; an operation without one raises
+    (torch, TensorFlow). Some libraries read the setting when they start
+    computing on the GPU: set it at the start of the program, before the
+    first computation; a backend warns if it is too late.
+
+    Args:
+        deterministic: Whether every backend computes deterministically.
+    """
+    global _deterministic
+    _deterministic = deterministic
+    for backend in _registered:
+        backend.apply_determinism(deterministic)
+
+
+def deterministic() -> bool:
+    """Whether every backend computes deterministically
+    (:func:`set_deterministic`)."""
+    return _deterministic

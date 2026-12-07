@@ -843,7 +843,14 @@ class TorchMathBackend(MathBackend[torch.Tensor]):
 
     @staticmethod
     def bincount(x: Any, weights: Any = None, minlength: int = 0, sparse: bool = False) -> torch.Tensor:
-        return torch.bincount(x, weights=weights, minlength=minlength)
+        """`torch.bincount`; on CUDA with deterministic algorithms, which it
+        lacks there, as an accumulating `index_put_` (deterministic)."""
+        if not (x.is_cuda and torch.are_deterministic_algorithms_enabled()):
+            return torch.bincount(x, weights=weights, minlength=minlength)
+        length = max(minlength, int(x.max()) + 1 if x.numel() else 0)
+        values = torch.ones_like(x) if weights is None else weights
+        counts = torch.zeros(length, dtype=values.dtype, device=x.device)
+        return counts.index_put_((x,), values, accumulate=True)
 
     @staticmethod
     def corrcoef(x: Any) -> torch.Tensor:

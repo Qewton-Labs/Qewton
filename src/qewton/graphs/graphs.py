@@ -104,9 +104,9 @@ class Graph(Serializable):
         # The places the last run was asked to keep; None if it kept all.
         self._kept: frozenset | None = None
         # The keys of runs (`seed`): the seed of their first key, None until
-        # drawn; the number of runs so far.
+        # drawn; per phase, the step of its next run.
         self._seed: int | None = None
-        self._runs = 0
+        self._runs: dict[EvaluationPhase, int] = {}
 
     #: Rebuilt from the structure when needed, never saved.
     _TRANSIENT = ("_matching", "_waiting", "_values", "_steps", "_kept")
@@ -120,26 +120,37 @@ class Graph(Serializable):
         self._matching, self._waiting, self._values, self._steps = Matching(), [], {}, None
         self._kept = None
         self.__dict__.setdefault("_seed", None)  # files saved before keys of runs
-        self.__dict__.setdefault("_runs", 0)
+        if not isinstance(self.__dict__.get("_runs"), dict):  # before steps per phase
+            self._runs = {}
 
     def seed(self, seed: int | None) -> None:
         """Make the random nodes of the following runs draw from keys of
-        `seed`: run n gives each random node a key from `seed`, n and the
-        node's place in the graph (`NodeProperty.RANDOM`). A replay for a
-        derivative draws the same numbers; a node draws the same numbers
-        whatever other random nodes there are. Without a seed, it is drawn
-        from the backend's global generator at the first run (`set_seed`
-        determines it). Seed and number of runs are saved with the graph.
+        `seed`: the run of step n in a phase gives each random node a key
+        from `seed`, the phase, n and the node's place in the graph
+        (`NodeProperty.RANDOM`). Runs of the same step draw the same
+        numbers, as does a replay for a derivative; a node draws the same
+        numbers whatever other random nodes there are. Without a seed, it
+        is drawn from the backend's global generator at the first run
+        (`set_seed` determines it). Seed and steps are saved with the
+        graph; the steps start again at 0.
 
         Args:
             seed: The seed; None draws one at the next run.
         """
         self._seed = seed
-        self._runs = 0
+        self._runs = {}
 
-    def _with_run_keys(self, plan: Plan, values: dict) -> dict:
-        """`values` with the key of this run for each backend of a random
-        step of `plan`."""
+    def _step_of(self, mode: EvaluationPhase, step: int | None) -> int:
+        """`step`, or the step after the last run of `mode`; the next run
+        of `mode` follows it."""
+        if step is None:
+            step = self._runs.get(mode, 0)
+        self._runs[mode] = step + 1
+        return step
+
+    def _with_run_keys(self, plan: Plan, values: dict, mode: EvaluationPhase, step: int) -> dict:
+        """`values` with the key of the run of `step` in `mode` for each
+        backend of a random step of `plan`."""
         backends = sorted(plan.random_backends, key=lambda b: b.__name__)
         if not backends:
             return values
@@ -149,7 +160,8 @@ class Graph(Serializable):
         values = dict(values)
         for backend in backends:
             random = backend.random
-            values[run_key_place(backend)] = random.fold_in(random.key(self._seed), self._runs)
+            key = random.fold_in(random.fold_in(random.key(self._seed), mode.value), step)
+            values[run_key_place(backend)] = key
         return values
 
     def _invalidate(self) -> None:
@@ -1064,12 +1076,14 @@ class Graph(Serializable):
         return steps
 
     def _execute(
-        self, mode, owners=None, on_node_done=None, discretization=None, compiled=False, keep=None
+        self, mode, owners=None, on_node_done=None, discretization=None, compiled=False, keep=None,
+        step=None,
     ) -> None:
         """Evaluate the listed steps, only those of `owners` if given; call
         `on_node_done` with each owning node after its last step. Remember
         `discretization`, the mesh distance the samplers run with (None when
-        they sample as usual). `compiled` and `keep` as in :meth:`run`."""
+        they sample as usual). `compiled`, `keep` and `step` as in
+        :meth:`run`."""
         self._discretization = discretization
         plan = self._steps if owners is None else self._steps.of(owners)
 
@@ -1081,19 +1095,20 @@ class Graph(Serializable):
         if compiled and keep is not None and on_node_done is None:
             kept = frozenset(self._place_of(port) for port in keep)
         self._kept = None
+        step = self._step_of(mode, step)
         self._values = plan.evaluate(
-            self._with_run_keys(plan, self._values), mode, node_done if on_node_done else None,
-            compiled=compiled, keep=kept,
+            self._with_run_keys(plan, self._values, mode, step), mode,
+            node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
         )
         self._kept = None if owners is not None else kept
         _assign_states(plan, self._values)
-        self._runs += 1
 
     def evaluate(
         self,
         inputs: dict[Port, Any],
         outputs: list[Port],
         mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        step: int | None = None,
     ) -> list[Any]:
         """Run this graph with the given values at ports outside of it, e.g.
         the input ports of the GraphNode it is the inner graph of.
@@ -1103,16 +1118,17 @@ class Graph(Serializable):
                 lead from.
             outputs: Ports whose values to return.
             mode: The evaluation phase every node is set to.
+            step: The step of the run in `mode`, as in :meth:`run`.
 
         Returns:
             list: The value of each of `outputs` after the run.
         """
         self._ensure_plan()
-        given = self._with_run_keys(self._steps, self._values)
+        step = self._step_of(mode, step)
+        given = self._with_run_keys(self._steps, self._values, mode, step)
         given.update({((), port): value for port, value in inputs.items()})
-        self._values = self._steps.evaluate(given, mode)
+        self._values = self._steps.evaluate(given, mode, step=step)
         _assign_states(self._steps, self._values)
-        self._runs += 1
         return [self._values.get(self._source((), port)) for port in outputs]
 
     # endregion
@@ -1125,6 +1141,7 @@ class Graph(Serializable):
         until: "Node | None" = None,
         compiled: bool = False,
         keep: Iterable[Port] | None = None,
+        step: int | None = None,
     ):
         """Run all nodes in execution order.
 
@@ -1161,12 +1178,20 @@ class Graph(Serializable):
             keep: The ports whose values a compiled run keeps for
                 :meth:`value_of`, besides those that later nodes read; None
                 keeps all.
+            step: The step of this run in `mode`; None (default) takes the
+                step after the last run of `mode`. A run depends on the
+                graph's seed (:meth:`seed`), its phase and its step: runs of
+                the same step are repetitions of one evaluation, e.g. the
+                evaluations of an L-BFGS step, with the same random numbers
+                and the same batches. The phases count their steps
+                separately, so a validation run does not shift the training.
         """
         self._ensure_plan()
         owners = self._nodes_needed_for({until}) if until is not None else None
         if discretization is None:
             self._execute(
-                mode, owners=owners, on_node_done=on_node_done, compiled=compiled, keep=keep
+                mode, owners=owners, on_node_done=on_node_done, compiled=compiled, keep=keep,
+                step=step,
             )
             return
         from qewton.data.dataloaders.sampler.point_sampler import (
@@ -1187,6 +1212,7 @@ class Graph(Serializable):
                 discretization=discretization,
                 compiled=compiled,
                 keep=keep,
+                step=step,
             )
 
     def _build_path_to_node(self, node: Node) -> set[Node]:

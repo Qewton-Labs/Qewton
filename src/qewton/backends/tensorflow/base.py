@@ -150,6 +150,18 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
     def apply_float32_precision(cls, precision: Float32Precision) -> None:
         tf.config.experimental.enable_tensor_float_32_execution(precision is not Float32Precision.FULL)
 
+    @classmethod
+    def apply_determinism(cls, deterministic: bool) -> None:
+        """TensorFlow's op determinism (all draws of Qewton are seeded, as
+        it requires)."""
+        from tensorflow.python.framework import config
+
+        if deterministic != config.is_op_determinism_enabled():
+            if deterministic:
+                tf.config.experimental.enable_op_determinism()
+            else:
+                config.disable_op_determinism()  # public API can only enable it
+
 
 class _Compiled:
     """A function of a list of inputs, run through `tf.function` on the

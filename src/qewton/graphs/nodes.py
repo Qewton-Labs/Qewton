@@ -299,6 +299,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
             parameters.
         mode (EvaluationPhase): The current evaluation phase, see
             :meth:`set_mode`.
+        step (int | None): The step of the current run in its phase, see
+            :meth:`set_step`; None outside a graph run.
         node_id (int): Unique ID of this node.
         name (str): The name of the node.
         state (NodeState): The current state of the node.
@@ -330,6 +332,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
     _tracking_phase: bool = False
 
     properties: frozenset[NodeProperty] = DEFAULT_PROPERTIES
+    step: int | None = None
 
     def __init__(
         self,
@@ -686,6 +689,20 @@ class Node(ABC, Serializable, Generic[TensorType]):
             new_mode: The new evaluation phase.
         """
         self.mode = new_mode
+
+    def set_step(self, step: int | None):
+        """Set the step of the current run in its phase (see
+        :meth:`~qewton.graphs.graphs.Graph.run`).
+
+        Runs of the same step are repetitions of one evaluation, e.g. the
+        evaluations of one L-BFGS step: a node whose output depends on
+        more than its inputs gives the same output again, e.g. a DataLoader
+        the same batch.
+
+        Args:
+            step: The step; None outside a graph run.
+        """
+        self.step = step
 
     def reset(self):
         """Make the node unbuilt, so that the next :meth:`setup` builds it
