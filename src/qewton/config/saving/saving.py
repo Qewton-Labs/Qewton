@@ -46,10 +46,6 @@ class Serializer:
         # object is freed (e.g. a temporary one made only to be saved).
         self._added: list = []
 
-        from qewton.backends import BACKEND_DICT
-
-        self.backend_dict = BACKEND_DICT
-
     def add_objects(self, parent_obj, objects: list) -> list[int]:
         """Adds a list of objects to the serialization dictionary,
         assigning each a unique index. The index depends on the internal
@@ -140,22 +136,15 @@ class Serializer:
                     SavingKeys.KEY_MODULE: obj.__class__.__module__,
                     SavingKeys.KEY_VALUES: obj.value,
                 }
-            elif any(
-                isinstance(obj, cls.default_dtype) for cls in self.backend_dict.values()
-            ):
-                # If the object is a backend tensor, save it as a parameter file
+            elif (backend := _backend_of_tensor(obj)) is not None:
+                # a tensor of a backend: saved by it in a parameter file
                 param_extension = f"parameter_{self.file_counter}"
                 param_path = self.parameter_path / param_extension
                 self.file_counter += 1
-                # Save the tensor using the appropriate backend
-                backend_key = None
-                for backend_key, backend_cls in self.backend_dict.items():
-                    if isinstance(obj, backend_cls.default_dtype):
-                        backend_cls.save_data(obj, path=param_path)  # type: ignore
-                        break
+                backend.save_data(obj, path=param_path)  # type: ignore
                 self.id_dictionary[obj_id] = {
                     SavingKeys.KEY_TYPE: SavingKeys.KEY_BACKEND_PARAMETER,
-                    SavingKeys.KEY_CLASS: backend_key,
+                    SavingKeys.KEY_CLASS: _name_of(backend),
                     SavingKeys.KEY_VALUES: param_extension,
                 }
 
@@ -310,3 +299,19 @@ class Serializable(Protocol):
 
         for k, v in data_config[SavingKeys.KEY_SELF_ARGS].items():
             setattr(self, k, serializer.id_to_obj[v])
+
+
+def _backend_of_tensor(obj: Any):
+    """The imported backend whose tensors `obj` is one of, else None."""
+    from qewton.backends import registered_backends
+
+    for backend in registered_backends():
+        if isinstance(obj, backend.default_dtype):
+            return backend
+    return None
+
+
+def _name_of(backend) -> str:
+    from qewton.backends import name_of
+
+    return name_of(backend)

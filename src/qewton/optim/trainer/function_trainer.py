@@ -113,6 +113,7 @@ class FunctionBasedTrainer(Trainer):
         if parameters is None:
             raise ValueError("Did not find any trainable parameters in this setup!")
         self.set_trainable_parameters(parameters=parameters)
+        self.collect_state_nodes(self.model_nodes)
 
         return super().on_training_start()
 

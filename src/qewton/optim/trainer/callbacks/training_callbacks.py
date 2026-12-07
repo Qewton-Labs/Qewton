@@ -41,6 +41,9 @@ class GraphEvalCallback(Callback):
         evaluation_interval (int, optional): The number of steps between
             evaluations. Defaults to 1.
         priority (int, optional): The priority of this callback. Defaults to 0.
+        compiled (bool, optional): Whether the graphs run compiled, keeping
+            only the losses of the constraints (see :meth:`Graph.run`).
+            Defaults to False.
 
     Attributes:
         graphs (set of Graph): The graphs to run.
@@ -57,12 +60,14 @@ class GraphEvalCallback(Callback):
         constraints: list[Constraint] | set[Constraint],
         evaluation_interval=1,
         priority=0,
+        compiled: bool = False,
     ) -> None:
         super().__init__(priority)
         self.graphs = graphs
         self.evaluation_phase = evaluation_phase
         self.evaluation_interval = evaluation_interval
         self.constraints = constraints
+        self.compiled = compiled
 
     def _graph_of(self, constraint: Constraint) -> Graph:
         """The graph among `graphs` that contains `constraint`."""
@@ -83,7 +88,11 @@ class GraphEvalCallback(Callback):
         """
         if phase_idx % self.evaluation_interval == 0:
             for graph in self.graphs:
-                graph.run(self.evaluation_phase)
+                graph.run(
+                    self.evaluation_phase,
+                    compiled=self.compiled,
+                    keep=[c.loss_port for c in self.constraints if c in graph.nodes],
+                )
 
             _record_losses(
                 state,

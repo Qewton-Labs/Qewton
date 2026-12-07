@@ -482,6 +482,14 @@ class MathBackend(Backend[TensorType], protocol=True):
 
     @staticmethod
     @abstractmethod
+    def set_at(x: Any, index: Any, value: Any) -> TensorType:
+        """`x` with `x[index] = value`, the way to change part of a tensor
+        (JAX's arrays cannot be assigned to). `x` itself may be changed
+        (torch and NumPy assign in place), so only the result is used
+        afterwards; in torch, `x` must not be needed for a derivative."""
+
+    @staticmethod
+    @abstractmethod
     def expm1(x: Any) -> TensorType:
         pass
 

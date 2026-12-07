@@ -1,21 +1,29 @@
 from .base import Backend, TensorType, DeepLearningBackend, ComputingBackend
 from .numpy.base import NumPyBackend
-from .selection import backend_in_use, backend_or_in_use, set_backend, use_backend
+from .precision import Float32Precision
+from .selection import (
+    KNOWN_BACKENDS,
+    backend_in_use,
+    backend_named,
+    backend_or_in_use,
+    float32_precision,
+    name_of,
+    register_backend,
+    registered_backends,
+    set_backend,
+    set_float32_precision,
+    use_backend,
+)
 
 # internal hierarchy: if torch exists, we set it as the default backend,
 # otherwise if tensorflow exists, we set it as the default backend.
 _backend_found = False
-
-BACKEND_DICT: dict[str, type[Backend]] = {
-    "numpy": NumPyBackend,
-}
 
 try:
     from .torch.base import TorchBackend
 
     DEFAULT_DL_BACKEND = TorchBackend
     _backend_found = True
-    BACKEND_DICT["torch"] = TorchBackend
 except (ImportError, AttributeError):
     # Torch is not installed or failed to initialize (e.g. circular imports)
     pass
@@ -26,7 +34,6 @@ if not _backend_found:
 
         DEFAULT_DL_BACKEND = TensorflowBackend
         _backend_found = True
-        BACKEND_DICT["tensorflow"] = TensorflowBackend
     except (ImportError, AttributeError):
         pass
 

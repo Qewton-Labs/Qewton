@@ -386,11 +386,11 @@ class DeepRitzNet(FCN[TensorType]):
                 bias=self.bias.value,
                 backend=backend,
             )
-            power_node_1 = Power(power=3.0)
-            power_node_2 = Power(power=3.0)
-            relu_node_1 = ReLU()
-            relu_node_2 = ReLU()
-            add_node = Add()
+            power_node_1 = Power(power=3.0, backend=backend)
+            power_node_2 = Power(power=3.0, backend=backend)
+            relu_node_1 = ReLU(backend=backend)
+            relu_node_2 = ReLU(backend=backend)
+            add_node = Add(backend=backend)
             graph.connect(last_node, linear_1)
             graph.connect(linear_1, power_node_1.input_ports[0])
             graph.connect(power_node_1, relu_node_1)

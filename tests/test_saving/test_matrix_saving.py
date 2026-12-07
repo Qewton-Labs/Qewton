@@ -15,6 +15,7 @@ from typing import Callable
 import pytest
 import torch
 
+from qewton.backends import resolve_backend
 from qewton.algorithms.building_blocks import ReLU
 from qewton.algorithms.dl_models.convolutions.cnn import CNN, UNet
 from qewton.algorithms.dl_models.convolutions.encoding import ConvolutionalEncoder
@@ -25,6 +26,7 @@ from qewton.algorithms.dl_models.fno import FNO
 from qewton.algorithms.dl_models.harmonic_fcn import HarmonicFCN
 from qewton.algorithms.dl_models.pca_net import PCANet
 from qewton.config.data_configurations import DataConfiguration
+from qewton.config.saving.schema_keys import SavingKeys
 from qewton.config.devices import cpu, cuda
 from qewton.config.saving.callables import load, save
 from qewton.config.variables import Variable
@@ -39,7 +41,7 @@ class Values(Node):
     """A node providing a fixed value."""
 
     def __init__(self, value):
-        super().__init__(name="values")
+        super().__init__(name="values", backend=resolve_backend(value))
         self.value = value
         self._output_ports = [
             OutputPort(DataConfiguration.of_value(value), node=self, name="out")
@@ -253,7 +255,7 @@ def test_a_model_of_format_version_1_computes_as_saved(name):
 def test_a_file_of_an_unknown_format_version_is_refused(tmp_path):
     save(FCN(in_neurons=2, hidden_neurons=2, out_neurons=1, n_hidden_layers=1), tmp_path / "m")
     config = tmp_path / "m" / "config.json"
-    config.write_text(config.read_text().replace('"version": 2', '"version": 99'))
+    config.write_text(config.read_text().replace(f'"version": {SavingKeys.VERSION}', '"version": 99'))
     with pytest.raises(ValueError, match="format version 99"):
         load(tmp_path / "m")
 

@@ -16,19 +16,21 @@ class RandomUniformSampler(PointSampler):
             total_sampled_points += current_n
             new_points, new_normals = self._internal_sampling(current_n)
             filter_fulfilled = self._evaluate_filter(new_points)
-            new_points = new_points[filter_fulfilled]
-            points = self.backend.math.concatenate((points, new_points), axis=0)
-            if self.compute_normals:
-                normals = self.backend.math.concatenate((normals, new_normals), axis=0)
-            # Increase sampling number to get more points
-            num_of_new_points = len(new_points)
-            current_n = int(
-                1.1
-                * (self.batch_size - num_of_new_points)
-                * total_sampled_points
-                / num_of_new_points
+            points = self.backend.math.concatenate(
+                (points, new_points[filter_fulfilled]), axis=0
             )
-            current_n = max(min(1.0e6, current_n), 100)
+            if self.compute_normals:
+                normals = self.backend.math.concatenate(
+                    (normals, new_normals[filter_fulfilled]), axis=0
+                )
+            # Sample enough for the missing points at the acceptance rate so
+            # far, ten times more while no point was accepted yet.
+            missing = self.batch_size - len(points)
+            if len(points) == 0:
+                current_n = 10 * current_n
+            else:
+                current_n = int(1.1 * missing * total_sampled_points / len(points))
+            current_n = int(max(min(1.0e6, current_n), 100))
         if self.compute_normals:
             return points[: self.batch_size], normals[: self.batch_size]
         return points[: self.batch_size], None

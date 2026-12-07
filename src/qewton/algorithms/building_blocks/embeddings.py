@@ -61,8 +61,6 @@ class GridEmbeddingND(Node[TensorType]):
         self.backend: type[Backend[TensorType]] = backend_or_in_use(backend)
         # the grid only depends on the boundaries and on the spatial shape, dtype and
         # device of the input
-        self._grid_key = None
-        self._grid = None
 
     @property
     def out_channels(self) -> int:
@@ -110,7 +108,9 @@ class GridEmbeddingND(Node[TensorType]):
         return self.backend.math.concatenate([data, *grids], axis=1)
 
     def _get_grids(self, data: TensorType) -> list[TensorType]:
-        """Returns the coordinates of the grid of the input, computing them only once.
+        """Returns the coordinates of the grid of the input. They are computed
+        in every run, not kept: in a compiled run they are values of the
+        traced function.
 
         Args:
             data (TensorType): Input of shape `(batch, in_channels, x_1, ..., x_dim)`.
@@ -119,22 +119,14 @@ class GridEmbeddingND(Node[TensorType]):
             list[TensorType]: For every dimension the coordinates, with the shape
                 `(1, 1, x_1, ..., x_dim)`.
         """
-        spatial_shape = tuple(data.shape[2:])
-        boundaries = tuple(tuple(bounds) for bounds in self.grid_boundaries)
+        math = self.backend.math
         dtype, device = self.backend.dtype_of(data), self.backend.device_of(data)
-        key = (boundaries, spatial_shape, dtype, device)
-        if key != self._grid_key:
-            math = self.backend.math
-            coordinates = []
-            for resolution, (start, stop) in zip(spatial_shape, self.grid_boundaries):
-                axis_coordinates = math.linspace(
-                    start, stop, resolution + 1, dtype=dtype, device=device
-                )
-                # the right boundary is excluded
-                coordinates.append(axis_coordinates[:-1])
-            self._grid = [
-                math.expand_dims(math.expand_dims(grid, 0), 0)
-                for grid in math.meshgrid(*coordinates, indexing="ij")
-            ]
-            self._grid_key = key
-        return self._grid
+        coordinates = []
+        for resolution, (start, stop) in zip(data.shape[2:], self.grid_boundaries):
+            axis_coordinates = math.linspace(start, stop, resolution + 1, dtype=dtype, device=device)
+            # the right boundary is excluded
+            coordinates.append(axis_coordinates[:-1])
+        return [
+            math.expand_dims(math.expand_dims(grid, 0), 0)
+            for grid in math.meshgrid(*coordinates, indexing="ij")
+        ]

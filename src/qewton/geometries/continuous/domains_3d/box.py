@@ -70,14 +70,16 @@ class Box(ContinuousGeometry[TensorType]):
             bounds.append(self.origin[i] + scale_list[i])
         return self._bounds(bounds)
 
+    def _size(self, device: Device) -> TensorType:
+        """Width, height and depth as a tensor on `device`."""
+        return self.backend.build_tensor(
+            [self.width, self.height, self.depth], dtype=Float32, device=device
+        )
+
     def sample_random_uniform(self, n_points: int, device: Device = cpu):
         origin = self._on(self.origin, device)
         points = self.backend.random.uniform((n_points, 3), device=device)
-        points[:, 0] *= self.width
-        points[:, 1] *= self.height
-        points[:, 2] *= self.depth
-        points += origin
-        return points
+        return points * self._size(device) + origin
 
     def sample_grid(self, n_points: int, device: Device = cpu):
         origin = self._on(self.origin, device)
@@ -96,19 +98,14 @@ class Box(ContinuousGeometry[TensorType]):
         grid = self.backend.math.stack([xx.ravel(), yy.ravel(), zz.ravel()], axis=1)
 
         # Scale and shift the grid
-        grid[:, 0] *= self.width
-        grid[:, 1] *= self.height
-        grid[:, 2] *= self.depth
-        grid += origin
+        size = self._size(device)
+        grid = grid * size + origin
 
         # Ensure we have exactly n_points by adding random samples if needed
         if len(grid) < n_points:
             n_random = n_points - len(grid)
             random_points = self.backend.random.uniform((n_random, 3), device=device)
-            random_points[:, 0] *= self.width
-            random_points[:, 1] *= self.height
-            random_points[:, 2] *= self.depth
-            random_points += origin
+            random_points = random_points * size + origin
             grid = self.backend.math.vstack([grid, random_points])
 
         return grid[:n_points]
@@ -182,7 +179,7 @@ class Box(ContinuousGeometry[TensorType]):
 
         return MeshGeometry(
             variable=self.variable,
-            mesh=Mesh(vertices=vertices, cells=tetrahedra, device=device),
+            mesh=Mesh(vertices=vertices, cells=tetrahedra, backend=self.backend, device=device),
             discretization_of=self,
         )
 
@@ -250,7 +247,7 @@ class BoxBoundary(ContinuousBoundaryGeometry):
         area_list = [area_yz, area_xz, area_xy]
         scale_list = [w, h, d]
 
-        points = self.backend.math.zeros((n_points, 3), device=device)
+        pieces = []
         current_n = 0
 
         # Sample on each pair of faces
@@ -266,19 +263,18 @@ class BoxBoundary(ContinuousBoundaryGeometry):
                 if current_n + n_half > n_points:
                     n_half = n_points - current_n
 
-                pts = self.backend.random.uniform((n_half, 3))
-                # Set current direction to boundary (0 or scale_list[i])
-                pts[:, i] = k * scale_list[i]
-                # Scale other two dimensions
-                i_mod_1 = (i + 1) % 3
-                i_mod_2 = (i + 2) % 3
-                pts[:, i_mod_1] *= scale_list[i_mod_1]
-                pts[:, i_mod_2] *= scale_list[i_mod_2]
-
-                points[current_n : current_n + n_half] = pts
+                pts = self.backend.random.uniform((n_half, 3), device=device)
+                # direction i on the face (0 or scale_list[i]), the other
+                # two scaled
+                factors = [0.0 if j == i else scale_list[j] for j in range(3)]
+                shift = [k * scale_list[i] if j == i else 0.0 for j in range(3)]
+                pieces.append(
+                    pts * self.backend.build_tensor(factors, dtype=Float32, device=device)
+                    + self.backend.build_tensor(shift, dtype=Float32, device=device)
+                )
                 current_n += n_half
 
-        points += origin
+        points = self.backend.math.concatenate(pieces, axis=0) + origin
         if include_normals:
             normals = self.normal(points, device=device)
             return points, normals
@@ -306,7 +302,7 @@ class BoxBoundary(ContinuousBoundaryGeometry):
             [w, h],
         ]
 
-        points = self.backend.math.zeros((n_points, 3), device=device)
+        pieces = []
         current_n = 0
 
         # Sample on each direction's faces
@@ -367,14 +363,14 @@ class BoxBoundary(ContinuousBoundaryGeometry):
                 # Scale by the other two dimensions
                 i_mod_1 = (i + 1) % 3
                 i_mod_2 = (i + 2) % 3
-                grid[:, 1] *= scale_list[i_mod_1]
-                grid[:, 2] *= scale_list[i_mod_2]
+                factors = [1.0, scale_list[i_mod_1], scale_list[i_mod_2]]
+                grid = grid * self.backend.build_tensor(factors, dtype=Float32, device=device)
 
                 # Columns are ordered (i, i + 1, i + 2); reorder to (x, y, z)
                 grid = grid[:, [(j - i) % 3 for j in range(3)]]
 
                 n_to_add = min(len(grid), n_points - current_n)
-                points[current_n : current_n + n_to_add] = grid[:n_to_add]
+                pieces.append(grid[:n_to_add])
                 current_n += n_to_add
 
                 if current_n >= n_points:
@@ -383,7 +379,7 @@ class BoxBoundary(ContinuousBoundaryGeometry):
             if current_n >= n_points:
                 break
 
-        points += origin
+        points = self.backend.math.concatenate(pieces, axis=0) + origin
 
         if include_normals:
             normals = self.normal(points, device=device)
@@ -397,14 +393,16 @@ class BoxBoundary(ContinuousBoundaryGeometry):
         relative = points - origin
         scale_list = [self.geometry.width, self.geometry.height, self.geometry.depth]
 
-        normals = self.backend.math.zeros_like(relative)
+        math, device = self.backend.math, self._device_of(points)
+        columns = []
         for i in range(3):
-            lower_bound = self.backend.build_tensor(0.0, dtype=Float32)
-            upper_bound = self.backend.build_tensor(scale_list[i], dtype=Float32)
-            close_0 = self.backend.math.isclose(relative[:, i], lower_bound)
-            close_size = self.backend.math.isclose(relative[:, i], upper_bound)
-            normals[close_0, i] = -1.0
-            normals[close_size, i] = 1.0
+            lower_bound = self.backend.build_tensor(0.0, dtype=Float32, device=device)
+            upper_bound = self.backend.build_tensor(scale_list[i], dtype=Float32, device=device)
+            close_0 = math.isclose(relative[:, i], lower_bound)
+            close_size = math.isclose(relative[:, i], upper_bound)
+            # -1 on the lower face, 1 on the upper one (which wins)
+            columns.append(math.where(close_size, 1.0, math.where(close_0, -1.0, 0.0)))
+        normals = self.backend.cast_dtype(math.stack(columns, axis=1), Float32)
 
         # Normalize (scale normal vectors if they're in a corner)
         norms = self.backend.linalg.norm(normals, order=2, axis=1, keepdims=True)

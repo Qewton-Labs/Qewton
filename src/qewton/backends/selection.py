@@ -13,15 +13,28 @@ with qewton.backends.use_backend(JaxBackend):  # for what is created inside
 
 Initially it is `DEFAULT_DL_BACKEND` (torch if installed), set when
 `qewton.backends` is imported.
+
+Settings of the libraries that hold for the whole process, like the
+precision of float32 matrix products, are set here for every backend:
+
+```python
+qewton.backends.set_float32_precision(Float32Precision.TF32)
+```
+
+Every backend of Qewton has a name (`KNOWN_BACKENDS`), under which its
+tensors are saved; a backend is imported when it is first needed, e.g. to
+load a file saved with it.
 """
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from qewton.backends.base import Backend
+from qewton.backends.base import Backend, ComputingBackend
+from qewton.backends.precision import Float32Precision
 
 _default: type[Backend] = Backend
 _in_context: ContextVar[type[Backend] | None] = ContextVar("backend_in_use", default=None)
@@ -55,3 +68,62 @@ def backend_in_use() -> type[Backend]:
 def backend_or_in_use(backend: type[Backend] | None) -> type[Backend]:
     """`backend` if given, else the backend in use."""
     return backend_in_use() if backend is None else backend
+
+
+_registered: list[type[ComputingBackend]] = []
+_float32_precision = Float32Precision.FULL
+
+
+def register_backend(backend: type[ComputingBackend]) -> None:
+    """Applies the process-wide settings to `backend`, now and whenever they
+    change. Every backend module calls it once its backend is defined."""
+    if backend not in _registered:
+        _registered.append(backend)
+    backend.apply_float32_precision(_float32_precision)
+
+
+#: Every backend of Qewton by name, as `module:Class`.
+KNOWN_BACKENDS: dict[str, str] = {
+    "numpy": "qewton.backends.numpy.base:NumPyBackend",
+    "torch": "qewton.backends.torch.base:TorchBackend",
+    "tensorflow": "qewton.backends.tensorflow.base:TensorflowBackend",
+    "jax": "qewton.backends.jax.base:JaxBackend",
+}
+
+
+def backend_named(name: str) -> type[ComputingBackend]:
+    """The backend of `name` in `KNOWN_BACKENDS`, imported if it is not yet.
+
+    Raises:
+        ImportError: If its library is not installed.
+    """
+    module, cls = KNOWN_BACKENDS[name].split(":")
+    return getattr(importlib.import_module(module), cls)
+
+
+def name_of(backend: type[ComputingBackend]) -> str:
+    """The name of `backend` in `KNOWN_BACKENDS`."""
+    path = f"{backend.__module__}:{backend.__qualname__}"
+    for name, known in KNOWN_BACKENDS.items():
+        if known == path:
+            return name
+    raise ValueError(f"{backend.__name__} is no backend of Qewton.")
+
+
+def registered_backends() -> list[type[ComputingBackend]]:
+    """The backends imported so far, in the order they were registered."""
+    return list(_registered)
+
+
+def set_float32_precision(precision: Float32Precision) -> None:
+    """Computes float32 matrix products and convolutions of every backend in
+    `precision`; `Float32Precision.FULL` until set."""
+    global _float32_precision
+    _float32_precision = precision
+    for backend in _registered:
+        backend.apply_float32_precision(precision)
+
+
+def float32_precision() -> Float32Precision:
+    """The precision of float32 matrix products and convolutions."""
+    return _float32_precision

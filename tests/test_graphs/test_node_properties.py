@@ -30,7 +30,7 @@ DECLARED = {
     "DataNode": {STATEFUL},
     "PlotNode": set(),
     "FunctionWrappingNode": set(),
-    "FunctionalBatchNorm": "mode",
+    "FunctionalBatchNorm": {TRACEABLE, REPLAYABLE, STATEFUL},
     "GraphNode": "inner",
 }
 
@@ -77,9 +77,9 @@ def _graph_node_with(*nodes) -> GraphNode:
     [
         ([], DEFAULT_PROPERTIES),
         ([FunctionWrappingNode(lambda x: x)], frozenset()),
-        ([FunctionalBatchNorm(dim=1)], frozenset({TRACEABLE, STATEFUL})),
+        ([FunctionalBatchNorm(dim=1)], frozenset({TRACEABLE, REPLAYABLE, STATEFUL})),
     ],
-    ids=["empty", "with_wrapped_function", "with_batch_norm_in_training"],
+    ids=["empty", "with_wrapped_function", "with_batch_norm"],
 )
 def test_a_graph_node_takes_its_properties_from_its_inner_nodes(inner, expected):
     assert _graph_node_with(*inner).properties == expected
@@ -91,9 +91,10 @@ def test_a_model_is_traceable_and_replayable():
     assert model.properties == DEFAULT_PROPERTIES
 
 
-def test_batch_norm_is_replayable_outside_training_only():
+def test_batch_norm_is_replayable_in_every_mode():
+    """Its state is an explicit input and output (D18), so running it again
+    on the same inputs gives the same result."""
     node = FunctionalBatchNorm(dim=1)
-    node.training = True
-    assert REPLAYABLE not in node.properties
-    node.training = False
-    assert REPLAYABLE in node.properties
+    for training in (True, False):
+        node.training = training
+        assert REPLAYABLE in node.properties

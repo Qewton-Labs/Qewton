@@ -132,7 +132,7 @@ class Parallelogram(ContinuousGeometry[TensorType]):
 
         return MeshGeometry(
             variable=self.variable,
-            mesh=Mesh(vertices=vertices, cells=triangles, device=device),
+            mesh=Mesh(vertices=vertices, cells=triangles, backend=self.backend, device=device),
             discretization_of=self,
         )
 
@@ -404,8 +404,7 @@ class ParallelogramBoundary(ContinuousBoundaryGeometry[TensorType]):
                 )
 
         norms = self.backend.linalg.norm(normals, order=2, axis=1, keepdims=True)
-        small_norm = self.backend.math.where(self.backend.math.abs(norms) <= 1.0e-6)[0]
-        norms[small_norm] += 1.0e-6
+        norms = self.backend.math.where(self.backend.math.abs(norms) <= 1.0e-6, norms + 1.0e-6, norms)
         return normals / norms
 
     def _get_normal_direction(self, direction: TensorType, device: Device | str = cpu):

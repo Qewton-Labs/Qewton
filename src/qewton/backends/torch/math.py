@@ -670,6 +670,11 @@ class TorchMathBackend(MathBackend[torch.Tensor]):
         return x[slice_config]
 
     @staticmethod
+    def set_at(x: torch.Tensor, index: Any, value: Any) -> torch.Tensor:
+        x[index] = value
+        return x
+
+    @staticmethod
     def expand_dims(x: Any, axis: Any) -> torch.Tensor:
         return torch.unsqueeze(x, dim=axis)
 

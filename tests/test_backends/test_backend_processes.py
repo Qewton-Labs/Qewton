@@ -61,8 +61,8 @@ def test_qewton_imports_without(library):
     code = (
         f"import sys; sys.modules[{library!r}] = None\n"
         "import qewton, qewton.algorithms, qewton.graphs, qewton.optim, qewton.data\n"
-        "from qewton.backends import BACKEND_DICT\n"
-        f"assert all({library!r} not in b.__module__ for b in BACKEND_DICT.values())\n"
+        "from qewton.backends import registered_backends\n"
+        f"assert all({library!r} not in b.__module__ for b in registered_backends())\n"
     )
     result = _run(code)
     assert result.returncode == 0, result.stderr[-2000:]

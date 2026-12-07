@@ -4,7 +4,7 @@ them from plain Python functions."""
 from __future__ import annotations
 from collections import deque
 from contextlib import contextmanager, ExitStack, nullcontext
-from typing import Any, Callable, TYPE_CHECKING
+from typing import Any, Callable, Iterable, TYPE_CHECKING
 from warnings import warn
 import inspect
 import numpy as np
@@ -101,9 +101,11 @@ class Graph(Serializable):
         self._waiting: list[tuple] = []
         self._values: dict[tuple, Any] = {}
         self._steps: Plan | None = None
+        # The places the last run was asked to keep; None if it kept all.
+        self._kept: frozenset | None = None
 
     #: Rebuilt from the structure when needed, never saved.
-    _TRANSIENT = ("_matching", "_waiting", "_values", "_steps")
+    _TRANSIENT = ("_matching", "_waiting", "_values", "_steps", "_kept")
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
         keys = [k for k in self.__dict__ if k not in self._TRANSIENT]
@@ -112,6 +114,7 @@ class Graph(Serializable):
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
         self._matching, self._waiting, self._values, self._steps = Matching(), [], {}, None
+        self._kept = None
 
     def _invalidate(self) -> None:
         self._steps = None
@@ -166,7 +169,7 @@ class Graph(Serializable):
             if path and node is path[-1]:
                 return self._source(path[:-1], port)
             return (path, port)
-        if node in structure.nodes and isinstance(node, GraphNode):
+        if node in structure.nodes and isinstance(node, GraphNode) and node.runs_inner_steps:
             return self._source(path + (node,), port)
         for edge in structure.edges_to_outside + structure.skip_connections:
             if edge.to_port is port:
@@ -215,9 +218,21 @@ class Graph(Serializable):
 
         Raises:
             ValueError: If the node of `port` is not part of this graph, or
-                occurs at several places and `within` is not given.
+                occurs at several places and `within` is not given; if the
+                last run was compiled and did not keep the value.
         """
-        return value_at(self._values, self._source(self._path_of(port.node, within), port))
+        place = self._place_of(port, within)
+        if place not in self._values and self._kept is not None:
+            if place in self._steps.unkept(self._kept):
+                raise ValueError(
+                    f"The value of {port.name} of {port.node.name} was not kept by the last "
+                    "compiled run; pass the port in `keep` of `run`, or run without compiling."
+                )
+        return value_at(self._values, place)
+
+    def _place_of(self, port: Port, within=None) -> tuple:
+        """The place whose value `port` has (see :meth:`value_of`)."""
+        return self._source(self._path_of(port.node, within), port)
 
     # endregion
     # region: Matching
@@ -1004,7 +1019,7 @@ class Graph(Serializable):
         owner = path[0] if path else None
         steps = []
         for node in structure.sorted_nodes:
-            if isinstance(node, GraphNode):
+            if isinstance(node, GraphNode) and node.runs_inner_steps:
                 steps.extend(self._list_steps(path + (node,)))
                 continue
             sources = tuple(self._source(path, port) for port in node.input_ports)
@@ -1012,11 +1027,13 @@ class Graph(Serializable):
             steps.append(Step(node, sources, outputs, owner or node))
         return steps
 
-    def _execute(self, mode, owners=None, on_node_done=None, discretization=None) -> None:
+    def _execute(
+        self, mode, owners=None, on_node_done=None, discretization=None, compiled=False, keep=None
+    ) -> None:
         """Evaluate the listed steps, only those of `owners` if given; call
         `on_node_done` with each owning node after its last step. Remember
         `discretization`, the mesh distance the samplers run with (None when
-        they sample as usual)."""
+        they sample as usual). `compiled` and `keep` as in :meth:`run`."""
         self._discretization = discretization
         plan = self._steps if owners is None else self._steps.of(owners)
 
@@ -1024,7 +1041,15 @@ class Graph(Serializable):
             self._values = dict(values)  # the owner's values for value_of
             on_node_done(owner)
 
-        self._values = plan.evaluate(self._values, mode, node_done if on_node_done else None)
+        kept = None
+        if compiled and keep is not None and on_node_done is None:
+            kept = frozenset(self._place_of(port) for port in keep)
+        self._kept = None
+        self._values = plan.evaluate(
+            self._values, mode, node_done if on_node_done else None, compiled=compiled, keep=kept
+        )
+        self._kept = None if owners is not None else kept
+        _assign_states(plan, self._values)
 
     def evaluate(
         self,
@@ -1048,6 +1073,7 @@ class Graph(Serializable):
         given = dict(self._values)
         given.update({((), port): value for port, value in inputs.items()})
         self._values = self._steps.evaluate(given, mode)
+        _assign_states(self._steps, self._values)
         return [self._values.get(self._source((), port)) for port in outputs]
 
     # endregion
@@ -1058,12 +1084,22 @@ class Graph(Serializable):
         discretization: "float | dict[Variable, float] | None" = None,
         on_node_done: "Callable[[Node], None] | None" = None,
         until: "Node | None" = None,
+        compiled: bool = False,
+        keep: Iterable[Port] | None = None,
     ):
         """Run all nodes in execution order.
 
         Each input receives the value of its incoming edge, or its default
         if it has none. The values are kept in this graph, see
         :meth:`value_of`.
+
+        A compiled run evaluates each maximal run of traceable nodes of one
+        backend as one function compiled by the backend (see
+        :class:`~qewton.graphs.plan.Plan`); it pays off for runs repeated
+        often, e.g. training steps. The first compiled run of each
+        evaluation phase compiles. With `keep`, only the given ports and the
+        values later nodes read are kept, so the compiler may fuse the rest
+        away.
 
         Args:
             mode: The evaluation phase every node is set to.
@@ -1081,11 +1117,18 @@ class Graph(Serializable):
                 run, in execution order, e.g. to report progress.
             until: If given, only this node and the nodes it needs are run
                 (unlike :meth:`run_to`, which leaves the node itself out).
+            compiled: Whether to run compiled. A run reported node by node
+                (`on_node_done`) runs uncompiled.
+            keep: The ports whose values a compiled run keeps for
+                :meth:`value_of`, besides those that later nodes read; None
+                keeps all.
         """
         self._ensure_plan()
         owners = self._nodes_needed_for({until}) if until is not None else None
         if discretization is None:
-            self._execute(mode, owners=owners, on_node_done=on_node_done)
+            self._execute(
+                mode, owners=owners, on_node_done=on_node_done, compiled=compiled, keep=keep
+            )
             return
         from qewton.data.dataloaders.sampler.point_sampler import (
             PointSampler,
@@ -1103,6 +1146,8 @@ class Graph(Serializable):
                 owners=owners,
                 on_node_done=on_node_done,
                 discretization=discretization,
+                compiled=compiled,
+                keep=keep,
             )
 
     def _build_path_to_node(self, node: Node) -> set[Node]:
@@ -2222,3 +2267,9 @@ def _differential_operator(cls, differentiation):
     from qewton.backends.grad import DifferentiationMode
 
     return cls(differentiation=differentiation or DifferentiationMode.AUTO)
+
+
+def _assign_states(plan: Plan, values: dict) -> None:
+    """Assign each StateNode the run changed its last new value."""
+    for state, place in plan.state_updates.items():
+        state.assign(values[place])

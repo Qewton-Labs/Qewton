@@ -45,6 +45,10 @@ class GraphBasedTrainer(Trainer):
             Defaults to ``True``.
         log_interval (int, optional): The number of iterations between log
             outputs. Defaults to 100.
+        compile (bool, optional): Whether the graphs run compiled in training
+            and validation (see :meth:`Graph.run`): faster for networks with
+            many small operations, at the cost of compiling at the start.
+            Defaults to False.
 
     Raises:
         AssertionError: If a training objective is not evaluated in the
@@ -78,6 +82,7 @@ class GraphBasedTrainer(Trainer):
         progress_bar: ProgressBarCallback | None = None,
         enable_logging=True,
         log_interval=100,
+        compile: bool = False,
     ):
         if callbacks is None:
             callbacks = []
@@ -113,7 +118,7 @@ class GraphBasedTrainer(Trainer):
 
         # Add callbacks that evaluate the graphs
         train_callback = GraphEvalCallback(
-            self.train_graphs, EvaluationPhase.TRAIN, self.training_constraints
+            self.train_graphs, EvaluationPhase.TRAIN, self.training_constraints, compiled=compile
         )
         callbacks.append(train_callback)
         if len(self.validation_constraints) > 0:
@@ -122,6 +127,7 @@ class GraphBasedTrainer(Trainer):
                 EvaluationPhase.VALIDATION,
                 self.validation_constraints,
                 evaluation_interval=validation_interval,
+                compiled=compile,
             )
             callbacks.append(validation_callback)
 
@@ -331,6 +337,7 @@ class GraphBasedTrainer(Trainer):
         if parameters is None:
             raise ValueError("Did not find any trainable parameters in this setup!")
         self.set_trainable_parameters(parameters=parameters)
+        self.collect_state_nodes(self.all_nodes)
 
         return super().on_training_start()
 

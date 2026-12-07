@@ -3,6 +3,7 @@ and their input and output ports."""
 
 from __future__ import annotations
 from abc import ABC
+from dataclasses import dataclass
 from enum import Enum
 from typing import (
     Any,
@@ -215,12 +216,39 @@ class OutputPort(Port):
         data_configuration: The static data configuration of this port.
         node: The node owning this port.
         name: The name of this port.
+        updates: The name of the input whose state this output carries the
+            new value of (see :class:`Updates`), else None.
     """
 
+    updates: str | None = None  # also for ports loaded from older files
+
     def __init__(
-        self, data_configuration: DataConfiguration, node: Node, name: str = "Output"
+        self,
+        data_configuration: DataConfiguration,
+        node: Node,
+        name: str = "Output",
+        updates: str | None = None,
     ):
         super().__init__(data_configuration, node, name)
+        self.updates = updates
+
+
+@dataclass(frozen=True)
+class Updates:
+    """Marks an output of `forward` as the new value of the state an input
+    reads (a :class:`~qewton.algorithms.building_blocks.state.StateNode`):
+
+    ```python
+    def forward(self, x, running_mean) -> tuple[
+        Annotated[TensorType, config],
+        Annotated[TensorType, config, Updates("running_mean")],
+    ]: ...
+    ```
+
+    After a run, the graph assigns the last new value to the StateNode.
+    """
+
+    input: str
 
 
 # endregion
@@ -362,16 +390,16 @@ class Node(ABC, Serializable, Generic[TensorType]):
             for param, config, _ in inputs
         ]
         output_ports = [
-            OutputPort(config, node=owner, name=f"output_{i}")
-            for i, (config, _) in enumerate(outputs)
+            OutputPort(config, node=owner, name=f"output_{i}", updates=updates)
+            for i, (config, _, updates) in enumerate(outputs)
         ]
         return input_ports, output_ports
 
     @classmethod
     def _declarations(cls, func: Callable, owner: Node) -> tuple[list, list]:
         """The configurations `func` declares: (parameter, configuration,
-        whether annotated) per input and (configuration, whether annotated)
-        per output."""
+        whether annotated) per input and (configuration, whether annotated,
+        the input it updates or None) per output."""
         type_hints = get_type_hints(func, include_extras=True)
         inputs = []
         for name, param in inspect.signature(func).parameters.items():
@@ -383,7 +411,9 @@ class Node(ABC, Serializable, Generic[TensorType]):
         outputs = (
             list(get_args(return_values)) if get_origin(return_values) is tuple else [return_values]
         )
-        return inputs, [cls._unwrap_annotated(output, owner) for output in outputs]
+        return inputs, [
+            (*cls._unwrap_annotated(output, owner), _updated_input(output)) for output in outputs
+        ]
 
     @classmethod
     def get_dtype(cls, type_hint, backend: type[Backend[TensorType]]):
@@ -620,6 +650,12 @@ class Node(ABC, Serializable, Generic[TensorType]):
         return 0
 
     @property
+    def state_nodes(self) -> list:
+        """The :class:`~qewton.algorithms.building_blocks.state.StateNode`s
+        of this node (itself, or those of an inner graph)."""
+        return []
+
+    @property
     def _trainable_parameters(self) -> _TrainableParameterBase:
         """Trainable parameters as collected by a graph; empty while the
         node is FIXED."""
@@ -759,7 +795,9 @@ class Node(ABC, Serializable, Generic[TensorType]):
         if version >= 2:
             return
         inputs, outputs = self._declarations(self.forward, self)
-        declared = [(config, annotated) for _, config, annotated in inputs] + outputs
+        declared = [(config, annotated) for _, config, annotated in inputs] + [
+            (config, annotated) for config, annotated, _ in outputs
+        ]
         for port, (config, annotated) in zip(self.input_ports + self.output_ports, declared):
             if annotated and port.node is self:
                 port.update_static_data_configuration(config)
@@ -802,3 +840,11 @@ class GraphAwareNode(Node[TensorType]):
 
     def _build_in(self, graph) -> None:
         self.build(graph)
+
+
+def _updated_input(type_hint: Any) -> str | None:
+    """The input an output annotated with `type_hint` updates (`Updates`)."""
+    if get_origin(type_hint) is not Annotated:
+        return None
+    marks = [m.input for m in get_args(type_hint)[1:] if isinstance(m, Updates)]
+    return marks[0] if marks else None

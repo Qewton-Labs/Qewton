@@ -79,7 +79,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
             replace=(n_points > point_count),
             device=self.device,
         )
-        return self._transfer(self.discretization_points[idx], device)
+        return self._moved_to(self.discretization_points[idx], device)
 
     def sample_grid_from_discretization(
         self, n_points: int, device: Device | str = cpu
@@ -88,7 +88,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
         # TODO: Could be done distance based
         point_count = len(self.discretization_points)
         if n_points <= point_count:
-            return self._transfer(self.discretization_points[:n_points], target_device)
+            return self._moved_to(self.discretization_points[:n_points], target_device)
 
         reps = n_points // point_count
         rem = n_points % point_count
@@ -98,7 +98,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
         extra_idx = self.backend.random.permutation(point_count, device=device)[:rem]
         extra = self.discretization_points[extra_idx]
 
-        return self._transfer(self.backend.math.vstack([base, extra]), target_device)
+        return self._moved_to(self.backend.math.vstack([base, extra]), target_device)
 
     def sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
@@ -112,10 +112,11 @@ class PointCloud(DiscreteGeometry[TensorType]):
 
     def contains(self, points):
         points_device = self._device_of(points)
-        points = self._transfer(points, self.device)
-        point_check = self.backend.math.zeros(
-            (len(points), 1), dtype=Bool, device=self.device
-        )
-        for i, p in enumerate(points):
-            point_check[i] = p in self.discretization_points
-        return self._transfer(point_check, points_device, warn=False)
+        points = self._moved_to(points, self.device)
+        # a point is contained if all its coordinates equal those of one
+        # discretization point
+        math = self.backend.math
+        known = self.discretization_points.reshape(-1, points.shape[-1])
+        equal = math.all(points[:, None, :] == known[None, :, :], axis=2)
+        point_check = math.any(equal, axis=1)[:, None]
+        return self._moved_to(point_check, points_device, warn=False)

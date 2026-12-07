@@ -154,22 +154,22 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
         points = self.mesh.sample_random_from_vertices(n_points, device=self.device)[0]
-        return self._transfer(points, device)
+        return self._moved_to(points, device)
 
     def sample_grid_from_discretization(
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
         points = self.mesh.sample_grid_from_vertices(n_points, device=self.device)[0]
-        return self._transfer(points, device)
+        return self._moved_to(points, device)
 
     def sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
         points = self.mesh.sample_random_inside(n_points, device=self.device)[0]
-        return self._transfer(points, device)
+        return self._moved_to(points, device)
 
     def sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
-        return self._transfer(self._sample_grid_here(n_points), device)
+        return self._moved_to(self._sample_grid_here(n_points), device)
 
     def _sample_grid_here(self, n_points: int) -> TensorType:
         """Grid points on this geometry's own device."""
@@ -246,8 +246,8 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
             missing (e.g. Scale.observe() already uses nanmin/nanmax).
         """
         points_device = self._device_of(points)
-        cell_idx, weights, found = self._locate_here(self._transfer(points, self.device))
-        values = self._transfer(values, self.device)
+        cell_idx, weights, found = self._locate_here(self._moved_to(points, self.device))
+        values = self._moved_to(values, self.device)
         vertex_idx = self.mesh.cells[cell_idx]  # (n_points, dim + 1)
         vertex_values = values[vertex_idx]  # (n_points, dim + 1, *feature_shape)
 
@@ -260,7 +260,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         while not_found.ndim < interpolated.ndim:
             not_found = not_found[..., None]
         nan = self.backend.build_tensor(float("nan"))
-        return self._transfer(
+        return self._moved_to(
             self.backend.math.where(not_found, nan, interpolated), points_device, warn=False
         )
 
@@ -285,8 +285,8 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
                 found for each point.
         """
         points_device = self._device_of(points)
-        results = self._locate_here(self._transfer(points, self.device))
-        return tuple(self._transfer(r, points_device, warn=False) for r in results)
+        results = self._locate_here(self._moved_to(points, self.device))
+        return tuple(self._moved_to(r, points_device, warn=False) for r in results)
 
     def _locate_here(self, points):
         """:meth:`locate` for points on this geometry's own device."""
@@ -327,10 +327,10 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
                 if l0 >= -self.contains_tol and self.backend.math.all(
                     u >= -self.contains_tol
                 ):
-                    found[i] = True
-                    cell_idx[i] = cell
-                    weights[i, 0] = l0
-                    weights[i, 1:] = u
+                    found = self.backend.math.set_at(found, i, True)
+                    cell_idx = self.backend.math.set_at(cell_idx, i, cell)
+                    weights = self.backend.math.set_at(weights, (i, 0), l0)
+                    weights = self.backend.math.set_at(weights, (i, slice(1, None)), u)
                     break
 
         return cell_idx, weights, found
@@ -372,10 +372,10 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
                 self.backend.math.all(u >= -self.contains_tol, axis=1),
             )
             good = idx[bary_mask]
-            found[good] = True
-            cell_idx[good] = cell
-            weights[good, 0] = l0[bary_mask]
-            weights[good, 1:] = u[bary_mask]
+            found = self.backend.math.set_at(found, good, True)
+            cell_idx = self.backend.math.set_at(cell_idx, good, cell)
+            weights = self.backend.math.set_at(weights, (good, 0), l0[bary_mask])
+            weights = self.backend.math.set_at(weights, (good, slice(1, None)), u[bary_mask])
         return cell_idx, weights, found
 
     def get_submesh(self, marker: int | str) -> MeshGeometry:
@@ -420,8 +420,8 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
 
     def contains(self, points):
         points_device = self._device_of(points)
-        inside, _ = self._search_here(self._transfer(points, self.device))
-        return self._transfer(inside, points_device, warn=False)
+        inside, _ = self._search_here(self._moved_to(points, self.device))
+        return self._moved_to(inside, points_device, warn=False)
 
     def _search_here(self, points):
         """The boundary faces containing `points` (on this geometry's own
@@ -457,8 +457,8 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
                     self.geometry.mesh.boundary_normals[cell_mapped],
                 )
                 if abs(dist) <= self.geometry.contains_tol:
-                    point_inside[i] = True
-                    cell_idx[i] = cell
+                    point_inside = self.backend.math.set_at(point_inside, i, True)
+                    cell_idx = self.backend.math.set_at(cell_idx, i, cell)
                     break
         return point_inside, cell_idx
 
@@ -488,8 +488,8 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
                 self.geometry.mesh.boundary_normals[cell_mapped],
             )
             bary_mask = self.backend.math.abs(distance) <= self.geometry.contains_tol
-            point_inside[idx[bary_mask]] = True
-            cell_idx[idx[bary_mask]] = cell
+            point_inside = self.backend.math.set_at(point_inside, idx[bary_mask], True)
+            cell_idx = self.backend.math.set_at(cell_idx, idx[bary_mask], cell)
         return point_inside, cell_idx
 
     def __and__(self, other):
@@ -508,8 +508,8 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
         points, idx = self.mesh.sample_random_from_vertices(n_points, device=self.device)
         if include_normals:
             normals = self.geometry.mesh.boundary_normals_at_vertex[idx]
-            return self._transfer(points, device), self._transfer(normals, device, warn=False)
-        return self._transfer(points, device)
+            return self._moved_to(points, device), self._moved_to(normals, device, warn=False)
+        return self._moved_to(points, device)
 
     def sample_grid_from_discretization(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
@@ -517,8 +517,8 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
         points, idx = self.mesh.sample_grid_from_vertices(n_points, device=self.device)
         if include_normals:
             normals = self.geometry.mesh.boundary_normals_at_vertex[idx]
-            return self._transfer(points, device), self._transfer(normals, device, warn=False)
-        return self._transfer(points, device)
+            return self._moved_to(points, device), self._moved_to(normals, device, warn=False)
+        return self._moved_to(points, device)
 
     def sample_random_uniform(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
@@ -527,8 +527,8 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
         if include_normals:
             idx_mapped = self.mesh.map_cells_to_original(idx)
             normals = self.geometry.mesh.boundary_normals[idx_mapped]
-            return self._transfer(points, device), self._transfer(normals, device, warn=False)
-        return self._transfer(points, device)
+            return self._moved_to(points, device), self._moved_to(normals, device, warn=False)
+        return self._moved_to(points, device)
 
     def sample_grid(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
@@ -536,8 +536,8 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
         result = self._sample_grid_here(n_points, include_normals)
         if include_normals:
             points, normals = result
-            return self._transfer(points, device), self._transfer(normals, device, warn=False)
-        return self._transfer(result, device)
+            return self._moved_to(points, device), self._moved_to(normals, device, warn=False)
+        return self._moved_to(result, device)
 
     def _sample_grid_here(self, n_points: int, include_normals: bool):
         """Grid points (and normals) on this geometry's own device."""
@@ -643,12 +643,12 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
 
     def normal(self, points, device: Device | str = cpu):
         points_device = self._device_of(points)
-        points = self._transfer(points, self.device)
+        points = self._moved_to(points, self.device)
         point_found, cell_idx = self._search_here(points)
         normals = self.backend.math.zeros_like(points)
         mapped_idx = self.mesh.map_cells_to_original(cell_idx[point_found])
-        normals[point_found] = self.geometry.mesh.boundary_normals[mapped_idx]
-        return self._transfer(normals, points_device, warn=False)
+        normals = self.backend.math.set_at(normals, point_found, self.geometry.mesh.boundary_normals[mapped_idx])
+        return self._moved_to(normals, points_device, warn=False)
 
     def get_submesh(self, marker: int | str) -> MeshBoundaryGeometry:
         sub_mesh_geo = MeshBoundaryGeometry(self.geometry)

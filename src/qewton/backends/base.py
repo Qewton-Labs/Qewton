@@ -1,6 +1,7 @@
 from __future__ import annotations
 import inspect
 from pathlib import Path
+from collections.abc import Callable
 from typing import Generic, TypeVar, ClassVar, TYPE_CHECKING, Protocol, Any
 
 from qewton.backends.dtype_table import DTypeTable
@@ -19,6 +20,8 @@ if TYPE_CHECKING:
     from qewton.backends.nn import NNBackend
     from qewton.backends.linalg import LinAlgBackend
     from qewton.backends.random import RandomBackend
+    from qewton.backends.transfer import TransferBackend
+    from qewton.backends.precision import Float32Precision
 
 
 class ArrayLike(Protocol):
@@ -107,13 +110,19 @@ class ComputingBackend(Backend[TensorType]):
     math: ClassVar[type[MathBackend]]
     random: ClassVar[type[RandomBackend]]
     linalg: ClassVar[type[LinAlgBackend]]
+    transfer: ClassVar[type[TransferBackend]]
 
     dtypes: ClassVar[DTypeTable]
 
     @classmethod
     def parts(cls) -> dict[str, type[Backend]]:
         """The parts of this backend by name, each implementing a protocol."""
-        return {"math": cls.math, "random": cls.random, "linalg": cls.linalg}
+        return {
+            "math": cls.math,
+            "random": cls.random,
+            "linalg": cls.linalg,
+            "transfer": cls.transfer,
+        }
 
     @classmethod
     def unsupported_ops(cls) -> frozenset[str]:
@@ -152,6 +161,30 @@ class ComputingBackend(Backend[TensorType]):
         raise NotImplementedError(
             "The moving to a different device is backend dependent."
         )
+
+    @classmethod
+    def apply_float32_precision(cls, precision: "Float32Precision") -> None:
+        """Sets the library to compute float32 matrix products and
+        convolutions in `precision` (process-wide); called through
+        :func:`~qewton.backends.set_float32_precision`."""
+        raise NotImplementedError("The float32 precision is backend dependent.")
+
+    @classmethod
+    def compile(
+        cls, function: Callable[[list], list], differentiated: bool
+    ) -> Callable[[list], list]:
+        """`function` (from a list of tensors to a list of tensors, without
+        effects) as the backend runs it best: compiled where the backend
+        compiles it, else unchanged. Called once per function; the result
+        may be called with inputs of other shapes.
+
+        Args:
+            function: The function, e.g. a region of a plan.
+            differentiated: Whether its outputs are differentiated with
+                respect to its inputs inside the run, so that training
+                differentiates these derivatives again.
+        """
+        raise NotImplementedError("Compiling is backend dependent.")
 
     @classmethod
     def dtype_of(cls, data) -> Any:

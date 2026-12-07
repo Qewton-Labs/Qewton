@@ -174,10 +174,11 @@ class Mesh(Serializable, Generic[TensorType]):
             )
             normals /= self.backend.linalg.norm(normals, order=2, axis=1, keepdims=True)
         elif self.boundary_faces.shape[1] == 2:
-            normals = b_vertex[:, 1] - b_vertex[:, 0]
-            normals_save = self.backend.math.copy(normals[:, 0])
-            normals[:, 0] = normals[:, 1]
-            normals[:, 1] = -normals_save
+            tangents = b_vertex[:, 1] - b_vertex[:, 0]
+            # the tangent turned by -90 degrees in its first two coordinates
+            normals = self.backend.math.concatenate(
+                [tangents[:, 1:2], -tangents[:, 0:1], tangents[:, 2:]], axis=1
+            )
             normals /= self.backend.linalg.norm(normals, order=2, axis=1, keepdims=True)
         else:  # 1d case:
             normals = b_vertex[:, 0, :] - opposite_v
@@ -191,24 +192,32 @@ class Mesh(Serializable, Generic[TensorType]):
                 )
                 > 0
             )
-            normals[flip] *= -1
+            normals = self.backend.math.where(flip[:, None], -normals, normals)
         self.boundary_normals = normals
         # Compute also the normals at the vertices (take the average of the
         # adjacent faces)
         if self.boundary_faces.shape[1] >= 2:
             vertex_ids = self.boundary_faces.ravel()
-            num_vertices = vertex_ids.max() + 1
-            self.boundary_normals_at_vertex = self.backend.math.zeros(
-                (num_vertices, self.boundary_normals.shape[1]), device=device
+            num_vertices = int(vertex_ids.max()) + 1
+            # sum of the normals of the faces at their first two vertices
+            math = self.backend.math
+            corners = self.boundary_faces[:, :2].ravel()
+            face_normals = math.repeat(normals, 2, axis=0)
+            sums = math.stack(
+                [
+                    math.bincount(corners, weights=face_normals[:, d], minlength=num_vertices)
+                    for d in range(normals.shape[1])
+                ],
+                axis=1,
             )
-            for f, verts in enumerate(self.boundary_faces):
-                self.boundary_normals_at_vertex[verts[0]] += normals[f]
-                self.boundary_normals_at_vertex[verts[1]] += normals[f]
+            self.boundary_normals_at_vertex = self.backend.cast_dtype(
+                sums, self.backend.dtype_of(normals)
+            )
 
             normal_norm = self.backend.linalg.norm(
                 self.boundary_normals_at_vertex, axis=1, order=2, keepdims=True
             )
-            normal_norm[self.backend.math.where(normal_norm < 1.0e-9)[0]] += 1.0e-9
+            normal_norm = math.where(normal_norm < 1.0e-9, normal_norm + 1.0e-9, normal_norm)
 
             self.boundary_normals_at_vertex /= normal_norm
 
@@ -307,11 +316,13 @@ class Mesh(Serializable, Generic[TensorType]):
             ),
             self.vertices,
         )
-        inverse_map[boundary_indices] = self.backend.move_to_same_device(
-            self.backend.math.arange(
-                len(boundary_indices), dtype=Int32
+        inverse_map = self.backend.math.set_at(
+            inverse_map,
+            boundary_indices,
+            self.backend.move_to_same_device(
+                self.backend.math.arange(len(boundary_indices), dtype=Int32),
+                self.vertices,
             ),
-            self.vertices,
         )
         remapped_faces = inverse_map[self.boundary_faces]
 
@@ -375,8 +386,10 @@ class Mesh(Serializable, Generic[TensorType]):
         inverse_map = self.backend.math.full(
             self.vertices.shape[0], -1, dtype=Int32
         )
-        inverse_map[remaining_indices] = self.backend.math.arange(
-            len(remaining_indices), dtype=Int32
+        inverse_map = self.backend.math.set_at(
+            inverse_map,
+            remaining_indices,
+            self.backend.math.arange(len(remaining_indices), dtype=Int32),
         )
         new_cells = inverse_map[new_cells]
 

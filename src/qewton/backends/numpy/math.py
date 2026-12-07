@@ -381,6 +381,11 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         return x[slice_config]
 
     @staticmethod
+    def set_at(x: np.ndarray, index: Any, value: Any) -> np.ndarray:
+        x[index] = value
+        return x
+
+    @staticmethod
     def unsqueeze(x: Any, axis: Any = None) -> np.ndarray:
         return np.expand_dims(x, axis=axis)
 

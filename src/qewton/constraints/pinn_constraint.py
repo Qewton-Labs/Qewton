@@ -54,10 +54,14 @@ class PINNConstraint(Constraint, GraphNode):
             weight factor. If ``None``, the constraint is always active.
         track_residual: If ``True``, the residual function is traced into a
             graph
-            (:class:`~qewton.graphs.control_nodes.graph_node.FromFunctionNode`);
-            otherwise it is called directly as an opaque function
-            (:class:`~qewton.graphs.control_nodes.wrapper_node.FunctionWrappingNode`).
-            Ignored if `residual` is a node.
+            (:class:`~qewton.graphs.control_nodes.graph_node.FromFunctionNode`),
+            whose differential operators differentiate through it; otherwise
+            it is called directly as opaque code that differentiates its inputs
+            with the library's autograd
+            (:class:`~qewton.graphs.control_nodes.wrapper_node.FunctionWrappingNode`
+            declaring ``DIFFERENTIATES_INPUTS``). Opaque code without
+            derivatives (e.g. a Dirichlet condition) is passed as a
+            ``FunctionWrappingNode`` instead. Ignored if `residual` is a node.
         objective: Whether the constraint is minimized or maximized.
         evaluated_in_mode: The evaluation phase in which the constraint is
             evaluated.
@@ -93,7 +97,7 @@ class PINNConstraint(Constraint, GraphNode):
                 name = "PINNConstraint"
 
         if reduction is None:
-            reduction = MSN()
+            reduction = MSN(backend=backend)
         # construct residual node
         if isinstance(residual, Node):
             self.residual_node = residual

@@ -1,0 +1,163 @@
+"""Test matrix of the batches a DataLoader takes: scenario × device × backend.
+
+Every row of the data holds its own index, so a batch shows which samples
+it took. Each scenario runs a sequence of steps (phase changes, batch size
+changes, copies) and checks the batches against the splits: a phase goes
+through its split in batches of its size, each sample once per epoch, and a
+batch started ahead (see `TransferBackend`) never changes what a run
+takes.
+"""
+
+from __future__ import annotations
+
+import copy
+
+import numpy as np
+import pytest
+import torch
+from backend_registry import BACKEND_PARAMS
+
+from qewton.config.axes import BatchAxes, FeatureAxes
+from qewton.config.data_configurations import DataConfiguration
+from qewton.config.devices import cpu, cuda
+from qewton.config.dtypes import Float32
+from qewton.config.variables import Variable
+from qewton.data.dataloaders.data_loader import DataLoader
+from qewton.data.datasets.array_data.base import ArrayLikeDataSet
+from qewton.optim.base import EvaluationPhase
+
+TRAIN, VALIDATION = EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION
+
+N = 20
+SPLITS = (0.5, 0.25, 0.25)  # train: 10 samples, validation: 5
+
+#: (data device, loader device)
+PLACES = [(cpu, None), (cpu, cpu)] + (
+    [(cpu, cuda(0)), (cuda(0), cuda(0))] if torch.cuda.is_available() else []
+)
+
+
+def _loader(backend, place, batch_size=4, shuffle=True) -> DataLoader:
+    source, target = place
+    rows = np.arange(N, dtype=np.float32).reshape(N, 1)
+    data = [backend.build_tensor(rows, Float32, source), backend.build_tensor(-rows, Float32, source)]
+    configs = [
+        DataConfiguration(BatchAxes(N), FeatureAxes(Variable("x", 1))),
+        DataConfiguration(BatchAxes(N), FeatureAxes(Variable("u", 1))),
+    ]
+    loader = DataLoader(
+        ArrayLikeDataSet(data, configs, backend),
+        batch_size=batch_size,
+        splitting_ratio=SPLITS,
+        shuffle_data=shuffle,
+        shuffle_seed=3,
+    )
+    if target is not None:
+        loader.to(target)
+    loader.build()
+    return loader
+
+
+def _take(loader, phase=TRAIN) -> list[int]:
+    """The sample indices of the next batch, checked to be on the loader's
+    device and to belong together across the data items."""
+    loader.set_mode(phase)
+    x, u = loader.forward()
+    backend = loader.backend
+    if loader._device is not None:
+        assert backend.device_of(x) == loader._device
+    x, u = backend.to_numpy(x)[:, 0], backend.to_numpy(u)[:, 0]
+    np.testing.assert_array_equal(u, -x)
+    return [int(i) for i in x]
+
+
+def _split(loader, phase) -> set[int]:
+    return {int(i) for i in loader._permutation_splits[phase]}
+
+
+def check_epochs_take_each_sample_once(loader):
+    # 10 training samples in batches of 4: 4, 4, 2 per epoch
+    for _ in range(3):
+        batches = [_take(loader) for _ in range(3)]
+        assert [len(batch) for batch in batches] == [4, 4, 2]
+        taken = [i for batch in batches for i in batch]
+        assert sorted(taken) == sorted(_split(loader, TRAIN))
+
+
+def check_epochs_are_shuffled_anew(loader):
+    epochs = [[i for _ in range(3) for i in _take(loader)] for _ in range(4)]
+    assert len({tuple(epoch) for epoch in epochs}) > 1
+
+
+def check_a_phase_change_takes_the_new_phase(loader):
+    _take(loader)
+    validation = _take(loader, VALIDATION)
+    assert len(validation) == 4 and set(validation) <= _split(loader, VALIDATION)
+    # coming back restarts the training split
+    epoch = [i for _ in range(3) for i in _take(loader)]
+    assert sorted(epoch) == sorted(_split(loader, TRAIN))
+
+
+def check_a_batch_size_change_takes_effect_at_once(loader):
+    first = _take(loader)
+    next(h for h in loader.hyperparameters if h.name == "batch_size").set_value(3)
+    second = _take(loader)
+    assert len(second) == 3 and not set(first) & set(second)
+
+
+def check_a_copy_takes_the_batches_of_the_original(loader):
+    _take(loader)
+    copied = copy.deepcopy(loader)
+    assert [_take(copied) for _ in range(4)] == [_take(loader) for _ in range(4)]
+
+
+SCENARIOS = {
+    name.removeprefix("check_"): check
+    for name, check in dict(globals()).items()
+    if name.startswith("check_")
+}
+
+
+@pytest.mark.parametrize("place", PLACES, ids=lambda place: f"{place[0]}->{place[1]}")
+@pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+def test_batch_order(backend, scenario, place):
+    if backend.__name__ == "NumPyBackend" and any(d not in (None, cpu) for d in place):
+        pytest.skip("NumPy holds data on the CPU only")
+    SCENARIOS[scenario](_loader(backend, place))
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+def test_without_shuffling_batches_follow_the_data(backend):
+    loader = _loader(backend, (cpu, None), shuffle=False)
+    assert [_take(loader) for _ in range(4)] == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9], [0, 1, 2, 3]]
+
+
+class CountingDataSet(ArrayLikeDataSet):
+    """Counts the batches gathered and the orders placed."""
+
+    started = 0
+    placed = 0
+
+    def get_batch(self, idcs):
+        self.started += 1
+        return super().get_batch(idcs)
+
+    def placed_indices(self, order):
+        self.placed += 1
+        return super().placed_indices(order)
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+def test_each_batch_is_started_once_while_the_phase_stays(backend):
+    loader = _loader(backend, (cpu, None))
+    data_set = CountingDataSet(loader.data_set.load_complete_data(), loader.data_set.data_configs, backend)
+    loader.data_set = data_set
+    loader._setup_iteration()
+    for _ in range(7):
+        _take(loader)
+    assert data_set.started == 8  # one ahead
+    # 3 batches per epoch, 8 batches started: the first order and two reshuffled ones
+    assert data_set.placed == 3
+    _take(loader, VALIDATION)
+    assert data_set.started == 10  # the one ahead belonged to training

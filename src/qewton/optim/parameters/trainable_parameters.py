@@ -30,6 +30,12 @@ class _TrainableParameterBase(ABC):
                 stack.enter_context(group.node.bound_to(value))
             yield
 
+    def assign(self, values: list[Any]) -> None:
+        """The nodes' parameters become `values` (in the order of
+        :meth:`values`), e.g. those after an optimization step."""
+        for group, value in zip(self, values, strict=True):
+            group.assign_value(value)
+
     def combine(self, other: _TrainableParameterBase):
         return TrainableParametersCollection(self, other)
 
@@ -79,6 +85,11 @@ class TrainableParameters(_TrainableParameterBase):
 
     def update_option(self, key, value):
         self.options[key] = value
+
+    def assign_value(self, value) -> None:
+        """The node's parameter becomes `value`."""
+        self._parameters = value
+        self._node.set_trainable_parameter(self)
 
 
 class TrainableParametersCollection(_TrainableParameterBase):

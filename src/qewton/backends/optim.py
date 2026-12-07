@@ -11,9 +11,9 @@ class OptimBackend(Backend[TensorType], protocol=True):
 
     The optimizers and schedulers are those of the library, made from the
     parameter values and an optimizer. A step gets the losses as a function
-    of the parameter values (`losses_of`), so that every backend can
-    differentiate them in its own way: by the values' own gradients (torch)
-    or as a function (JAX, TF).
+    of the parameter values and the states (`losses_of`), so that every
+    backend can differentiate them in its own way: by the values' own
+    gradients (torch) or as a function (JAX, TF).
     """
 
     @staticmethod
@@ -51,17 +51,27 @@ class OptimBackend(Backend[TensorType], protocol=True):
     @staticmethod
     @abstractmethod
     def optimization_step(
-        optimizer: Any, values: list, losses_of: Callable[[list], dict[str, TensorType]]
-    ) -> dict[str, TensorType]:
+        optimizer: Any,
+        values: list,
+        states: list,
+        losses_of: Callable[[list, list], tuple[dict[str, TensorType], list]],
+    ) -> tuple[dict[str, TensorType], list, list]:
         """One step of `optimizer` on the parameter `values`.
 
         Args:
             optimizer: An optimizer of this backend for `values`.
             values: The parameter values.
-            losses_of: The losses by name as a function of parameter values.
+            states: The values of the StateNodes before the step.
+            losses_of: The losses by name and the states after the
+                evaluation, as a function of parameter values and states.
+                An evaluation starts from the states of the previous one;
+                states are not differentiated.
 
         Returns:
-            dict: The losses of the step, by name.
+            tuple: The losses of the step, by name, the parameter values
+            after it (the given objects where the backend updates them in
+            place, e.g. torch; new arrays in JAX) and the states after its
+            last evaluation.
         """
 
     @staticmethod

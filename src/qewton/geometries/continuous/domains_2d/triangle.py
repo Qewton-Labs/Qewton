@@ -91,7 +91,7 @@ class Triangle(ContinuousGeometry[TensorType]):
         triangles = self.backend.build_tensor(triangles, dtype=Int32, device=device).reshape(-1, 3)  # type: ignore
         return MeshGeometry(
             variable=self.variable,
-            mesh=Mesh(vertices=vertices, cells=triangles, device=device),
+            mesh=Mesh(vertices=vertices, cells=triangles, backend=self.backend, device=device),
             discretization_of=self,
             backend=self.backend,
         )
@@ -148,8 +148,9 @@ class Triangle(ContinuousGeometry[TensorType]):
             # pad with random points if grid too coarse
             extra = n_points - len(bary)
             bary_rand = self.backend.random.uniform((extra, 2), device=device)
-            sum_ge_1 = bary_rand.sum(axis=1) >= 1
-            bary_rand[sum_ge_1] = 1 - bary_rand[sum_ge_1]
+            # points beyond the diagonal mirrored into the triangle
+            sum_ge_1 = (bary_rand.sum(axis=1) >= 1)[:, None]
+            bary_rand = self.backend.math.where(sum_ge_1, 1 - bary_rand, bary_rand)
             bary = self.backend.math.vstack([bary, bary_rand])
         random_choice = self.backend.random.permutation(len(bary), device=device)
         bary = bary[random_choice[:n_points]]
@@ -242,14 +243,10 @@ class TriangleBoundary(ContinuousBoundaryGeometry):
         edges, lengths, total = self._compute_edge_length(device)
         probs = lengths / total
         choices = self.backend.random.choice(3, shape=(n_points,), p=probs, device=device)
-        points = self.backend.math.zeros((n_points, 2), device=device)
-        for i in range(3):
-            idx = self.backend.math.where(choices == i)[0]
-            if idx.size == 0:
-                continue
-            a, b = edges[i]
-            t = self.backend.random.uniform((len(idx), 1), device=device)
-            points[idx] = a + t * (b - a)
+        starts = self.backend.math.stack([a for a, _ in edges])[choices]
+        ends = self.backend.math.stack([b for _, b in edges])[choices]
+        t = self.backend.random.uniform((n_points, 1), device=device)
+        points = starts + t * (ends - starts)
         if include_normals:
             normals = self.normal(points, device=device)
             return points, normals
@@ -319,19 +316,20 @@ class TriangleBoundary(ContinuousBoundaryGeometry):
         bary_x, bary_y = self.geometry.solve_barycentric(
             points - origin, dir_1, dir_2
         )
-        out = self.backend.math.zeros_like(points)
         # edge mapping: x==0 -> edge CA (index 2), y==0 -> edge AB (index 0),
         # x+y==1 -> edge BC (index 1)
+        math = self.backend.math
         lower_bound = self.backend.build_tensor(0.0, dtype=Float32)
         upper_bound = self.backend.build_tensor(1.0, dtype=Float32)
-        idx_x0 = self.backend.math.isclose(bary_x, lower_bound)
-        idx_y0 = self.backend.math.isclose(bary_y, lower_bound)
-        idx_sum1 = self.backend.math.isclose(bary_x + bary_y, upper_bound)
-        # Add normals (corners get sum of normals) then normalize
-        out[idx_x0] += normals[2]
-        out[idx_y0] += normals[0]
-        out[idx_sum1] += normals[1]
-        # handle corner cases where multiple conditions true
+        idx_x0 = math.isclose(bary_x, lower_bound)
+        idx_y0 = math.isclose(bary_y, lower_bound)
+        idx_sum1 = math.isclose(bary_x + bary_y, upper_bound)
+        # the normals of the edges a point is on (corners: their sum), normalized
+        out = (
+            math.where(idx_x0[:, None], normals[2], 0.0)
+            + math.where(idx_y0[:, None], normals[0], 0.0)
+            + math.where(idx_sum1[:, None], normals[1], 0.0)
+        )
         norms = self.backend.linalg.norm(out, order=2, axis=1, keepdims=True)
-        norms[norms == 0] = 1.0
+        norms = math.where(norms == 0, 1.0, norms)
         return out / norms

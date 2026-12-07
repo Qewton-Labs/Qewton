@@ -1,7 +1,7 @@
 """The backends the test suite runs over.
 
 Every test that runs per backend takes them from here, so a new backend
-enters every such test by its entry in `KNOWN`, and classes defined in
+enters every such test by its entry in `KNOWN_BACKENDS`, and classes defined in
 tests never do.
 
 - `BACKENDS`, `DL_BACKENDS`: the installed backends (deep learning ones in
@@ -17,15 +17,11 @@ import importlib
 
 import pytest
 
+from qewton.backends import KNOWN_BACKENDS
 from qewton.backends.base import DeepLearningBackend
 
 #: Every backend of Qewton as `module:Class`.
-KNOWN = [
-    "qewton.backends.numpy.base:NumPyBackend",
-    "qewton.backends.torch.base:TorchBackend",
-    "qewton.backends.tensorflow.base:TensorflowBackend",
-    "qewton.backends.jax.base:JaxBackend",
-]
+KNOWN = list(KNOWN_BACKENDS.values())
 
 #: Backends a deep learning test runs over although they are not installed.
 DL_KNOWN = {"TorchBackend", "TensorflowBackend", "JaxBackend"}

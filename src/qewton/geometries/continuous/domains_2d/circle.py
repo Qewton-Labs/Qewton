@@ -47,7 +47,7 @@ class Circle(ContinuousGeometry[TensorType]):
 
         return MeshGeometry(
             variable=self.variable,
-            mesh=Mesh(vertices=vertices, cells=triangles, device=device),
+            mesh=Mesh(vertices=vertices, cells=triangles, backend=self.backend, device=device),
             discretization_of=self,
             backend=self.backend,
         )

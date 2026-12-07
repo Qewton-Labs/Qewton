@@ -8,11 +8,22 @@ from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.axes import EllipsisAxes, FeatureAxes, AxesDim
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.graphs import Graph
-from qewton.graphs.control_nodes.graph_node import GraphNode
+from qewton.graphs.control_nodes.graph_node import FusedGraphNode, GraphNode
 from qewton.backends.selection import backend_or_in_use
 
 
-class FunctionalLinear(GraphNode, Generic[TensorType]):
+class FunctionalLinear(FusedGraphNode, Generic[TensorType]):
+    """The affine map `x @ weight + bias` of given weights: a matrix product
+    and a sum as inner graph, run as one operation (`backend.nn.linear`,
+    `addmm` in torch).
+
+    Args:
+        name (str): Name of the node. Defaults to "functional_linear".
+        bias (bool): Whether a bias is added. Defaults to True.
+        backend (type[DeepLearningBackend[TensorType]]): The deep learning
+            backend. Defaults to the backend in use.
+    """
+
     ell_ax = EllipsisAxes()
     dim_1 = AxesDim(None)
     dim_2 = AxesDim(None)
@@ -55,7 +66,12 @@ class FunctionalLinear(GraphNode, Generic[TensorType]):
         weight: Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(dim_1, dim_2)))],
         bias: Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(dim_2,)))] = None,
     ) -> Annotated[TensorType, DC(ell_ax, FeatureAxes(shape=(dim_2,)))]:
+        if bias is None:
+            return super().forward(x, weight)
         return super().forward(x, weight, bias)
+
+    def fused_forward(self, x, weight, bias=None):
+        return self.backend.nn.linear(x, weight, bias)
 
 
 class Linear(GraphNode, Generic[TensorType]):

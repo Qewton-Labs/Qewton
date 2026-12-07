@@ -161,7 +161,7 @@ def saved_dtype(dtype: Any) -> Any:
     import types
     import typing
 
-    from qewton.backends import BACKEND_DICT
+    from qewton.backends import name_of, registered_backends
     from qewton.backends.base import TensorType
 
     if dtype is None or dtype is type(None):
@@ -184,9 +184,9 @@ def saved_dtype(dtype: Any) -> Any:
         return "..."
     if _BUILTINS.get(getattr(dtype, "__name__", None)) is dtype:
         return {"builtin": dtype.__name__}
-    for name, backend in BACKEND_DICT.items():
+    for backend in registered_backends():
         if backend.default_dtype is dtype:
-            return {"backend": name}
+            return {"backend": name_of(backend)}
     return dtype
 
 
@@ -196,7 +196,7 @@ def loaded_dtype(saved: Any) -> Any:
     from operator import or_
     import typing
 
-    from qewton.backends import BACKEND_DICT
+    from qewton.backends import backend_named
     from qewton.backends.base import TensorType
 
     markers = {"None": None, "Any": Any, "TensorType": TensorType, "...": Ellipsis}
@@ -213,7 +213,7 @@ def loaded_dtype(saved: Any) -> Any:
         return loaded_dtype(saved["generic"])[tuple(loaded_dtype(a) for a in saved["args"])]
     if "builtin" in saved:
         return _BUILTINS[saved["builtin"]]
-    return BACKEND_DICT[saved["backend"]].default_dtype
+    return backend_named(saved["backend"]).default_dtype
 
 
 def _members(dtype: Any) -> tuple:

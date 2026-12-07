@@ -108,6 +108,12 @@ def pca_singular_values(result, x, q):
     np.testing.assert_allclose(s, np.linalg.svd(x, compute_uv=False)[:q], rtol=1e-3, atol=1e-4)
 
 
+def _set_at(x, index, value):
+    out = np.array(x)
+    out[index] = value
+    return out
+
+
 def _narrow(x, dim, start, length):
     index = [slice(None)] * x.ndim
     index[dim] = slice(start, start + length)
@@ -195,6 +201,8 @@ OPS: dict[str, list[Case]] = {
     "unflatten": [case(F(2, 12), 1, (3, 4), reference=_unflatten)],
     "narrow": [case(F(5, 3), 0, 1, 2, reference=_narrow), case(F(5, 3), dim=1, start=1, length=2, reference=_narrow)],
     "slice": [case(F(5, 3), (slice(1, 3), slice(None)), reference=lambda x, s: x[s])],
+    "set_at": [case(F(5, 3), (slice(1, 3), 0), F(2), reference=_set_at),
+               case(F(4), B(4), 0.5, reference=_set_at)],
     "broadcast_to": [case(F(4), (3, 4))],
     "tile": [case(F(2, 3), (2, 1))],
     "repeat": [case(F(2, 3), 2), case(F(2, 3), 2, axis=1)],
@@ -302,6 +310,17 @@ def _torch(name):
     return reference
 
 
+def _batch_norm(x, running_mean, running_var, **kwargs):
+    """torch's `batch_norm` on copies of the running statistics, with them
+    after it: the output and the new statistics."""
+    import torch
+
+    mean, var = torch.from_numpy(running_mean.copy()), torch.from_numpy(running_var.copy())
+    kwargs = {k: torch.from_numpy(v) if isinstance(v, np.ndarray) else v for k, v in kwargs.items()}
+    out = torch.nn.functional.batch_norm(torch.from_numpy(x), mean, var, **kwargs)
+    return out.numpy(), mean.numpy(), var.numpy()
+
+
 def _gelu(x):
     from scipy.special import erf
 
@@ -320,6 +339,10 @@ NN: dict[str, list[Case]] = {
     "gelu": [case(F(3, 4), reference=_gelu)],
     "softplus": [case(F(3, 4), reference=lambda x: np.log1p(np.exp(x)))],
     "softmax": [case(F(3, 4), reference=_softmax), case(F(3, 4), dim=0, reference=_softmax)],
+    "linear": [case(F(5, 3), F(3, 4), F(4), reference=lambda x, w, b: x @ w + b),
+               case(F(2, 5, 3), F(3, 4), F(4), reference=lambda x, w, b: x @ w + b),
+               case(F(2, 5, 3), F(2, 3, 4), F(4), reference=lambda x, w, b: x @ w + b),
+               case(F(5, 3), F(3, 4), reference=lambda x, w: x @ w)],
     "conv1d": [case(F(2, 3, 8), F(4, 3, 3), reference=_torch("conv1d")),
                case(F(2, 3, 8), F(4, 3, 3), bias=F(4), stride=2, padding=1, reference=_torch("conv1d"))],
     "conv2d": [case(F(2, 3, 6, 6), F(4, 3, 3, 3), padding=1, reference=_torch("conv2d"))],
@@ -327,7 +350,8 @@ NN: dict[str, list[Case]] = {
     **{f"{kind}_pool{d}d": [case(F(*(2, 3) + (6,) * d), 2, reference=_torch(f"{kind}_pool{d}d"))]
        for kind in ["max", "avg"] for d in (1, 2, 3)},
     **{f"batch_norm{d}d": [case(F(*(4, 3) + (5,) * (d - 1 if d > 1 else 1)), F(3), F(3, **POSITIVE),
-                                weight=F(3), bias=F(3), reference=_torch("batch_norm"))]
+                                weight=F(3), bias=F(3), training=training, reference=_batch_norm)
+                           for training in (False, True)]
        for d in (1, 2, 3)},
     "interpolate": [case(F(1, 2, 4, 4), size=(6, 6), reference=_torch("interpolate")),
                     case(F(1, 2, 4, 4), scale_factor=2.0, mode="bilinear", reference=_torch("interpolate"))],

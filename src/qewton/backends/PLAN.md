@@ -28,7 +28,7 @@ same capability.
 
 ### D1 Backend structure (P5, R7, R12)
 
-`ComputingBackend` has the parts `math`, `random`, `linalg`;
+`ComputingBackend` has the parts `math`, `random`, `linalg`, `transfer`;
 `DeepLearningBackend` adds `nn`, `grad`, `param`, `optim` (`parts()`).
 Each part implements a protocol (a class declared with `protocol=True`
 whose ops are abstract static methods). Per backend:
@@ -40,8 +40,9 @@ whose ops are abstract static methods). Per backend:
 | tensors | `build_tensor`, `cast_dtype`, `to`, `device_of`, `dtype_of`, `to_numpy`, `from_numpy`, `save_data`, `load_data`, `memory_consumption` |
 | `grad` primitives | `vjp(f, x)`, `jvp(f, x, t)`, `custom_vjp(fwd, bwd)`, `track(x)` (marks x for a backend that differentiates values, torch) |
 | `param` | `initialize`, `to`, `bind(nodes, values)` for one run |
-| `optim` | `setup_optimizer`, `do_optimization_step(phase, run_losses, ...)` (D4) |
-| setup | import order, GPU memory growth unless configured by the user, precision (D8) |
+| `optim` | optimizers (`adam`, `sgd`, `lbfgs`; torch fuses Adam/SGD on CUDA by default), schedulers, `optimization_step(optimizer, values, losses_of)`, `scheduler_step`, `cleanup` (D4) |
+| setup | import order, GPU memory growth unless configured by the user, precision (`apply_float32_precision`, `register_backend`, D8) |
+| `transfer` | `start(values, device)` returns a `Transfer` whose `result()` are the values on the device; `to` moves at once (D15) |
 
 The differential operators (gradient, laplacian, hessian, jacobian,
 divergence, rotation, symmetric gradient, normal derivative, partial) are
@@ -109,9 +110,18 @@ reported node, so that `value_of` sees its values).
   the step's.
 - TF (W10): parameters are `tf.Variable`s; a `tf.function` step with
   `GradientTape` and Keras `apply_gradients`.
-- JAX (W9): parameters are arrays; the step is jitted: `value_and_grad` of
-  the summed `losses_of`, optax update; the new values are written back
-  into the ParameterNodes after the step.
+- `optimization_step` returns the losses and the parameter values after
+  the step; the phase assigns them to the nodes
+  (`trainable_parameters.assign(values)`; torch returns its tensors,
+  updated in place).
+- JAX: parameters are arrays; `value_and_grad` of the summed `losses_of`
+  (its compiled regions are jitted, the step around them is not: data
+  nodes advance in it), the optax update jitted. Only the learning rate
+  is a hyperparameter of the optax state (`inject_hyperparams`), set by
+  the schedules. Complex parameters are optimized as real and imaginary
+  part, as torch's optimizers do (`view_as_real`). L-BFGS: torch's
+  defaults (`max_iter` updates per step, `tolerance_grad`, no line search
+  unless `line_search_fn="strong_wolfe"`).
 - Losses by name allow steps with gradients per loss (adaptive loss
   weights), parameter groups with their own optimizer, Jacobians in
   parameter space (Gauss-Newton, natural gradient) and batching over
@@ -140,11 +150,33 @@ Declared today: `DataNode` {`STATEFUL`}, `PlotNode` and
 and `REPLAYABLE` outside training}. Caches of computed values (e.g. the
 grid of `GridEmbeddingND`) must not keep values of a traced run (W8).
 
-The plan splits the steps into *regions*: maximal runs of traceable steps
-are compiled as one function each, the other steps run eagerly between
-them. Data steps are the common case of a non-traceable step at the start.
-torch runs everything eagerly (optionally `torch.compile` per region).
-Randomness inside a compiled region gets its key as an input (JAX).
+The plan groups its steps into *regions* (`Plan.regions`, `Region` in
+`graphs/plan.py`): maximal runs of `TRACEABLE` steps of one backend run as
+one function compiled by it (`ComputingBackend.compile`), the other steps
+run one by one between them. A compiled region reads a fixed list of
+places (including those its derivatives read when they replay their
+paths) and writes a fixed list; it is compiled once per evaluation phase
+when it first runs, and the backend's compiler caches per input shapes.
+Regions are used in compiled runs only (`graph.run(compiled=True)`, the
+trainer's `compile`); other runs and runs reported node by node (progress)
+run step by step. A compiled region returns only the values read after it
+and those the run keeps (`keep`, the trainer keeps the losses); `value_of`
+on a value not kept raises. `ComputingBackend.compile(function,
+differentiated)` decides per region: NumPy runs it unchanged; torch uses
+`torch.compile` unless the region is differentiated with respect to
+values (a derivative step in it, a step on a derivative's path, a node
+differentiating its inputs; torch cannot differentiate compiled functions
+twice), and runs it eagerly with a warning where Inductor fails; JAX and
+TF compile every region.
+
+Steps without inputs (`ParameterNode`, data nodes) run first and are never
+compiled: their values change between runs without any input changing,
+so they are inputs of the compiled regions, not constants traced into
+them. Nodes keep no values computed in a run (`GridEmbeddingND` computes
+its grid in every run). JAX compiles a region with `jax.jit`; inputs that
+are no arrays (an unconnected `fft_norm="forward"`) are static arguments.
+Inside `jit` a value has no device: `device_of` gives the default device,
+and arrays created there are placed with the computation.
 
 ### D6 Parameters (R13)
 
@@ -189,8 +221,16 @@ graphs are evaluated as functions (D2) under a backend primitive:
   loaded first crashes Triton).
 - TF: memory growth, JAX: no preallocation, unless the user configured
   them.
-- One precision setting for float32 matmuls (`"highest"` default, TF32 on
-  request) applied to every backend; JAX float64 enables x64.
+- One precision switch for float32 matmuls applied to every registered
+  backend (`set_float32_precision(Float32Precision)` in
+  `backends/selection.py`; each backend module calls `register_backend`,
+  which applies the current setting): full
+  precision by default (torch's default; accurate derivatives), TF32 on
+  request (JAX's and TF's own default; 11–43 % faster for large networks,
+  SPEC findings). The precision is an enum, each backend maps it to its
+  library (torch `set_float32_matmul_precision` and cuDNN, JAX
+  `default_matmul_precision`, TF `enable_tensor_float_32_execution`).
+  Tests run at full precision. JAX float64 enables x64.
 
 ### D11 Random numbers (R11)
 
@@ -229,6 +269,13 @@ share it. Containers without computations of their own (`GraphNode`, the
 wrapper node) keep the abstract `Backend`, which makes their ports
 backend-neutral.
 
+Every backend has a name (`KNOWN_BACKENDS` in `selection.py`: `"numpy"`,
+`"torch"`, `"tensorflow"`, `"jax"` → `module:Class`). Saving finds the
+backend of a tensor among the registered (imported) ones and stores its
+name; loading imports the backend of a name when first needed
+(`backend_named`). `qewton` imports no backend library beyond the default.
+The test registry takes its backends from the same table.
+
 ### D14 Logging (Q6)
 
 `TensorboardLogger` writes with `tensorboard.summary.Writer`, which needs
@@ -237,6 +284,108 @@ is an optional dependency, imported when the logger is created. Losses
 reach loggers as Python floats (`backend.to_numpy`). TensorBoard imports
 TensorFlow when it is installed; after the torch backend has loaded Triton
 this is harmless (D8).
+
+### D15 Data throughput (R19)
+
+Datasets are held in memory, so a batch is one gather along the first
+axis; its cost is the copy to the device, not the gather. A DataLoader
+returns batch i, gathers batch i+1 (`DataSet.get_batch`) and starts it on
+its way with `backend.transfer.start(values, device)`. The started batch
+is used if the next run asks for the same data set and indices, else
+dropped; after the last batch of a split the split is
+reshuffled at once, so the next indices are known. The order of a split is
+placed where its data set gathers fastest (`DataSet.placed_indices`, on
+the data's device) once per order, so a batch is a slice of it and no
+indices are copied per batch. No worker processes:
+they pay off only for per-sample work (files, decoding, augmentation),
+which Qewton's datasets do not do.
+
+| Backend | Transfer |
+|---|---|
+| torch | host values to a GPU: page-locked (torch's caching host allocator) and copied on a stream of its own; `result()` makes the current stream wait for the copy. Otherwise moved at once. |
+| JAX | `device_put`, which returns at once |
+| TF | copied under the target device |
+| NumPy | nothing to move (CPU only) |
+
+The last smaller batch of a split is kept: a phase has at most two batch
+shapes, so a compiling backend compiles once more, once. Padding with a
+mask would reach every loss node.
+
+The same primitive serves a later device boundary inside a graph (a first
+part on the CPU, the rest on a GPU): the plan starts the transfer there.
+Geometries that compute on their own device move points synchronously
+(`Geometry._moved_to`, with a `DeviceTransferWarning`), since the result is
+needed at once.
+
+### D16 Fused GraphNodes (R5)
+
+A `FusedGraphNode` (`graphs/control_nodes/graph_node.py`) is a GraphNode
+with a fused implementation (`fused_forward`) that computes the same as its
+inner graph. The inner graph stays its decomposition: matched, shown and
+saved like every GraphNode's, so saved models keep their structure. A plan
+runs the node as one step (`GraphNode.runs_inner_steps` is False while
+`fused`); with `fused = False` it runs the inner steps and their values can
+be looked at (after the graph plans anew). The equivalence of both ways is
+a test matrix per fused node (`tests/test_graphs/test_matrix_fused_nodes.py`).
+The fused operations are backend ops (`nn.linear`: `addmm` in torch for
+2D inputs and weights, on the weight as stored (in, out); `F.linear` takes
+it as (out, in) and copies the transposed gradient back, and reshaping
+N-D inputs costs more host time than it saves). First fused node: `FunctionalLinear` (the affine map of
+`Linear`). Later, an optimization tool may replace patterns of a graph
+(e.g. MatMul → Add) by fused nodes.
+
+### D17 No assignment into tensors
+
+Library code never assigns into a tensor (`x[i] = v`, `x[:, 0] *= s`): JAX's
+arrays are immutable, and wrapping tensors to allow it is excluded (plain
+tensors on edges). It computes the new tensor instead (`where`, `stack`,
+`concatenate`, multiplication by a vector of factors, `bincount` for sums
+per index); where a loop sets parts one by one (point location in meshes),
+`math.set_at(x, index, value)` returns `x` with the values set. `x` may be
+changed by it (torch and NumPy assign in place, no copy) and is not used
+afterwards. Assignments into Python lists, dicts and NumPy arrays of host
+code stay. CPU scalars (0-d tensors) compute with tensors on any device in
+every backend (JAX: uncommitted arrays), as torch's do.
+
+### D18 State of a run
+
+Values a run changes (running statistics of a BatchNorm, later random keys)
+are held by a `StateNode` (`algorithms/building_blocks/state.py`), the
+counterpart of the `ParameterNode`: it outputs its value, and a run, not
+the optimizer, sets a new one. A node that changes a state declares which
+output carries the new value of which input (`Updates("running_mean")` in
+the output's annotation); such a node is `STATEFUL` and stays
+`REPLAYABLE`, since the state is an explicit input.
+
+- Plan (`plan_steps`): an output with `Updates` belongs to the StateNode
+  its input reads. Each change has its own place; a later step reading
+  the same StateNode reads the latest place (several users in one run see
+  each other's changes, in plan order). Replays for derivatives read the
+  places the first evaluation read and change nothing.
+- After a run the graph assigns each StateNode the value of its last
+  place (`Plan.state_updates`); compiled regions return these places.
+  Runs that fail assign nothing.
+- Training: the phase binds the states like the parameters
+  (`StateNode.bound_to`); inside, runs assign to the binding, and
+  `losses_of(values, states)` returns the losses and the states after the
+  evaluation. `optimization_step(optimizer, values, states, losses_of)`
+  passes the states of one evaluation to the next (L-BFGS) and returns
+  losses, values and states; the phase assigns both. New states are not
+  differentiated. Evaluations inside a line search (JAX) change no state.
+- Backends compute new states without changing the old ones (torch:
+  `F.batch_norm` on copies of the statistics).
+- Python state (data nodes) only in nodes that are not `TRACEABLE`.
+- Containers that run as one step (fused nodes, later Cond/Loop) pass the
+  states of their inner nodes on as their own (loops: in the carry);
+  built with Cond/Loop.
+- Saving format 3: files of format 2 and older keep running statistics
+  in ParameterNodes; `BatchNorm.upgrade` builds its inner graph anew with
+  StateNodes holding the loaded values.
+- Tests: `tests/test_graphs/test_matrix_state.py` (run eager and
+  compiled, validation, shared state, replay, node call, Adam, L-BFGS).
+- Later: distributed training combines states per kind (mean of
+  statistics; keys stay different per device); random nodes need
+  explicit keys in every backend (W11) to be replayable.
 
 ### D9 Mixing backends (R6)
 
@@ -269,6 +418,7 @@ the solve). A solver handle or factorization is state of the node (D5).
 | Recomputing activations to save memory (checkpointing) | primitive `checkpoint(fn)`, a flag of a GraphNode |
 | Nodes on different devices, sharded parameters, data-parallel training | node devices (graphs DECISIONS), D4 |
 | Mixed precision | D8 precision setting extended by a policy |
+| A first part of the graph on the CPU (reading files, preprocessing), later steps on a GPU; device and number of CPU cores chosen per node where supported | node devices; `transfer` at the device boundary (D15), started one iteration ahead |
 | Export of a trained graph (ONNX, StableHLO, SavedModel) | D2: a graph run is one function |
 
 ## Changes per module
@@ -284,6 +434,8 @@ the solve). A solver handle or factorization is state of the node (D5).
 | `graphs/nodes.py` | traits `traceable`, `replayable`, `stateful` (D5); nodes that are not traceable, not replayable or stateful declare it (samplers, Dropout, BatchNorm) |
 | code using tensor methods (`.detach`, `.item`, `.device`, ~25 files) | through the backend (R9) |
 | `optim/trainer/callbacks/log_callback.py` | logging without `torch.utils.tensorboard` (Q6 of SPEC) |
+| `data` | `DataLoader` starts the next batch ahead and places the order of a split on the data's device once per epoch (`DataSet.placed_indices`, D15) |
+| `graphs/control_nodes/graph_node.py`, `algorithms/building_blocks/linear.py` | `FusedGraphNode`, `FunctionalLinear` fused (D16) |
 
 ## Order of work
 
@@ -294,6 +446,6 @@ See [TASKS.md](TASKS.md).
 | ID | Question |
 |---|---|
 | Q1 | ~~Name and place of the steps-as-function capability~~: `Plan` in `graphs/plan.py` (D2). |
-| Q2 | How compiled runs are cached (per graph and input shapes) and invalidated (re-plan, changed parameters). |
+| Q2 | ~~How compiled runs are cached~~: per region and evaluation phase in the plan, made anew with every plan; per input shapes by the backend's compiler; parameters as inputs (D5). |
 | Q3 | TF performance: `jit_compile=True`, `ForwardAccumulator` for forward-over-reverse. |
 | Q4 | Semantics of derivatives inside loop bodies (total through iterations vs. partial per iteration), when loops are introduced. |

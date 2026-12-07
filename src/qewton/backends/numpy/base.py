@@ -5,9 +5,12 @@ from qewton.backends.numpy.dtypes import DTYPES
 from qewton.config.dtypes import Float32
 
 from qewton.backends.base import ComputingBackend
+from qewton.backends.precision import Float32Precision
+from qewton.backends.selection import register_backend
 from qewton.backends.numpy.math import NumpyMathBackend
 from qewton.backends.numpy.random import NumpyRandomBackend
 from qewton.backends.numpy.linalg import NumpyLinAlgBackend
+from qewton.backends.numpy.transfer import NumpyTransferBackend
 from qewton.config.devices import Device, cpu
 
 
@@ -17,6 +20,7 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
     math = NumpyMathBackend
     random = NumpyRandomBackend
     linalg = NumpyLinAlgBackend
+    transfer = NumpyTransferBackend
 
     dtypes = DTYPES
 
@@ -32,6 +36,10 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
     @classmethod
     def get_device(cls, device):
         return "cpu"  # NumPy always operates on CPU
+
+    @classmethod
+    def compile(cls, function, differentiated):
+        return function  # NumPy runs eagerly
 
     @classmethod
     def device_of(cls, data) -> Device:
@@ -81,3 +89,11 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
             data (np.ndarray): The data to calculate the memory consumption of.
         """
         return data.nbytes
+
+    @classmethod
+    def apply_float32_precision(cls, precision: Float32Precision) -> None:
+        # NumPy computes on the CPU in full precision only.
+        return None
+
+
+register_backend(NumPyBackend)

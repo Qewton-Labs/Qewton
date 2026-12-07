@@ -1,4 +1,5 @@
 import importlib.util
+import warnings
 from pathlib import Path
 import torch
 
@@ -13,6 +14,8 @@ from qewton.config.devices import Device, cpu, cuda
 from qewton.backends.torch.dtypes import DTYPES
 from qewton.config.dtypes import Float32
 from qewton.backends.base import DeepLearningBackend
+from qewton.backends.precision import Float32Precision
+from qewton.backends.selection import register_backend
 from qewton.backends.torch.grad import TorchGradBackend
 from qewton.backends.torch.nn import TorchNNBackend
 from qewton.backends.torch.optim import TorchOptimBackend
@@ -20,6 +23,7 @@ from qewton.backends.torch.linalg import TorchLinAlgBackend
 from qewton.backends.torch.param import TorchParameterBackend
 from qewton.backends.torch.math import TorchMathBackend
 from qewton.backends.torch.random import TorchRandomBackend
+from qewton.backends.torch.transfer import TorchTransferBackend
 
 
 class TorchBackend(DeepLearningBackend[torch.Tensor]):
@@ -34,6 +38,7 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
     linalg = TorchLinAlgBackend
     param = TorchParameterBackend
     random = TorchRandomBackend
+    transfer = TorchTransferBackend
 
     default_dtype = torch.Tensor
 
@@ -57,6 +62,23 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
     @classmethod
     def get_device(cls, device: Device):
         return get_torch_device(device)
+
+    @classmethod
+    def apply_float32_precision(cls, precision: Float32Precision) -> None:
+        tf32 = precision is Float32Precision.TF32
+        torch.backends.cuda.matmul.allow_tf32 = tf32
+        torch.backends.cudnn.allow_tf32 = tf32
+
+    @classmethod
+    def compile(cls, function, differentiated):
+        """`torch.compile` of `function`, unless it is differentiated:
+        torch 2.12 cannot differentiate compiled functions twice (derivatives
+        on values in training) nor compile the `torch.func` modes. A function
+        Inductor cannot compile (e.g. with complex values) runs eagerly, with
+        a warning."""
+        if differentiated:
+            return function
+        return _CompiledOrEager(function)
 
     @classmethod
     def device_of(cls, data: torch.Tensor) -> Device:
@@ -100,3 +122,37 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
     @classmethod
     def memory_consumption(cls, data) -> int:
         return data.element_size() * data.numel()
+
+
+class _CompiledOrEager:
+    """A function run through `torch.compile`, eagerly from the first time
+    the compiler fails on it.
+
+    torch keeps at most `recompile_limit` compiled variants (shapes, closure
+    values) per Python function, and the functions compiled here usually
+    share one (e.g. the regions of a plan differ only in their closure); so
+    every compiled function adds torch's default budget to the limits."""
+
+    VARIANTS = 8
+
+    def __init__(self, function):
+        torch._dynamo.config.recompile_limit += self.VARIANTS
+        torch._dynamo.config.accumulated_recompile_limit += self.VARIANTS
+        self._eager = function
+        self._function = torch.compile(function)
+
+    def __call__(self, inputs: list) -> list:
+        try:
+            return self._function(inputs)
+        except torch._dynamo.exc.BackendCompilerFailed as error:
+            if self._function is self._eager:
+                raise
+            warnings.warn(
+                f"torch.compile cannot compile a region of the graph, it runs eagerly: {error}",
+                stacklevel=2,
+            )
+            self._function = self._eager
+            return self._eager(inputs)
+
+
+register_backend(TorchBackend)

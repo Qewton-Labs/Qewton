@@ -59,7 +59,7 @@ class FunctionalSpectralConv(Node[TensorType]):
         )
         self.geo_axes = GeometryAxes(shape=tuple(AxesDim(None) for _ in range(n_dim)))
 
-        super().__init__(name, backend)
+        super().__init__(name, backend=backend)
         self.input = self.input_ports[0]
         self.weight = self.input_ports[1]
         self.bias = self.input_ports[2]
@@ -121,14 +121,13 @@ class FunctionalSpectralConv(Node[TensorType]):
 
         weight = self._crop_weight(weight, spectrum_shape)
         mode_slices = self._mode_slices(spectrum_shape, weight.shape[2:])
-        out_spectrum = math.zeros(
-            (x.shape[0], weight.shape[1], *spectrum_shape),
-            dtype=self.backend.dtype_of(x_spectrum),
-            device=self.backend.device_of(x_spectrum),
-        )
-        out_spectrum[mode_slices] = math.einsum(
-            "bi...,io...->bo...", x_spectrum[mode_slices], weight
-        )
+        kept_spectrum = math.einsum("bi...,io...->bo...", x_spectrum[mode_slices], weight)
+        # zero outside the kept modes (padding, not assignment: arrays of
+        # some backends are immutable)
+        pad_width = [(0, 0), (0, 0)] + [
+            (s.start, size - s.stop) for s, size in zip(mode_slices[2:], spectrum_shape)
+        ]
+        out_spectrum = math.pad(kept_spectrum, pad_width)
 
         if n_spatial_dims > 1:
             out_spectrum = math.ifftshift(out_spectrum, dim=shifted_dims)

@@ -170,10 +170,10 @@ class Cylinder(ContinuousGeometry[TensorType]):
         tetrahedra = []
         nz = math.ceil(height / max_vertex_distance) + 1
         for k in range(nz):
-            vertices_copy = self.backend.math.copy(vertices)
-            # triangles_copy = self.backend.math.copy(triangles)
-            vertices_copy[:, 2] = height * (k / (nz - 1))
-            all_vertices.append(vertices_copy)
+            # the layer at height k / (nz - 1) of the cylinder
+            all_vertices.append(vertices + self.backend.build_tensor(
+                [0.0, 0.0, height * (k / (nz - 1))], dtype=Float32, device=device
+            ))
             if k == nz - 1:
                 continue
             # Build tetraheder
@@ -195,7 +195,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
 
         return MeshGeometry(
             variable=self.variable,
-            mesh=Mesh(vertices=all_vertices, cells=tetrahedra, device=device),
+            mesh=Mesh(vertices=all_vertices, cells=tetrahedra, backend=self.backend, device=device),
             discretization_of=self,
         )
 
@@ -433,28 +433,20 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
         center = self._on(self.geometry.center, self._device_of(points))
         height = self._on(self.geometry.height, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
-        normals = self.backend.math.zeros_like(points, device=device)
-
+        math = self.backend.math
         z_min = center[2] - height / 2.0
         z_max = center[2] + height / 2.0
+        bottom_mask = math.isclose(points[:, 2], z_min)
+        top_mask = math.isclose(points[:, 2], z_max)
 
-        # On bottom cap
-        bottom_mask = self.backend.math.isclose(points[:, 2], z_min)
-        bottom_normal = self.backend.build_tensor([0, 0, -1], dtype=Float32)
-        normals[bottom_mask] = self.backend.to(bottom_normal, device=device)
-
-        # On top cap
-        top_mask = self.backend.math.isclose(points[:, 2], z_max)
-        top_normal = self.backend.build_tensor([0, 0, 1], dtype=Float32)
-        normals[top_mask] = self.backend.to(top_normal, device=device)
-
-        # On side surface: radial direction
-        side_mask = ~(bottom_mask | top_mask)
-        radial = points[side_mask, :2] - center[:2]
+        # on the caps (-1 or 1 in z), on the side the radial direction
+        cap = math.where(top_mask, 1.0, math.where(bottom_mask, -1.0, 0.0))
+        radial = points[:, :2] - center[:2]
         radial_dist = self.backend.linalg.norm(radial, order=2, axis=1, keepdims=True)
-        normals[side_mask, :2] = radial / radial_dist
-
-        return normals
+        side = (~(bottom_mask | top_mask))[:, None]
+        radial = math.where(side, radial / math.where(side, radial_dist, 1.0), 0.0)
+        normals = math.concatenate([radial, self.backend.cast_dtype(cap, Float32)[:, None]], axis=1)
+        return self.backend.to(normals, device=device)
 
     def _get_volume(self):
         """Surface area of the cylinder."""

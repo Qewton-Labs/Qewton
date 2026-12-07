@@ -27,8 +27,7 @@ class SetItem(Node[TensorType]):
         key: Annotated[Any, DataConfiguration.empty()],
         value: Annotated[TensorType | float, DataConfiguration.empty()],
     ) -> Annotated[TensorType, DataConfiguration(data_axis)]:
-        inp[key] = value
-        return inp
+        return self.backend.math.set_at(inp, key, value)
 
     def _track(self, *args, **kwargs):
         output_trackers = super()._track(*args, **kwargs)

@@ -63,7 +63,7 @@ class Interval(ContinuousGeometry[TensorType]):
         cells = [[i, i + 1] for i in range(len(vertices) - 1)]
         return MeshGeometry(
             variable=self.variable,
-            mesh=Mesh(vertices=vertices, cells=cells, device=device),
+            mesh=Mesh(vertices=vertices, cells=cells, backend=self.backend, device=device),
             discretization_of=self,
             backend=self.backend,
         )
@@ -132,6 +132,7 @@ class IntervalBoundary(ContinuousBoundaryGeometry[TensorType]):
             mesh=Mesh(
                 vertices=[[self.geometry.lower_bound], [self.geometry.upper_bound]],
                 cells=[],
+                backend=self.backend,
                 device=device,
             ),
             discretization_of=self,
@@ -198,6 +199,7 @@ class IntervalSingleBoundaryPoint(ContinuousBoundaryGeometry[TensorType]):
             mesh=Mesh(
                 vertices=[[self.side]],
                 cells=[],
+                backend=self.backend,
                 device=device,
             ),
             discretization_of=self,

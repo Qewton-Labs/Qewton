@@ -69,6 +69,8 @@ class Trainer:
             progress_bar = ProgressBarCallback()
         self.optimization_phases = optimization_phases
         self.trainable_parameters: _TrainableParameterBase
+        #: The StateNodes the training runs change (see :meth:`collect_state_nodes`).
+        self.state_nodes: list = []
         callbacks.append(progress_bar)  # add progress bar by default
         self.callbacks = sorted(callbacks, key=lambda cb: cb.priority)
 
@@ -91,6 +93,14 @@ class Trainer:
                 parameters to update during training.
         """
         self.trainable_parameters = parameters
+
+    def collect_state_nodes(self, nodes) -> None:
+        """Remember the StateNodes of `nodes` (at any depth), which the
+        optimization steps bind and assign like the parameters."""
+        found: list = []
+        for node in nodes:
+            found.extend(n for n in node.state_nodes if n not in found)
+        self.state_nodes = found
 
     def plot_history(self, phase: EvaluationPhase = EvaluationPhase.TRAIN):
         """The losses recorded so far, as a plot (see

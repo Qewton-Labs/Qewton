@@ -195,7 +195,7 @@ class ConvolutionalEncoder(GraphNode, Generic[TensorType]):
                 )
             )
             nodes.append(self.activation.value(backend=backend))
-            nodes.append(self.pooling_node(self.pooling_kernel_size.value))
+            nodes.append(self.pooling_node(self.pooling_kernel_size.value, backend=backend))
         # Then we flatten the output and add a fully connected layer
         nodes.append(Flatten(start_dim=1, backend=backend))
 

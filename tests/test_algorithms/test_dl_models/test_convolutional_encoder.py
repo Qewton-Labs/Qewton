@@ -8,6 +8,7 @@ try:
 except (ImportError, OSError):
     HAS_TORCH = False
 
+from qewton.backends import resolve_backend
 from qewton.algorithms.dl_models.convolutions.encoding import ConvolutionalEncoder
 from qewton.algorithms.building_blocks.activation_functions import ReLU, Tanh
 from qewton.backends.base import DeepLearningBackend
@@ -28,7 +29,7 @@ class Values(Node):
     """A node providing a fixed value."""
 
     def __init__(self, value):
-        super().__init__(name="values")
+        super().__init__(name="values", backend=resolve_backend(value))
         self.value = value
         self._output_ports = [
             OutputPort(DataConfiguration.of_value(value), node=self, name="out")

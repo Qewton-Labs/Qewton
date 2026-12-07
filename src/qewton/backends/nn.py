@@ -43,6 +43,17 @@ class NNBackend(Backend[TensorType], protocol=True):
 
     # endregion
 
+    # region: layers
+
+    @staticmethod
+    @abstractmethod
+    def linear(x: Any, weight: Any, bias: Any = None, /) -> TensorType:
+        """`x @ weight + bias` in one operation where the library has one
+        (e.g. `addmm`): `x` of shape (..., in), `weight` (..., in, out),
+        `bias` (..., out) or None; leading axes broadcast as in NumPy."""
+
+    # endregion
+
     # region: convolutional properties
     @staticmethod
     @abstractmethod
@@ -175,8 +186,12 @@ class NNBackend(Backend[TensorType], protocol=True):
         training: bool = False,
         momentum: float = 0.1,
         eps: float = 1e-5,
-    ) -> TensorType:
-        pass
+    ) -> tuple[TensorType, TensorType, TensorType]:
+        """Batch normalization of `x` (batch, features, ...) as torch's
+        `batch_norm`. Returns the output and the running mean and variance
+        after it: in training updated with the batch's statistics (unbiased
+        variance) by `momentum`, else the given ones. The given statistics
+        are not changed."""
 
     @staticmethod
     @abstractmethod
@@ -189,8 +204,12 @@ class NNBackend(Backend[TensorType], protocol=True):
         training: bool = False,
         momentum: float = 0.1,
         eps: float = 1e-5,
-    ) -> TensorType:
-        pass
+    ) -> tuple[TensorType, TensorType, TensorType]:
+        """Batch normalization of `x` (batch, features, ...) as torch's
+        `batch_norm`. Returns the output and the running mean and variance
+        after it: in training updated with the batch's statistics (unbiased
+        variance) by `momentum`, else the given ones. The given statistics
+        are not changed."""
 
     @staticmethod
     @abstractmethod
@@ -203,8 +222,12 @@ class NNBackend(Backend[TensorType], protocol=True):
         training: bool = False,
         momentum: float = 0.1,
         eps: float = 1e-5,
-    ) -> TensorType:
-        pass
+    ) -> tuple[TensorType, TensorType, TensorType]:
+        """Batch normalization of `x` (batch, features, ...) as torch's
+        `batch_norm`. Returns the output and the running mean and variance
+        after it: in training updated with the batch's statistics (unbiased
+        variance) by `momentum`, else the given ones. The given statistics
+        are not changed."""
 
     @staticmethod
     @abstractmethod

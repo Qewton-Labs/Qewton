@@ -288,7 +288,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         valid_points = points[valid]
         valid_idx = self.backend.math.arange(0, len(valid_points), device=device)
         idx = self.backend.random.choice(valid_idx, shape=(n_points, 1), device=device)
-        return self._transfer(valid_points[idx], target_device)
+        return self._moved_to(valid_points[idx], target_device)
 
     def sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
@@ -308,7 +308,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         )
         point_count = len(points)
         if n_points <= point_count:
-            return self._transfer(points[:n_points], target_device)
+            return self._moved_to(points[:n_points], target_device)
 
         reps = n_points // point_count
         rem = n_points % point_count
@@ -318,17 +318,18 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         extra_idx = self.backend.random.permutation(point_count, device=device)[:rem]
         extra = points[extra_idx]
 
-        return self._transfer(self.backend.math.vstack([base, extra]), target_device)
+        return self._moved_to(self.backend.math.vstack([base, extra]), target_device)
 
     def contains(self, points):
         points_device = self._device_of(points)
-        points = self._transfer(points, self.device)
-        point_check = self.backend.math.zeros(
-            (len(points), 1), dtype=Bool, device=self.device
-        )
-        for i, p in enumerate(points):
-            point_check[i] = p in self.discretization_points
-        return self._transfer(point_check, points_device, warn=False)
+        points = self._moved_to(points, self.device)
+        # a point is contained if all its coordinates equal those of one
+        # discretization point
+        math = self.backend.math
+        known = self.discretization_points.reshape(-1, points.shape[-1])
+        equal = math.all(points[:, None, :] == known[None, :, :], axis=2)
+        point_check = math.any(equal, axis=1)[:, None]
+        return self._moved_to(point_check, points_device, warn=False)
 
     def create_boundary(self):
         raise NotImplementedError("Boundary of a point grid currently not implemented.")

@@ -1,6 +1,7 @@
 from typing import Annotated, Literal, Generic
 
 from qewton.algorithms.building_blocks.parameters import ParameterNode
+from qewton.algorithms.building_blocks.state import StateNode
 from qewton.backends import TensorType, DeepLearningBackend
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.axes import (
@@ -21,7 +22,7 @@ from qewton.config.saving.saving import Serializer
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.graphs import Graph
-from qewton.graphs.nodes import Node, NodeState
+from qewton.graphs.nodes import Node, NodeState, Updates
 from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.backends.selection import backend_or_in_use
@@ -446,7 +447,7 @@ class DoubleConv(GraphNode, Generic[TensorType]):
             backend=backend,
         )
         self.batch_norm1 = BatchNorm(
-            num_features=self.out_channels.current_value, dim=dim
+            num_features=self.out_channels.current_value, dim=dim, backend=backend
         )
         self.activation1 = self.activation.current_value(
             name="Activation 1", backend=backend
@@ -463,7 +464,7 @@ class DoubleConv(GraphNode, Generic[TensorType]):
             backend=backend,
         )
         self.batch_norm2 = BatchNorm(
-            num_features=self.out_channels.current_value, dim=dim
+            num_features=self.out_channels.current_value, dim=dim, backend=backend
         )
         self.activation2 = self.activation.current_value(
             name="Activation 2", backend=backend
@@ -1034,12 +1035,12 @@ class FunctionalBatchNorm(Node[TensorType]):
             Defaults to the backend in use.
     """
 
-    @property
-    def properties(self) -> frozenset[NodeProperty]:
-        """`STATEFUL`, and `REPLAYABLE` outside training only: in training,
-        a run updates the running statistics."""
-        replayable = set() if self.training else {NodeProperty.REPLAYABLE}
-        return frozenset({NodeProperty.TRACEABLE, NodeProperty.STATEFUL, *replayable})
+    #: `STATEFUL`: in training a run gives new running statistics (outputs
+    #: 1 and 2, the new values of the StateNodes at `running_mean` and
+    #: `running_var`); replayable, since they are explicit inputs.
+    properties = frozenset(
+        {NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL}
+    )
 
     def __init__(
         self,
@@ -1099,7 +1100,11 @@ class FunctionalBatchNorm(Node[TensorType]):
         running_var: Annotated[TensorType, parameter_data_config],
         weight: Annotated[TensorType, parameter_data_config] = None,  # type: ignore
         bias: Annotated[TensorType, parameter_data_config] = None,  # type: ignore
-    ) -> Annotated[TensorType, data_config]:
+    ) -> tuple[
+        Annotated[TensorType, data_config],
+        Annotated[TensorType, parameter_data_config, Updates("running_mean")],
+        Annotated[TensorType, parameter_data_config, Updates("running_var")],
+    ]:
         return self.batch_norm_fn(
             x,
             running_mean=running_mean,
@@ -1169,8 +1174,6 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         )
         self._graph.setup(plan=False)
         self.set_state(NodeState.UNINITIALIZED)  # first setup is only a placeholder
-        self.running_mean.fix_node_state()  # no automatic gradient tracking
-        self.running_var.fix_node_state()
         self.input = self.input_ports[0]
         self.output = self.output_ports[0]
 
@@ -1178,8 +1181,14 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         self.set_state(NodeState.UNINITIALIZED)
         return super().reset()
 
-    def _build_graph(self, backend: type[DeepLearningBackend] | None = None):
-        # Build all the nodes and the graph:
+    def _build_graph(
+        self,
+        backend: type[DeepLearningBackend] | None = None,
+        weight_node: ParameterNode | None = None,
+        bias_node: ParameterNode | None = None,
+    ):
+        """The inner graph, with new nodes; `weight_node` and `bias_node` are
+        used instead of new ones if given."""
         backend = backend_or_in_use(backend)
         graph = Graph()
         self.functional_batch_norm = FunctionalBatchNorm(
@@ -1188,15 +1197,13 @@ class BatchNorm(GraphNode, Generic[TensorType]):
             eps=self.eps,
             backend=backend,
         )
-        self.running_mean = ParameterNode(
-            (self.num_features.current_value,),
-            initial_value=backend.math.zeros((self.num_features.current_value,)),
+        self.running_mean = StateNode(
+            backend.math.zeros((self.num_features.current_value,)),
             name="running_mean",
             backend=backend,
         )
-        self.running_var = ParameterNode(
-            (self.num_features.current_value,),
-            initial_value=backend.math.ones((self.num_features.current_value,)),
+        self.running_var = StateNode(
+            backend.math.ones((self.num_features.current_value,)),
             name="running_var",
             backend=backend,
         )
@@ -1205,7 +1212,7 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         graph.connect(self.running_var, self.functional_batch_norm.input_ports[2])
         # Add optional arguments
         if self.weight:
-            self.weight_node = ParameterNode(
+            self.weight_node = weight_node or ParameterNode(
                 (self.num_features.current_value,),
                 initial_value=backend.math.ones((self.num_features.current_value,)),
                 name="weight",
@@ -1213,7 +1220,7 @@ class BatchNorm(GraphNode, Generic[TensorType]):
             )
             graph.connect(self.weight_node, self.functional_batch_norm.input_ports[3])
         if self.bias:
-            self.bias_node = ParameterNode(
+            self.bias_node = bias_node or ParameterNode(
                 (self.num_features.current_value,),
                 initial_value=backend.math.zeros((self.num_features.current_value,)),
                 name="bias",
@@ -1223,19 +1230,43 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         return graph
 
     def build(self) -> None:
-        new_graph = self._build_graph(self.backend)  # type: ignore
+        self.build_with()
+
+    def build_with(
+        self, weight_node: ParameterNode | None = None, bias_node: ParameterNode | None = None
+    ) -> None:
+        """Builds the inner graph anew, see :meth:`_build_graph`."""
+        new_graph = self._build_graph(self.backend, weight_node, bias_node)  # type: ignore
         self.setup_graph(
             new_graph,
             input_ports=[self.functional_batch_norm.input_ports[0]],
             output_ports=[self.functional_batch_norm.output_ports[0]],
         )
-        self.running_mean.fix_node_state()  # no automatic gradient tracking
-        self.running_var.fix_node_state()
         self.input = self.input_ports[0]
         self.output = self.output_ports[0]
 
     def forward(self, x):
         return super().forward(x)
+
+    def upgrade(self, version: int) -> None:
+        """See :meth:`~qewton.graphs.nodes.Node.upgrade`; files of versions 1
+        and 2 hold the running statistics in ParameterNodes and a
+        normalization without their new values as outputs, so the inner graph
+        is built anew, with StateNodes holding the loaded statistics and the
+        loaded weight and bias.
+
+        Args:
+            version: The format version of the file.
+        """
+        if version < 3 and isinstance(self.running_mean, ParameterNode):
+            mean, var = self.running_mean.forward(), self.running_var.forward()
+            self.build_with(
+                weight_node=getattr(self, "weight_node", None),
+                bias_node=getattr(self, "bias_node", None),
+            )
+            self.running_mean.assign(self.backend.param.requires_grad(mean, False))
+            self.running_var.assign(self.backend.param.requires_grad(var, False))
+        super().upgrade(version)
 
 
 class BatchNorm1D(BatchNorm[TensorType]):

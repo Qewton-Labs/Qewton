@@ -361,7 +361,7 @@ class UNet(GraphNode, Generic[TensorType]):
                     backend=backend,
                 )
             )
-            pooling_list.append(self.pooling_node(self.pooling_kernel_size.value))
+            pooling_list.append(self.pooling_node(self.pooling_kernel_size.value, backend=backend))
             graph.connect(conv_block_list_down[i], pooling_list[i])
 
             # Upsampling step:
@@ -424,7 +424,7 @@ class UNet(GraphNode, Generic[TensorType]):
 
         # The output references the input size, for this add an artificial
         # identity node:
-        id_node = Identity()
+        id_node = Identity(backend=backend)
         graph.connect(id_node, conv_block_list_down[0])
 
         graph.connect(id_node, shape_node_list[0])

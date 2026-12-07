@@ -78,7 +78,9 @@ def read_markers_from_file(
                     m == default_cell_tags for m in markers
                 ), f"Default marker {default_cell_tags} tag found in the mesh \
                     data. This can lead to unexpected behavior."
-                cell_markers[marker_counter : marker_counter + len(markers)] = markers
+                cell_markers = backend.math.set_at(
+                    cell_markers, slice(marker_counter, marker_counter + len(markers)), markers
+                )
                 marker_counter += len(markers)
             # Facets marker:
             elif block.type == face_key:

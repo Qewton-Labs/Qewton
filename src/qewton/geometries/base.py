@@ -158,7 +158,7 @@ class Geometry(Serializable, Generic[TensorType]):
         """
         return self.backend.to(data, device)
 
-    def _transfer(self, data, device: Device | str, warn: bool = True):
+    def _moved_to(self, data, device: Device | str, warn: bool = True):
         """`data` (e.g. points or a result) moved to `device`.
 
         Used by discrete geometries, which compute on their own device: points

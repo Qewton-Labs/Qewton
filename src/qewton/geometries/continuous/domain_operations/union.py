@@ -121,7 +121,7 @@ class UnionBoundaryDomain(ContinuousBoundaryGeometry[TensorType]):
         # via a normal test
         overlap_points = self.backend.math.ones_like(on_both, dtype=Bool)
         if self.backend.math.any(on_both):
-            index_tensor = on_both.copy().flatten()
+            index_tensor = on_both.flatten()
 
             normals_a = self.geometry.geometry_a.boundary.normal(points[index_tensor])
             normals_b = self.geometry.geometry_b.boundary.normal(points[index_tensor])
@@ -130,7 +130,7 @@ class UnionBoundaryDomain(ContinuousBoundaryGeometry[TensorType]):
                 self.backend.math.sum(normals_a * normals_b, axis=-1, keepdims=True)
                 >= self.overlap_tol
             )
-            overlap_points[index_tensor] = inner_product_ok
+            overlap_points = self.backend.math.set_at(overlap_points, index_tensor, inner_product_ok)
 
         default_check = self.backend.math.logical_or(
             on_a_part, self.backend.math.logical_or(on_b_part, on_both)

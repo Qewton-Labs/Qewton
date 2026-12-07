@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from qewton.backends.base import ComputingBackend
 from qewton.backends.grad import DifferentiationMode
 from qewton.config import dtypes as qd
 from qewton.graphs.node_properties import NodeProperty
@@ -32,12 +33,16 @@ class Step:
         outputs: For each output port of the node, the place of its value.
         owner: The node of the graph the step belongs to: the node itself,
             or the outermost GraphNode containing it.
+        states: For each output carrying the new value of a state (see
+            :class:`~qewton.graphs.nodes.Updates`), its place and the
+            StateNode it updates.
     """
 
     node: Node
     sources: tuple[Place, ...]
     outputs: tuple[Place, ...]
     owner: Node
+    states: tuple[tuple[Place, Node], ...] = field(default=(), kw_only=True)
 
 
 @dataclass(frozen=True, eq=False)
@@ -61,15 +66,46 @@ class DerivativeStep(Step):
     differentiation: DifferentiationMode
 
 
+@dataclass(frozen=True, eq=False)
+class Region:
+    """Consecutive steps of a plan that run together: compiled as one
+    function by their backend if every node is `TRACEABLE`, else one by one.
+
+    Attributes:
+        steps: The steps in order.
+        compiled: Whether the steps run as one compiled function.
+        backend: The backend that compiles them (None if not compiled).
+        reads: The places the steps read that are computed before the
+            region, including those derivatives read when they evaluate
+            their paths again.
+        writes: The places the steps compute, in order.
+        differentiated: Whether values of the region are differentiated
+            with respect to values (by a derivative step in it, or because
+            its steps are on the path of one, or a node in it differentiates
+            its inputs), so its derivatives are differentiated again in
+            training.
+    """
+
+    steps: tuple[Step, ...]
+    compiled: bool
+    backend: type | None
+    reads: tuple[Place, ...]
+    writes: tuple[Place, ...]
+    differentiated: bool
+
+
 class Plan:
     """The evaluation steps of a graph in order, the inner graphs of its
     GraphNodes inserted at their places.
 
     A plan evaluates its steps as a function of given values: it reads them,
-    computes the outputs of every step and returns all values, without
+    computes the outputs of every step and returns the values, without
     storing anything in the graph or its nodes. Places that are
     differentiated with respect to (`tracked`) are prepared by the backend
-    once their value is there.
+    once their value is there. The steps are grouped into regions
+    (`regions`); in a compiled evaluation a region of traceable steps runs
+    as one function compiled by its backend, which returns only the values
+    read after it and those to keep.
 
     Args:
         steps: The steps in the order they are run.
@@ -80,6 +116,29 @@ class Plan:
     def __init__(self, steps: Iterable[Step], tracked: Mapping[Place, type] | None = None) -> None:
         self.steps: tuple[Step, ...] = tuple(steps)
         self.tracked: dict[Place, type] = dict(tracked or {})
+        self._regions: list[Region] | None = None
+        self._read_after: list[frozenset[Place]] | None = None
+        self._compiled: dict[tuple[int, EvaluationPhase, tuple[Place, ...]], Callable] = {}
+
+    @property
+    def regions(self) -> list[Region]:
+        """The steps grouped into regions, in order: maximal runs of
+        `TRACEABLE` steps (compiled) and the other steps between them."""
+        if self._regions is None:
+            self._regions = _regions_of(self.steps)
+            read: set[Place] = set()
+            read_after = []
+            for region in reversed(self._regions):
+                read_after.append(frozenset(read))
+                read.update(region.reads)
+            self._read_after = read_after[::-1]
+        return self._regions
+
+    @property
+    def state_updates(self) -> dict[Node, Place]:
+        """For each StateNode the steps change, the place of its last new
+        value: assigned to it after a run."""
+        return {state: place for step in self.steps for place, state in step.states}
 
     def of(self, owners: set[Node]) -> Plan:
         """The steps that belong to `owners`, in order."""
@@ -105,6 +164,8 @@ class Plan:
         given: Mapping[Place, Any],
         mode: EvaluationPhase,
         on_node_done: Callable[[Node, dict[Place, Any]], None] | None = None,
+        compiled: bool = False,
+        keep: Iterable[Place] | None = None,
     ) -> dict[Place, Any]:
         """Run the steps on the given values.
 
@@ -113,20 +174,74 @@ class Plan:
                 of a graph or of the last run.
             mode: The evaluation phase every node is set to.
             on_node_done: Called with each owner and the values so far after
-                the owner's last step.
+                the owner's last step; the steps then run one by one.
+            compiled: Whether regions of traceable steps run as functions
+                compiled by their backend.
+            keep: In a compiled evaluation, the places whose values are
+                returned besides those read by later steps; None returns all.
 
         Returns:
-            dict: `given` and the value of every output of the steps.
+            dict: `given` and the value of every output of the steps; in a
+                compiled evaluation with `keep`, without the outputs of
+                compiled regions that are neither read later nor kept.
         """
         values = dict(given)
         for place in self.tracked.keys() & values.keys():
             values[place] = self.tracked[place].grad.track(values[place])
-        last_step = {id(step.owner): index for index, step in enumerate(self.steps)}
-        for index, step in enumerate(self.steps):
-            self._run(step, values, mode, replaying=False)
-            if on_node_done is not None and last_step[id(step.owner)] == index:
-                on_node_done(step.owner, values)
+        if on_node_done is not None or not compiled:
+            last_step = {id(step.owner): index for index, step in enumerate(self.steps)}
+            for index, step in enumerate(self.steps):
+                self._run(step, values, mode, replaying=False)
+                if on_node_done is not None and last_step[id(step.owner)] == index:
+                    on_node_done(step.owner, values)
+            return values
+        kept = None if keep is None else frozenset(keep) | frozenset(self.state_updates.values())
+        for index, region in enumerate(self.regions):
+            if not region.compiled:
+                for step in region.steps:
+                    self._run(step, values, mode, replaying=False)
+                continue
+            if kept is None:
+                returned = region.writes
+            else:
+                needed = self._read_after[index] | kept
+                returned = tuple(place for place in region.writes if place in needed)
+            function = self._compiled_function(index, region, mode, returned)
+            outputs = function([value_at(values, place) for place in region.reads])
+            for place in region.writes:
+                values.pop(place, None)  # no value of an earlier run stays
+            values.update(zip(returned, outputs))
         return values
+
+    def unkept(self, keep: Iterable[Place]) -> frozenset[Place]:
+        """The places a compiled evaluation with `keep` returns no value for:
+        outputs of compiled regions that are neither read later nor kept."""
+        kept = frozenset(keep) | frozenset(self.state_updates.values())
+        return frozenset(
+            place
+            for index, region in enumerate(self.regions)
+            if region.compiled
+            for place in region.writes
+            if place not in self._read_after[index] and place not in kept
+        )
+
+    def _compiled_function(
+        self, index: int, region: Region, mode: EvaluationPhase, returned: tuple[Place, ...]
+    ) -> Callable[[list], list]:
+        """The region as a function from the values it reads to those it
+        returns, compiled by its backend once per evaluation phase and
+        returned places."""
+        key = (index, mode, returned)
+        if key not in self._compiled:
+
+            def run(inputs: list) -> list:
+                local = dict(zip(region.reads, inputs))
+                for step in region.steps:
+                    self._run(step, local, mode, replaying=False)
+                return [local[place] for place in returned]
+
+            self._compiled[key] = region.backend.compile(run, region.differentiated)
+        return self._compiled[key]
 
     def replay(self, values: dict[Place, Any], mode: EvaluationPhase) -> dict[Place, Any]:
         """Run the steps again on `values` (changed in place) as a function of
@@ -170,6 +285,74 @@ def _differentiate(step: DerivativeStep, values: dict[Place, Any], mode: Evaluat
     )
 
 
+def _regions_of(steps: tuple[Step, ...]) -> list[Region]:
+    """The regions of `steps`. Steps without inputs (e.g. of parameters)
+    come first and are never compiled: their values change between runs
+    without any input changing, so they are inputs of compiled regions,
+    not constants of them."""
+    sourceless = [step for step in steps if _sourceless(step)]
+    groups: list[list[Step]] = [sourceless] if sourceless else []
+    for step in steps:
+        if _sourceless(step):
+            continue
+        if groups and _compilable(groups[-1][0]) == _compilable(step):
+            groups[-1].append(step)
+        else:
+            groups.append([step])
+    differentiated = _differentiated_steps(steps)
+    return [_region(tuple(group), differentiated) for group in groups]
+
+
+def _sourceless(step: Step) -> bool:
+    return not step.sources and not isinstance(step, DerivativeStep)
+
+
+def _compilable(step: Step) -> bool:
+    return NodeProperty.TRACEABLE in step.node.properties and not _sourceless(step)
+
+
+def _differentiated_steps(steps: tuple[Step, ...]) -> set[int]:
+    """The ids of the steps whose values are differentiated with respect to
+    values: derivative steps, the steps on their paths and the steps of
+    nodes differentiating their inputs."""
+    ids = set()
+    for step in steps:
+        if isinstance(step, DerivativeStep):
+            ids.add(id(step))
+            ids.update(id(path_step) for path_step in step.path.steps)
+        elif NodeProperty.DIFFERENTIATES_INPUTS in step.node.properties:
+            ids.add(id(step))
+    return ids
+
+
+def _region(steps: tuple[Step, ...], differentiated: set[int]) -> Region:
+    backends = {step.node.backend for step in steps if issubclass(step.node.backend, ComputingBackend)}
+    # compiled: traceable steps with inputs, of one backend
+    compiled = _compilable(steps[0]) and len(backends) == 1
+    writes = tuple(place for step in steps for place in step.outputs)
+    written = set(writes)
+    reads = {place: None for step in steps for place in _places_read(step) if place not in written}
+    return Region(
+        steps,
+        compiled,
+        next(iter(backends)) if compiled else None,
+        tuple(reads),
+        writes,
+        differentiated=any(id(step) in differentiated for step in steps),
+    )
+
+
+def _places_read(step: Step) -> list[Place]:
+    """The places `step` reads, and for a derivative those its path reads
+    when it is evaluated again."""
+    places = list(step.sources)
+    if isinstance(step, DerivativeStep):
+        places += [step.x, step.u]
+        for path_step in step.path.steps:
+            places += _places_read(path_step)
+    return places
+
+
 def value_at(values: Mapping[Place, Any], place: Place) -> Any:
     """The value of `place`; an unconnected input gives its default."""
     if place in values:
@@ -198,7 +381,9 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
 
     planned: list[Step] = []
     tracked: dict[Place, type] = {}
+    latest: dict[Place, Place] = {}  # place of a StateNode -> its latest value
     for step in steps:
+        step = _with_states(step, latest)
         node = step.node
         if NodeProperty.DIFFERENTIATES_INPUTS in node.properties:
             _check_differentiates_values(node)
@@ -208,6 +393,31 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
             tracked[step.x] = node.backend
         planned.append(step)
     return Plan(planned, tracked)
+
+
+def _with_states(step: Step, latest: dict[Place, Place]) -> Step:
+    """`step` reading the latest value of every state it reads, with the
+    states its outputs update (`latest` is updated)."""
+    from qewton.algorithms.building_blocks.state import StateNode
+
+    sources = tuple(latest.get(place, place) for place in step.sources)
+    by_input = {port.name: place for port, place in zip(step.node.input_ports, step.sources)}
+    states = []
+    for port, place in zip(step.node.output_ports, step.outputs):
+        name = port.updates
+        if name is None:
+            continue
+        state_place = by_input.get(name)
+        if state_place is None or not isinstance(state_place[1].node, StateNode):
+            raise ValueError(
+                f"{port.name} of {step.node.name} updates {name!r}, which must be connected "
+                f"to a StateNode."
+            )
+        latest[state_place] = place
+        states.append((place, state_place[1].node))
+    if sources == step.sources and not states:
+        return step
+    return Step(step.node, sources, step.outputs, step.owner, states=tuple(states))
 
 
 def _derivative_step(step: Step, earlier: Plan, config_of: Callable[[Place], Any]) -> DerivativeStep:

@@ -192,6 +192,12 @@ class GraphNode(Node[TensorType]):
         return self._graph
 
     @property
+    def runs_inner_steps(self) -> bool:
+        """Whether a graph containing this node runs the steps of the inner
+        graph in its place (True), or this node as one step."""
+        return True
+
+    @property
     def properties(self) -> frozenset[NodeProperty]:
         """The properties the inner nodes give this node (see
         :meth:`NodeProperty.of_container`)."""
@@ -211,6 +217,14 @@ class GraphNode(Node[TensorType]):
         for node in self._graph.nodes:
             hp_list.extend(node.hyperparameters)
         return hp_list
+
+    @property
+    def state_nodes(self) -> list:
+        """The StateNodes of the inner graph, at any depth."""
+        found = []
+        for node in self._graph.nodes:
+            found.extend(n for n in node.state_nodes if n not in found)
+        return found
 
     @property
     def trainable_parameters(self) -> _TrainableParameterBase:
@@ -241,7 +255,8 @@ class GraphNode(Node[TensorType]):
         Subclasses override this method only to declare the data
         configurations of their ports with ``typing.Annotated``; the body
         stays ``return super().forward(...)``. Inside a graph, the steps of
-        the inner graph run in place of this node instead.
+        the inner graph run in place of this node instead (see
+        :attr:`runs_inner_steps`).
 
         Args:
             *args: The values of the input ports, in order.
@@ -388,6 +403,47 @@ class GraphNode(Node[TensorType]):
         for node in self._graph.nodes:
             total_bytes += node.memory_consumption
         return total_bytes
+
+
+class FusedGraphNode(GraphNode):
+    """A GraphNode with a fused implementation that computes the same as its
+    inner graph, e.g. an affine map as one matrix product with bias
+    (`addmm`) instead of a product and a sum.
+
+    The inner graph is the node's decomposition: it is matched, shown and
+    saved like that of every GraphNode. Runs use the fused implementation
+    (:meth:`fused_forward`), as one step inside a graph; with `fused` set to
+    False they run the inner graph, e.g. to look at its intermediate values.
+    Each subclass is tested to compute the same both ways.
+
+    Attributes:
+        fused (bool): Whether runs use the fused implementation. Defaults to
+            True. A graph containing the node follows a change once it plans
+            anew (:meth:`Graph.setup`); until then it computes the same values
+            the other way.
+    """
+
+    fused: bool = True
+
+    @property
+    def runs_inner_steps(self) -> bool:
+        return not self.fused
+
+    def forward(self, *args, **kwargs):
+        """The fused implementation if `fused`, else the inner graph (see
+        :meth:`GraphNode.forward`)."""
+        if self.fused:
+            return self.fused_forward(*args, **kwargs)
+        return super().forward(*args, **kwargs)
+
+    def fused_forward(self, *args, **kwargs):
+        """The outputs computed at once from the inputs, equal to those of
+        the inner graph.
+
+        Raises:
+            NotImplementedError: Always; subclasses implement it.
+        """
+        raise NotImplementedError(f"{type(self).__name__} declares no fused implementation.")
 
 
 class FromFunctionNode(GraphNode):

@@ -49,6 +49,21 @@ class DataSet(ABC, Serializable):
         """
         pass
 
+    def placed_indices(self, order):
+        """The indices `order` placed where :meth:`get_batch` gathers with
+        them fastest, e.g. on the device of the data. Slices of the result
+        are valid indices of :meth:`get_batch`; a loader places the order of
+        its samples once per epoch instead of once per batch.
+
+        Args:
+            order (np.ndarray): Indices of samples.
+
+        Returns:
+            The indices in the form :meth:`get_batch` takes; `order` itself
+                unless overridden.
+        """
+        return order
+
     @abstractmethod
     def get_continuous_batch(self, start_idx, end_idx) -> list[Any]:
         """Retrieve a continuous slice of data.

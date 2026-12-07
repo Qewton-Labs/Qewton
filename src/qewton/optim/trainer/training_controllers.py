@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any, Callable
 import time
@@ -195,6 +196,7 @@ class OptimizationPhase:
         self.optimizer_args = optimizer_args if optimizer_args is not None else {}
         self.lr_scheduler = lr_scheduler
         self.parameters: _TrainableParameterBase
+        self.state_nodes: list = []
 
     def get_hyperparameter(self) -> set[HyperParameter]:
         """Return the set of HyperParameter instances referenced by this phase.
@@ -230,6 +232,7 @@ class OptimizationPhase:
             trainer (Trainer): Trainer instance used to configure the optimizer.
         """
         self.parameters = trainer.trainable_parameters
+        self.state_nodes = trainer.state_nodes
         self.optimizer_obj = self.optimizer(
             self.parameters.values(), self.lr.value, **self.optimizer_args
         )
@@ -240,7 +243,9 @@ class OptimizationPhase:
         self, eval_function: Callable, step_idx: int, train_state: TrainerState
     ):
         """Execute one optimization step: the backend differentiates the
-        training losses as a function of the parameter values.
+        training losses as a function of the parameter values; the values
+        after the step become the nodes' parameters, the states after it
+        those of the StateNodes.
 
         Args:
             eval_function (Callable): Evaluates the training losses into
@@ -249,14 +254,28 @@ class OptimizationPhase:
             train_state (TrainerState): Shared training state.
         """
 
-        def losses_of(values: list) -> dict[str, Any]:
-            with self.parameters.bound(values):
+        def losses_of(values: list, states: list) -> tuple[dict[str, Any], list]:
+            with self.parameters.bound(values), ExitStack() as bound_states:
+                for node, state in zip(self.state_nodes, states):
+                    bound_states.enter_context(node.bound_to(state))
                 eval_function(step_idx)
+                new_states = [node.value for node in self.state_nodes]
             losses = train_state.losses[EvaluationPhase.TRAIN]
-            return {name: loss for name, loss in losses.items() if loss is not None}
+            return {name: loss for name, loss in losses.items() if loss is not None}, new_states
 
         optim = self.optimizer.backend.optim
-        losses = optim.optimization_step(self.optimizer_obj, self.parameters.values(), losses_of)
+        losses, values, states = optim.optimization_step(
+            self.optimizer_obj,
+            self.parameters.values(),
+            [node.value for node in self.state_nodes],
+            losses_of,
+        )
+        self.parameters.assign(values)
+        for node, state in zip(self.state_nodes, states):
+            node.assign(state)
+        # the step's losses, not those of a run inside the backend's
+        # differentiation (JAX traces them)
+        train_state.losses[EvaluationPhase.TRAIN].update(losses)
         train_state.total_train_loss = _as_float(sum(losses.values()))
         if self.lr_scheduler is not None:
             optim.scheduler_step(self.lr_scheduler_obj)
