@@ -12,7 +12,7 @@ import numpy as np  # noqa: E402
 # Float64 (the dtypes of the library include it) needs x64 in JAX.
 jax.config.update("jax_enable_x64", True)
 
-from qewton.backends.base import DeepLearningBackend  # noqa: E402
+from qewton.backends.base import DeepLearningBackend, _checked_outputs  # noqa: E402
 from qewton.backends.jax.device import get_jax_device, qewton_device  # noqa: E402
 from qewton.backends.jax.dtypes import DTYPES  # noqa: E402
 from qewton.backends.jax.grad import JaxGradBackend  # noqa: E402
@@ -132,6 +132,18 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
         any order. Inputs that are no arrays (e.g. strings, numbers of
         Python) are static: the function is traced again for other values."""
         return _Jitted(function)
+
+    @classmethod
+    def _numpy_call(cls, f, args, results) -> tuple:
+        """`jax.pure_callback`: runs in jitted and differentiated code
+        (sequentially under `vmap`)."""
+        shapes = tuple(jax.ShapeDtypeStruct(tuple(shape), DTYPES.native(dtype)) for shape, dtype in results)
+
+        def on_host(*arrays):
+            outputs = _checked_outputs(f(*[np.asarray(a) for a in arrays]), results)
+            return tuple(output.astype(spec.dtype) for output, spec in zip(outputs, shapes))
+
+        return tuple(jax.pure_callback(on_host, shapes, *args, vmap_method="sequential"))
 
     @classmethod
     def apply_float32_precision(cls, precision: Float32Precision) -> None:

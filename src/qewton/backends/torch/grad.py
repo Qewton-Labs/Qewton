@@ -26,6 +26,10 @@ class TorchGradBackend(GradBackend[torch.Tensor]):
         return torch.func.jvp(f, (x,), (tangent,))
 
     @staticmethod
+    def custom_vjp(f: Callable, vjp: Callable) -> Callable:
+        return lambda *inputs: _WithRule.apply(f, vjp, *inputs)
+
+    @staticmethod
     def track(x: torch.Tensor) -> torch.Tensor:
         if not x.requires_grad:
             x.requires_grad_(True)
@@ -49,3 +53,37 @@ def _autograd(u: torch.Tensor, x: torch.Tensor, cotangent: torch.Tensor) -> torc
         return torch.zeros_like(x)
     result = torch.autograd.grad(u, x, cotangent, create_graph=True, retain_graph=True, allow_unused=True)[0]
     return torch.zeros_like(x) if result is None else result
+
+
+#: Marks an input of `_WithRule` kept among the saved tensors.
+_SAVED = object()
+
+
+class _WithRule(torch.autograd.Function):
+    """A function with its own derivative rule (`custom_vjp`); the rule runs
+    on the saved inputs and outputs, so autograd differentiates it again."""
+
+    @staticmethod
+    def forward(f, vjp, *inputs):
+        return f(*inputs)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        _, vjp, *values = inputs
+        outputs = output if isinstance(output, tuple) else (output,)
+        tensors = [v for v in values if isinstance(v, torch.Tensor)]
+        ctx.save_for_backward(*tensors, *outputs)
+        ctx.vjp = vjp
+        ctx.values = [_SAVED if isinstance(v, torch.Tensor) else v for v in values]
+        ctx.single = not isinstance(output, tuple)
+
+    @staticmethod
+    def backward(ctx, *cotangents):
+        saved = list(ctx.saved_tensors)
+        inputs = tuple(saved.pop(0) if v is _SAVED else v for v in ctx.values)
+        outputs, given = (saved[0], cotangents[0]) if ctx.single else (tuple(saved), cotangents)
+        grads = ctx.vjp(inputs, outputs, given)
+        return (None, None, *(
+            None if not isinstance(x, torch.Tensor) or not x.is_floating_point() and not x.is_complex() else g
+            for x, g in zip(inputs, grads)
+        ))

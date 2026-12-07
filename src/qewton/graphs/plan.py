@@ -432,6 +432,7 @@ def _derivative_step(step: Step, earlier: Plan, config_of: Callable[[Place], Any
         )
     _check_floating(node, config_of(x))
     mode = node.resolved_mode(_components(config_of(x)), _components(config_of(u)))
+    mode = _reverse_if_needed(node, path, mode)
     if node.backend.grad.replays(mode):
         fixed = [s.node.name for s in path.steps if NodeProperty.REPLAYABLE not in s.node.properties]
         if fixed:
@@ -441,6 +442,25 @@ def _derivative_step(step: Step, earlier: Plan, config_of: Callable[[Place], Any
             )
     return DerivativeStep(step.node, step.sources, step.outputs, step.owner,
                           x=x, u=u, path=path, differentiation=mode)
+
+
+def _reverse_if_needed(node: Node, path: Plan, mode: DifferentiationMode) -> DifferentiationMode:
+    """`mode`, or its reverse counterpart in `AUTO` mode if a step on the
+    path is `REVERSE_ONLY`.
+
+    Raises:
+        ValueError: If the node's own mode runs forwards through such a step.
+    """
+    reverse = (DifferentiationMode.REVERSE, DifferentiationMode.REVERSE_OVER_REVERSE)
+    reverse_only = [s.node.name for s in path.steps if NodeProperty.REVERSE_ONLY in s.node.properties]
+    if not reverse_only or mode in reverse:
+        return mode
+    if node.differentiation is DifferentiationMode.AUTO:
+        return reverse[node.order - 1]
+    raise ValueError(
+        f"{node.name} differentiates in {mode.name} mode, but {reverse_only} have derivative rules "
+        "for reverse mode only; use a reverse mode or AUTO."
+    )
 
 
 def _components(config: Any) -> int | None:

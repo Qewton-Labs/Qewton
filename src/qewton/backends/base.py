@@ -5,6 +5,8 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Generic, TypeVar, ClassVar, TYPE_CHECKING, Protocol, Any
 
+import numpy as np
+
 from qewton.backends.dtype_table import DTypeTable
 from qewton.backends.unsupported import Unsupported
 from qewton.config import dtypes as qt_dtypes
@@ -207,6 +209,34 @@ class ComputingBackend(Backend[TensorType]):
         raise NotImplementedError("Compiling is backend dependent.")
 
     @classmethod
+    def numpy_call(cls, f: Callable, args: tuple | list, results: tuple | list) -> tuple:
+        """`f` called on NumPy arrays of `args`, also inside compiled and
+        differentiated code; its outputs as values on the device of the
+        first argument.
+
+        Args:
+            f: Takes NumPy arrays, returns a tuple of arrays (e.g. NumPy,
+                SciPy, FEM packages).
+            args: The values passed as arrays.
+            results: `(shape, dtype)` of every output, a Qewton dtype;
+                outputs are converted to it.
+
+        Raises:
+            ValueError: If an output of `f` has another shape.
+
+        Not differentiable: differentiating through it raises; give `f`
+        a rule with `grad.custom_vjp` (see `NumPyNode`).
+        """
+        return cls._numpy_call(f, args, results)
+
+    @classmethod
+    def _numpy_call(cls, f: Callable, args: tuple | list, results: tuple | list) -> tuple:
+        """`numpy_call` on concrete values, for backends running eagerly."""
+        device = cls.device_of(args[0]) if args else cpu
+        outputs = _checked_outputs(f(*[cls.to_numpy(arg) for arg in args]), results)
+        return tuple(cls.build_tensor(output, dtype, device) for output, (_, dtype) in zip(outputs, results))
+
+    @classmethod
     def dtype_of(cls, data) -> Any:
         """The Qewton dtype (e.g. `Float32`) of `data`.
 
@@ -317,6 +347,11 @@ class DeepLearningBackend(ComputingBackend[TensorType]):
         return super().parts() | {"nn": cls.nn, "grad": cls.grad, "param": cls.param, "optim": cls.optim}
 
     @classmethod
+    def numpy_call(cls, f: Callable, args: tuple | list, results: tuple | list) -> tuple:
+        call = lambda *values: cls._numpy_call(f, values, results)  # noqa: E731
+        return cls.grad.custom_vjp(call, _not_differentiable)(*args)
+
+    @classmethod
     def from_numpy(cls, data, dtype=qt_dtypes.Float32):
         """Converts a numpy array to the standard datatype of this backend.
 
@@ -335,3 +370,24 @@ class DeepLearningBackend(ComputingBackend[TensorType]):
         raise NotImplementedError(
             "The get_device method must be implemented by subclasses of Backend."
         )
+
+
+def _checked_outputs(outputs: Any, results: tuple | list) -> tuple:
+    """The outputs of a function of `numpy_call` as a tuple, checked
+    against `results`."""
+    import numpy as np
+
+    outputs = tuple(np.asarray(output) for output in outputs)
+    if len(outputs) != len(results):
+        raise ValueError(f"The function returned {len(outputs)} outputs, `results` declares {len(results)}.")
+    for i, (output, (shape, _)) in enumerate(zip(outputs, results)):
+        if tuple(output.shape) != tuple(shape):
+            raise ValueError(f"Output {i} of the function has shape {output.shape}, `results` declares {tuple(shape)}.")
+    return outputs
+
+
+def _not_differentiable(inputs, outputs, cotangents):
+    raise ValueError(
+        "A function called with `numpy_call` has no derivative; give it a rule with "
+        "`grad.custom_vjp` (e.g. `NumPyNode.compute_vjp`)."
+    )

@@ -1,12 +1,22 @@
 import importlib.util
+import os
+import sys
 import warnings
 from pathlib import Path
 import torch
 
 # Triton (loaded by torch for compiling, e.g. when the first optimizer is
-# created) crashes the process if TensorFlow's native libraries are loaded
-# before it; loading it with torch keeps both usable in one process.
-if importlib.util.find_spec("triton") is not None:
+# created) and TensorFlow both carry LLVM; Triton's native library binds to
+# TensorFlow's copy if that was loaded first, and the process crashes. Its
+# native library is loaded with its own symbols first (RTLD_DEEPBIND), in
+# any import order.
+if "triton" not in sys.modules and importlib.util.find_spec("triton") is not None:
+    _flags = sys.getdlopenflags()
+    sys.setdlopenflags(_flags | os.RTLD_DEEPBIND)
+    try:
+        import triton._C.libtriton  # noqa: F401
+    finally:
+        sys.setdlopenflags(_flags)
     import triton  # noqa: F401
 
 from qewton.backends.torch.device import get_torch_device
@@ -68,6 +78,13 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
         tf32 = precision is Float32Precision.TF32
         torch.backends.cuda.matmul.allow_tf32 = tf32
         torch.backends.cudnn.allow_tf32 = tf32
+
+    @classmethod
+    @torch.compiler.disable
+    def _numpy_call(cls, f, args, results) -> tuple:
+        """Eager, also inside `torch.compile`, which leaves the call out of
+        the compiled graph instead of translating NumPy code into torch."""
+        return super()._numpy_call(f, args, results)
 
     @classmethod
     def compile(cls, function, differentiated):

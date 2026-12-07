@@ -2,6 +2,8 @@ from collections.abc import Callable
 from typing import Any
 
 import jax
+import jax.numpy as jnp
+import numpy as np
 
 from qewton.backends.grad import DifferentiationMode, GradBackend
 
@@ -20,6 +22,23 @@ class JaxGradBackend(GradBackend[jax.Array]):
         return jax.jvp(f, (x,), (tangent,))
 
     @staticmethod
+    def custom_vjp(f: Callable, vjp: Callable) -> Callable:
+        @jax.custom_vjp
+        def with_rule(*inputs):
+            return f(*inputs)
+
+        def forward(*inputs):
+            outputs = f(*inputs)
+            return outputs, (inputs, outputs)
+
+        def backward(residuals, cotangents):
+            inputs, outputs = residuals
+            return tuple(_cotangent(x, c) for x, c in zip(inputs, vjp(inputs, outputs, cotangents)))
+
+        with_rule.defvjp(forward, backward)
+        return with_rule
+
+    @staticmethod
     def track(x: jax.Array) -> jax.Array:
         return x
 
@@ -36,3 +55,11 @@ class JaxGradBackend(GradBackend[jax.Array]):
         if x_size is not None and u_size is not None and x_size <= u_size:
             return DifferentiationMode.FORWARD
         return DifferentiationMode.REVERSE
+
+
+def _cotangent(x, cotangent):
+    """The cotangent of input x: zeros for None, JAX's empty cotangent
+    for values that are not floating."""
+    if not jnp.issubdtype(jnp.result_type(x), jnp.inexact):
+        return np.zeros(jnp.shape(x), jax.dtypes.float0)
+    return jnp.zeros_like(x) if cotangent is None else cotangent

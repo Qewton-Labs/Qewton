@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import tensorflow as tf
 
-from qewton.backends.base import DeepLearningBackend
+from qewton.backends.base import DeepLearningBackend, _checked_outputs
 from qewton.backends.precision import Float32Precision
 from qewton.backends.selection import register_backend
 from qewton.backends.tensorflow.device import get_tf_device, qewton_device
@@ -129,6 +129,22 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
         tensors (e.g. strings, numbers of Python) are traced as constants:
         the function is traced again for other values."""
         return _Compiled(function)
+
+    @classmethod
+    def _numpy_call(cls, f, args, results) -> tuple:
+        """`tf.numpy_function`: runs in `tf.function` too; outputs on the
+        device of the first argument."""
+        dtypes = [DTYPES.native(dtype) for _, dtype in results]
+
+        def on_host(*arrays):
+            outputs = _checked_outputs(f(*arrays), results)
+            return [output.astype(dtype.as_numpy_dtype) for output, dtype in zip(outputs, dtypes)]
+
+        outputs = tf.numpy_function(on_host, list(args), dtypes, stateful=False)
+        outputs = outputs if isinstance(outputs, (list, tuple)) else [outputs]  # one output: a tensor
+        for output, (shape, _) in zip(outputs, results):
+            output.set_shape(shape)
+        return tuple(cls.move_to_same_device(output, args[0]) if args else output for output in outputs)
 
     @classmethod
     def apply_float32_precision(cls, precision: Float32Precision) -> None:

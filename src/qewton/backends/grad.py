@@ -56,6 +56,19 @@ class GradBackend(Backend[TensorType], protocol=True):
 
     @staticmethod
     @abstractmethod
+    def custom_vjp(f: Callable, vjp: Callable) -> Callable:
+        """`f` with `vjp` as its derivative rule.
+
+        `f` takes values positionally and returns a value or a tuple of
+        values. `vjp(inputs, outputs, cotangents)` gets the tuple of inputs,
+        the outputs as `f` returned them and their cotangents in the same
+        form, and returns one cotangent per input (None for zeros). A rule
+        in operations of the backend is differentiated again (derivatives
+        of any order). Reverse mode only: forward mode through `f` fails.
+        """
+
+    @staticmethod
+    @abstractmethod
     def track(x: Any) -> TensorType:
         """x prepared for differentiation before values are computed from
         it (torch: `requires_grad`); unchanged where not needed."""

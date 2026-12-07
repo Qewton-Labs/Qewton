@@ -32,6 +32,20 @@ class TensorflowGradBackend(GradBackend[tf.Tensor]):
         return u, accumulator.jvp(u, unconnected_gradients=tf.UnconnectedGradients.ZERO)
 
     @staticmethod
+    def custom_vjp(f: Callable, vjp: Callable) -> Callable:
+        @tf.custom_gradient
+        def with_rule(*inputs):
+            outputs = f(*inputs)
+
+            def backward(*cotangents):
+                given = cotangents if isinstance(outputs, (tuple, list)) else cotangents[0]
+                return [tf.zeros_like(x) if c is None else c for x, c in zip(inputs, vjp(inputs, outputs, given))]
+
+            return outputs, backward
+
+        return with_rule
+
+    @staticmethod
     def track(x: tf.Tensor) -> tf.Tensor:
         return x
 

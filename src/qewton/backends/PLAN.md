@@ -145,7 +145,8 @@ reported node, so that `value_of` sees its values).
 What a node declares about itself is one register, `Node.properties`, a
 set of `NodeProperty` (`graphs/node_properties.py`); each property knows
 how a container (GraphNode) gets it from its inner nodes (`TRACEABLE`,
-`REPLAYABLE`: every inner node; `STATEFUL`, `DIFFERENTIATES_INPUTS`: any).
+`REPLAYABLE`: every inner node; `STATEFUL`, `DIFFERENTIATES_INPUTS`,
+`REVERSE_ONLY`: any).
 Further properties (e.g. `INVERTIBLE`, `LINEAR`) join when something
 reads them.
 
@@ -155,6 +156,7 @@ reads them.
 | `REPLAYABLE` | may run again on the same inputs with the same result and no effect (D3) | yes |
 | `STATEFUL` | changes state of its own while running; the state is then an explicit input and output of the run (carried by the backend), never a Python attribute mutated during a traced run | no |
 | `DIFFERENTIATES_INPUTS` | differentiates its outputs w.r.t. its inputs itself (a residual using a library's autograd); the plan prepares its inputs (D3) | no |
+| `REVERSE_ONLY` | derivatives through it run in reverse mode only (its own rule, D10); derivatives in `AUTO` mode on a path through it choose reverse modes, explicit forward modes fail at setup | no |
 
 Declared today: `DataNode` {`STATEFUL`}, `PlotNode` and
 `FunctionWrappingNode` {}, `FunctionalBatchNorm` {`TRACEABLE`, `STATEFUL`,
@@ -228,8 +230,10 @@ graphs are evaluated as functions (D2) under a backend primitive:
 
 ### D8 Coexistence and precision (R10, R14)
 
-- torch imports Triton when the torch backend is imported (TensorFlow
-  loaded first crashes Triton).
+- Triton and TensorFlow both carry LLVM; Triton's native library binds to
+  TensorFlow's copy if TensorFlow was loaded first and crashes. The torch
+  backend loads it with its own symbols first (`RTLD_DEEPBIND`), in any
+  import order (T6).
 - TF: memory growth (`TF_FORCE_GPU_ALLOW_GROWTH`), JAX: no
   preallocation, unless the user configured them.
 - TF runs with NumPy behavior (`experimental_enable_numpy_behavior`):
@@ -248,14 +252,30 @@ graphs are evaluated as functions (D2) under a backend primitive:
 
 ### D11 Random numbers (R11)
 
-Default: each backend's native generator (torch Philox/MT, JAX
-Threefry, TF Philox). Portable mode (`random.set_seed(seed,
-portable=True)`): every backend draws from one counter-based generator
-(Threefry-2x32, as in JAX; TF has it; torch and NumPy get an
-implementation in integer ops) with the same mapping of bits to uniform
-floats and the same transforms to other distributions, so the same seed
-gives the same numbers everywhere. Costs speed in torch and NumPy; meant
-for comparing backends and reproducing results across them.
+A random value depends on a *key*, not on the draws before it: replays
+(D3) and compiled regions see the same numbers, adding a node changes no
+other node's numbers, and distributed runs derive keys per rank
+explicitly (`fold_in(key, rank)`).
+
+- `random.key(seed)`, `random.split(key, n)`, `random.fold_in(key, i)`;
+  every draw takes `key=`. Without a key it draws from the backend's
+  global key (`set_seed` sets it), as before.
+- A key is a value of the backend: JAX its keys, TF a seed tensor of
+  the stateless ops (`stateless_split`, `stateless_fold_in`), torch and
+  NumPy a pair of integers on the host from which a generator is seeded
+  (torch has no stateless keyed ops).
+- In a graph, the key of a run is state (D18, a `StateNode`); a random
+  node draws with `fold_in(run key, node)`.
+- The same key gives different numbers per backend. Portable mode
+  (`set_seed(seed, portable=True)`) makes them equal: keys are
+  Threefry-2x32 keys in every backend (JAX's bits; torch, TF and NumPy
+  compute them in integer ops, verified bit-equal to JAX) and the
+  transforms to distributions are shared. Native generation stays the
+  default; portable mode is for comparing backends (measured on an A6000,
+  1e6×3 points: JAX native 0.13 ms; Threefry in TF integer ops 5.3 ms in
+  `tf.function`, 14 ms eager; NumPy on the host plus transfer 17–36 ms).
+- Initialization of parameters by keys per parameter path (independent
+  of the order of construction) builds on this; a task of its own.
 
 ### D12 Unsupported ops (R7)
 
@@ -427,14 +447,38 @@ one backend. Other kinds of backends (NumPy, the FEM backend of
 `equations`) meet it only through explicit conversion nodes, which the
 dtypes then require.
 
-### D10 Foreign computations (FEM solves, NumPy/SciPy, simulators)
+### D10 Own derivatives and computations in NumPy
 
-A node computing with another library is not traceable (D5) and runs
-between compiled regions; inside a compiled region it is called as a host
-callback (`jax.pure_callback`, `tf.numpy_function`). Its derivative, if
-needed (e.g. a network predicting coefficients of a FEM solve, trained
-through it), is a rule of its own (`grad.custom_vjp`, e.g. the adjoint of
-the solve). A solver handle or factorization is state of the node (D5).
+Two primitives in the protocols, both transformations of a function:
+
+- `grad.custom_vjp(f, vjp)`: `f` with the rule `vjp(inputs, outputs,
+  cotangents) -> input cotangents` as its derivative (JAX `custom_vjp`,
+  TF `custom_gradient`, torch `autograd.Function`, NumPy `f`). A rule in
+  backend operations is differentiated again: derivatives of any order.
+  Reverse mode only; JAX cannot run a reverse rule forwards, so paths
+  through such nodes are differentiated in reverse.
+- `numpy_call(f, args, results)`: `f` on NumPy arrays, inside traced and
+  compiled code too (JAX `pure_callback`, TF `numpy_function`; torch and
+  NumPy call it). `results` gives shapes and dtypes. Not differentiable by
+  itself.
+
+Nodes use them by subclassing, `forward` stays as it is:
+
+- `CustomDerivative` (with `Node`): the node implements `vjp(inputs,
+  outputs, cotangents)`; calling it runs `forward` through
+  `grad.custom_vjp`.
+- `NumPyNode`: implemented with NumPy arrays (NumPy, SciPy, FEM
+  packages), runs in graphs of every backend, inside compiled regions
+  too. It implements `compute(*arrays)` and, to be differentiable,
+  `vjp(inputs, outputs, cotangents)` on arrays. For higher orders its
+  rule calls NumPyNodes with rules of their own (the adjoint of a solve
+  is a solve). Expensive intermediates (factorizations) are state of the
+  node or computed again.
+- Tests: `tests/test_graphs/test_matrix_custom_derivative.py` (orders of
+  derivatives, NumPy rules and nested NumPyNodes, AUTO modes, compiled
+  regions, training eager and compiled against nodes of the backend).
+- torch runs `numpy_call` outside `torch.compile` (`torch.compiler.disable`,
+  a graph break), so NumPy code is not translated into torch operations.
 
 ## Future features checked against this plan
 

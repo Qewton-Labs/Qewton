@@ -22,6 +22,7 @@ from qewton.graphs.node_properties import DEFAULT_PROPERTIES, NodeProperty
 from qewton.graphs.nodes import Node
 
 TRACEABLE, REPLAYABLE, STATEFUL = NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL
+REVERSE_ONLY = NodeProperty.REVERSE_ONLY
 
 #: Class name -> the properties of its instances by default; "inner" for a
 #: container, "mode" where they depend on the mode of the node.
@@ -31,6 +32,7 @@ DECLARED = {
     "PlotNode": set(),
     "FunctionWrappingNode": set(),
     "FunctionalBatchNorm": {TRACEABLE, REPLAYABLE, STATEFUL},
+    "CustomDerivative": {TRACEABLE, REPLAYABLE, REVERSE_ONLY},
     "GraphNode": "inner",
 }
 

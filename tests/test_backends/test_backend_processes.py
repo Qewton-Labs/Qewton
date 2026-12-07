@@ -2,6 +2,7 @@
 
 - T6: the installed backends work in one process whatever is imported
   first (each order runs in a subprocess, since a crash kills it).
+  TF and JAX reserve GPU memory as needed, not in advance.
 - T7: Qewton imports while a backend library is missing.
 - T8: no module outside `qewton.backends` imports a backend library or
   calls methods only tensors of one library have. Both scans compare with
@@ -33,13 +34,13 @@ IMPORT_ORDERS = {
     "qewton_first": f"import qewton, tensorflow, jax; {TORCH_STEP}",
     "tensorflow_first": f"import tensorflow; import qewton; {TORCH_STEP}",
     "jax_first": f"import jax; import qewton; {TORCH_STEP}",
+    "tensorflow_torch_qewton": f"import tensorflow, torch; import qewton; {TORCH_STEP}",
+    "tensorflow_first_compiled": "import tensorflow; import qewton, torch; "
+                                 "torch.compile(lambda x: x.sin() * 2)(torch.ones(3))",
 }
 
-#: Case -> reason; strict xfail until fixed (TASKS W11).
-KNOWN_ORDER_DEFECTS = {
-    "tensorflow_first": "Triton crashes when TensorFlow's libraries are loaded first; "
-                        "the torch backend loads Triton early only if Qewton comes first",
-}
+#: Case -> reason; strict xfail until fixed.
+KNOWN_ORDER_DEFECTS: dict[str, str] = {}
 
 
 def _run(code: str) -> subprocess.CompletedProcess:
@@ -54,6 +55,44 @@ def test_backends_work_in_any_import_order(case, request):
         request.applymarker(pytest.mark.xfail(strict=True, reason=KNOWN_ORDER_DEFECTS[case]))
     result = _run(IMPORT_ORDERS[case])
     assert result.returncode == 0, result.stderr[-2000:]
+
+
+#: Python code printing the GPU memory (GB) the backend reserves for a
+#: small tensor on GPU 0, from the free memory CUDA reports.
+GPU_MEMORY = {
+    "tensorflow": "import qewton.backends.tensorflow.base, tensorflow as tf\n"
+                  "with tf.device('/GPU:0'): (tf.ones(1000) + 1).numpy()\n",
+    "jax": "import qewton.backends.jax.base, jax, jax.numpy as jnp\n"
+           "jax.device_put(jnp.ones(1000), jax.devices('gpu')[0]).block_until_ready()\n",
+}
+
+
+def _has_gpu() -> bool:
+    if importlib.util.find_spec("cuda") is None:
+        return False
+    from cuda.bindings import runtime
+
+    error, count = runtime.cudaGetDeviceCount()
+    return error == runtime.cudaError_t.cudaSuccess and count > 0
+
+
+@pytest.mark.parametrize("library", list(GPU_MEMORY))
+def test_backend_reserves_gpu_memory_as_needed(library):
+    """D8: TF grows its GPU memory, JAX does not preallocate, unless the
+    user configured it."""
+    if library not in INSTALLED or not _has_gpu():
+        pytest.skip(f"needs {library} and a GPU")
+    code = (
+        "from cuda.bindings import runtime\n"
+        "runtime.cudaSetDevice(0); before = runtime.cudaMemGetInfo()[1]\n"
+        f"{GPU_MEMORY[library]}"
+        "print((before - runtime.cudaMemGetInfo()[1]) / 1e9)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("TF_FORCE_GPU_ALLOW_GROWTH", "XLA_PYTHON_CLIENT_PREALLOCATE")}
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                            env=dict(env, TF_CPP_MIN_LOG_LEVEL="3"), timeout=600)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert float(result.stdout.split()[-1]) < 1.0
 
 
 @pytest.mark.parametrize("library", LIBRARIES[:3])

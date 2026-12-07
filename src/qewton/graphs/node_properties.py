@@ -32,6 +32,9 @@ class NodeProperty(Enum):
     #: (e.g. a residual using a library's autograd), so its inputs are
     #: prepared for differentiation.
     DIFFERENTIATES_INPUTS = ("differentiates inputs", False)
+    #: Derivatives through the node run in reverse mode only (its own rule,
+    #: `CustomDerivative`); derivatives in `AUTO` mode choose reverse modes.
+    REVERSE_ONLY = ("reverse only", False)
 
     def __init__(self, label: str, needs_every_inner_node: bool) -> None:
         self.label = label
