@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from math import prod
 
-from qewton.equations.model.layout import PointLayout
-from qewton.equations.geometry.sets import Boundary, Domain, Interface, Part
+from qewton.equations.model import PointLayout
+from qewton.equations.geometry import Boundary, Domain, Interface, Part
 from qewton.fingerprint.features.domains import DomainKind
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
@@ -53,7 +53,7 @@ class GeometryFeatures(FeatureExtractor):
             bool(problem.periodic),
             f"{len(problem.periodic)} periodic identifications",
         )
-        kinds = {str(d): DomainKind.of(d, source.task.meshes) for d in domains}
+        kinds = {str(d): DomainKind.of(d, source.task) for d in domains}
         yield self.feature(
             GeometryFeature.DISCRETIZATIONS,
             set(kinds.values()),
@@ -62,7 +62,7 @@ class GeometryFeatures(FeatureExtractor):
         points = {
             str(d): prod(layout.shape)
             for d in domains
-            if (layout := PointLayout.of(d, source.task.meshes)) is not None
+            if (layout := PointLayout.of(d, source.task)) is not None
         }
         if points:
             yield self.feature(

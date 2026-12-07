@@ -3,22 +3,23 @@ take one of its components."""
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 
 from qewton.config.variables import Variable
-from qewton.equations.expr.base import Axes, Expr, SymbolShapes
-from qewton.equations.expr.leaves import FunctionSymbol, as_expr
-from qewton.equations.expr.ops import (
-    AxisError,
-    Linearity,
+from qewton.equations.expr.base import Coordinates, Expr, SymbolShapes
+from qewton.equations.expr.leaves import Const, FunctionSymbol, as_expr
+from qewton.equations.expr.linearity import Linearity
+from qewton.equations.expr.shapes import AxisError, ShapeError, Solver
+from qewton.equations.geometry import (
+    SetNode,
     Shape,
-    ShapeError,
-    Solver,
+    check_coordinate,
+    check_set,
+    coordinates_text,
     value_shape,
 )
-from qewton.equations.geometry.coordinates import axes_text, check_coordinate
-from qewton.equations.geometry.sets import SetNode, check_set, sliced_axes
-from qewton.equations.scalars import is_integer
+from qewton.equations.scalars import is_integer, is_real
 
 
 @dataclass(frozen=True)
@@ -61,9 +62,9 @@ class Restrict(Wrapper):
     def sets(self) -> tuple[SetNode, ...]:
         return (self.on,)
 
-    def _free_axes(self) -> Axes:
+    def _free_coordinates(self) -> Coordinates:
         # A slice fixes its coordinate; any other set keeps the coordinates.
-        return self.expr.free_axes - sliced_axes(self.on)
+        return self.expr.free_coordinates - self.on.sliced_coordinates
 
 
 @dataclass(frozen=True)
@@ -79,8 +80,18 @@ class Integral(Wrapper):
     def sets(self) -> tuple[SetNode, ...]:
         return (self.over,)
 
-    def _free_axes(self) -> Axes:
-        return self.expr.free_axes - self.over.axes
+    def _free_coordinates(self) -> Coordinates:
+        return self.expr.free_coordinates - self.over.coordinates
+
+    def _couples_along(self, unknowns: Collection[FunctionSymbol]) -> frozenset[Variable]:
+        # The integrand couples the points of `over` along the coordinates an
+        # unknown in it depends on.
+        return frozenset(
+            axis.whole
+            for symbol in self.expr.symbols()
+            if symbol in unknowns
+            for axis in symbol.free_coordinates & self.over.coordinates
+        )
 
 
 @dataclass(frozen=True)
@@ -100,12 +111,21 @@ class Shift(Wrapper):
         super().__post_init__()
         check_coordinate(self.axis)
         object.__setattr__(self, "offset", as_expr(self.offset))
-        if self.offset.free_axes:
+        if self.offset.free_coordinates:
             raise ValueError(
                 "A shift offset must be constant: it cannot depend on "
-                f"{axes_text(self.offset.free_axes)}."
+                f"{coordinates_text(self.offset.free_coordinates)}."
             )
         self._check()
+
+    @property
+    def is_advance(self) -> bool:
+        """Whether the shift looks ahead along its axis: a positive number as the
+        offset, as in u(t + 1)."""
+        match self.offset:
+            case Const(value=value):
+                return is_real(value) and value > 0
+        return False
 
     @property
     def offset_shape(self) -> Shape:
@@ -131,13 +151,13 @@ class Shift(Wrapper):
             )
         return self.expr.shape_with(shapes)
 
-    def _free_axes(self) -> Axes:
-        operand = self.expr.free_axes
+    def _free_coordinates(self) -> Coordinates:
+        operand = self.expr.free_coordinates
         axis = self.axis.whole
         if axis not in operand:
             raise AxisError(
                 f"Cannot shift along {axis.name!r}: {self.expr} depends on "
-                f"{{{axes_text(operand)}}}."
+                f"{{{coordinates_text(operand)}}}."
             )
         return operand
 
@@ -146,6 +166,11 @@ class Shift(Wrapper):
         if self.offset.linearity(unknowns) is not Linearity.NONE:
             return Linearity.NONLINEAR
         return self.expr.linearity(unknowns)
+
+    def _couples_along(self, unknowns: Collection[FunctionSymbol]) -> frozenset[Variable]:
+        if self.expr.contains(unknowns):
+            return frozenset({self.axis.whole})
+        return frozenset()
 
     def require_operand_shapes(self, solver: Solver) -> None:
         self.offset.require_shape(self.offset_shape, solver)

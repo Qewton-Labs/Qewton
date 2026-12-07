@@ -273,7 +273,7 @@ the analysis directly, so a fingerprint can be stored and compared without the t
 ## Components
 
 All extension points are classes. Defining a subclass registers it (see
-`qewton.equations.registry.Registered`).
+`qewton.config.Registered`).
 
 ### Feature and Fingerprint
 

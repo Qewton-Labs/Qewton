@@ -7,6 +7,7 @@ import torch
 from qewton.backends import NumPyBackend
 from qewton.backends.torch.base import TorchBackend
 from qewton.equations import Samples
+from qewton.equations.model import ListSamples, StackedSamples
 from qewton.equations.model.samples import PROBE
 
 
@@ -32,7 +33,7 @@ class TestTensors:
         samples = Samples.of(data)
         assert (len(samples), samples.backend) == (10, NumPyBackend)
         assert samples.shapes == {(64, 1)} and samples.complete
-        assert samples.in_memory and samples.stacked
+        assert samples.in_memory and isinstance(samples, StackedSamples)
         assert (samples.nbytes, samples.nbytes_exact) == (data.nbytes, True)
 
     def test_a_torch_tensor_is_read_by_the_torch_backend(self):
@@ -57,11 +58,11 @@ class TestLists:
     def test_a_list_may_hold_samples_of_different_shapes(self):
         samples = Samples.of([np.zeros((n, 2)) for n in (10, 20, 10)])
         assert samples.shapes == {(10, 2), (20, 2)} and samples.complete
-        assert samples.nbytes == 8 * 2 * 40 and not samples.stacked
+        assert samples.nbytes == 8 * 2 * 40 and isinstance(samples, ListSamples)
 
     def test_a_list_of_numbers_is_one_array(self):
         samples = Samples.of([0.1, 0.2, 0.3])
-        assert samples.stacked and samples.shapes == {()}
+        assert isinstance(samples, StackedSamples) and samples.shapes == {()}
         assert samples.numpy(1) == 0.2
 
     def test_lists_of_torch_tensors(self):

@@ -1,6 +1,6 @@
-"""classify: what kind of problem is this?
+"""Classification: what kind of problem is this?
 
-    result = classify(task)       # or AnalysisContext(task).classification
+    result = AnalysisContext(task).classification
     result.pde_types              # e.g. {PdeType.PARABOLIC}
     result.blocks_of(PdeType.PARABOLIC)
     print(result)
@@ -21,11 +21,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from qewton.equations.analysis.classification.conditions import (
-    ConditionAnalysis,
+from qewton.equations.analysis.classification.counts import (
     ConditionCount,
-    ConditionData,
-    ConditionKind,
+    ConditionCounter,
 )
 from qewton.equations.analysis.classification.equations import (
     BlockType,
@@ -37,17 +35,22 @@ from qewton.equations.analysis.classification.equations import (
     relations,
 )
 from qewton.equations.analysis.classification.findings import Finding
+from qewton.equations.analysis.classification.kinds import (
+    ConditionData,
+    ConditionKind,
+    read_conditions,
+)
+from qewton.equations.analysis.classification.needs import UnknownNeeds
 from qewton.equations.analysis.classification.rows import Row
 from qewton.equations.analysis.classification.spaces import (
     FunctionSpace,
-    SpaceGuess,
-    function_spaces,
+    SpaceGuesses,
 )
 from qewton.equations.analysis.classification.traces import ConditionTraces
 from qewton.equations.analysis.structure.coupling import CouplingGraph
 from qewton.equations.diagnostics import Diagnostic
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.model.problem import Problem
+from qewton.equations.expr import FunctionSymbol
+from qewton.equations.model import Problem, Relation
 
 
 @dataclass(frozen=True)
@@ -58,7 +61,8 @@ class Classification:
     of each inequality or complementarity. `blocks` holds the type of each coupled
     block, `conditions` the kind, traces and principal unknown of each constraint
     that is not a bulk equation, `counts` the conditions given and needed per place
-    and unknown, and `spaces` a first guess of the function space of each unknown.
+    and unknown, and `spaces` a first guess of the function space of each unknown in
+    a bulk equation.
     """
 
     equations: tuple[EquationType, ...]
@@ -66,7 +70,7 @@ class Classification:
     blocks: tuple[BlockType, ...]
     conditions: tuple[ConditionData, ...]
     counts: tuple[ConditionCount, ...]
-    spaces: tuple[SpaceGuess, ...]
+    spaces: SpaceGuesses
     diagnostics: tuple[Diagnostic, ...]
 
     @property
@@ -79,14 +83,46 @@ class Classification:
         return tuple(b for b in self.blocks if b.type is kind)
 
     @property
+    def coupled(self) -> bool:
+        """Whether a coupled block holds several unknowns."""
+        return any(len(b.unknowns) > 1 for b in self.blocks)
+
+    @property
+    def space_order(self) -> int:
+        """The highest spatial derivative order of an unknown in a bulk equation."""
+        return max((e.row.top_space_order for e in self.equations), default=0)
+
+    @property
+    def time_order(self) -> int:
+        """The highest time derivative order of an unknown in a bulk equation."""
+        return max((e.row.top_time_order for e in self.equations), default=0)
+
+    @property
     def condition_kind_of(self) -> dict[int, ConditionKind]:
         """The kind of each condition, by the index of its normalized constraint."""
-        return {c.row.index: c.kind for c in self.conditions}
+        return {c.row.constraint_index: c.kind for c in self.conditions}
+
+    @property
+    def complementarities(self) -> tuple[int, ...]:
+        """The indices of the constraints that are complementarities, written with ⊥
+        or as an equality of a product (see `ConditionData.contact`)."""
+        found = {
+            r.row.constraint_index
+            for r in self.relations
+            if r.relation is Relation.COMPLEMENTARITY
+        }
+        found |= {c.row.constraint_index for c in self.conditions if c.complementarity}
+        return tuple(sorted(found))
+
+    def space(self, symbol: FunctionSymbol) -> FunctionSpace:
+        """The first-guess function space of the unknown `symbol`; H1 for an unknown
+        in no bulk equation (see `SpaceGuesses.of`)."""
+        return self.spaces.of(symbol)
 
     @property
     def space_of(self) -> dict[FunctionSymbol, FunctionSpace]:
         """The first-guess function space of each unknown in a bulk equation."""
-        return {g.symbol: g.space for g in self.spaces}
+        return self.spaces.by_unknown
 
     @property
     def missing_conditions(self) -> int:
@@ -95,7 +131,7 @@ class Classification:
         return sum(c.missing for c in self.counts)
 
     def __str__(self) -> str:
-        sections: Iterable[tuple[str, tuple[Finding, ...]]] = (
+        sections: Iterable[tuple[str, Iterable[Finding]]] = (
             ("equations", self.equations + self.relations),
             ("blocks", self.blocks),
             ("conditions", self.conditions),
@@ -114,28 +150,30 @@ def build_classification(
     problem: Problem,
     rows: tuple[Row, ...],
     graph: CouplingGraph,
-    sizes: Mapping[FunctionSymbol, int],
-    partner: Mapping[int, FunctionSymbol],
+    spaces: SpaceGuesses,
+    components: Mapping[FunctionSymbol, int],
+    partners: Mapping[int, FunctionSymbol],
     traces: Mapping[int, ConditionTraces],
 ) -> Classification:
     """Classify the equations, conditions and unknowns of a normalized problem.
 
     `rows` are the rows of `problem` (see `build_rows`), `graph` its coupling graph,
-    `sizes` the number of components of each unknown, `partner` the unknown each
-    bulk equation is paired with (see `pairing`) and `traces` the traces and
+    `spaces` the first-guess spaces of the unknowns (see `function_spaces`),
+    `components` the number of components of each unknown, `partners` the unknown
+    each bulk equation is paired with (see `pairing`) and `traces` the traces and
     principal unknown of each other row (see `conditions_traces`).
     """
-    equations = equation_types(rows, problem.time)
-    spaces = function_spaces(rows, problem.time)
-    conditions = ConditionAnalysis(
-        problem, rows, {g.symbol: g.space for g in spaces}, sizes, traces, partner
-    )
+    equations = equation_types(rows)
+    conditions = read_conditions(problem, rows, traces, spaces)
+    needs = UnknownNeeds(problem, rows, spaces, components)
+    counted = ConditionCounter(problem, rows, conditions, needs, partners).counted()
     return Classification(
         equations=equations,
         relations=relations(rows),
         blocks=block_types(rows, graph, equations),
-        conditions=conditions.data,
-        counts=conditions.counts,
+        conditions=conditions,
+        counts=tuple(count for count, _ in counted),
         spaces=spaces,
-        diagnostics=conditions.diagnostics,
+        diagnostics=tuple(n for _, notes in counted for n in notes)
+        + needs.notes(conditions),
     )

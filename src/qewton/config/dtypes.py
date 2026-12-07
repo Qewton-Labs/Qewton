@@ -135,14 +135,18 @@ def merge_element_dtypes(first: Any, second: Any) -> Any:
             return special
     if first is second:
         return first
-    raise DataConfigMismatchError(f"The element dtypes {first} and {second} do not match.")
+    raise DataConfigMismatchError(
+        f"The element dtypes {first} and {second} do not match."
+    )
 
 
 _NO_MATCH = object()
 
 
 #: Built-in types a dtype may name; loading takes them from this list only.
-_BUILTINS = {t.__name__: t for t in (int, float, bool, complex, str, bytes, tuple, list, dict)}
+_BUILTINS = {
+    t.__name__: t for t in (int, float, bool, complex, str, bytes, tuple, list, dict)
+}
 
 
 def saved_dtype(dtype: Any) -> Any:
@@ -203,7 +207,9 @@ def loaded_dtype(saved: Any) -> Any:
     if "literal" in saved:
         return typing.Literal[tuple(saved["literal"])]
     if "generic" in saved:
-        return loaded_dtype(saved["generic"])[tuple(loaded_dtype(a) for a in saved["args"])]
+        return loaded_dtype(saved["generic"])[
+            tuple(loaded_dtype(a) for a in saved["args"])
+        ]
     if "builtin" in saved:
         return _BUILTINS[saved["builtin"]]
     return BACKEND_DICT[saved["backend"]].default_dtype

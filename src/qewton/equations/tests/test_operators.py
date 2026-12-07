@@ -1,10 +1,14 @@
 import pytest
 
 from qewton.config.variables import Variable
-from qewton.equations.expr.apply import Apply
-from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol
-from qewton.equations.expr.api import identity, sym, tr
-from qewton.equations.expr.ops import (
+from qewton.equations.expr import (
+    Apply,
+    Const,
+    Coord,
+    FunctionSymbol,
+    identity,
+    sym,
+    tr,
     OPS,
     OpLinearity,
     OperatorRegistry,
@@ -12,7 +16,7 @@ from qewton.equations.expr.ops import (
     ShapeError,
     Sum,
 )
-from qewton.equations.geometry.coordinates import TimeVariable
+from qewton.equations.geometry import TimeVariable
 
 x = Variable("x", dim=2)
 t = TimeVariable()
@@ -37,22 +41,19 @@ class TestRegistry:
         with pytest.raises(ValueError, match="already registered"):
             OPS.register(Sum(name="add"))
 
-    def test_an_operator_needs_a_name_that_is_free(self):
+    def test_an_operator_needs_a_name(self):
         registry = OperatorRegistry()
         with pytest.raises(ValueError, match="needs a name"):
             registry.register(ScalarFunction())
-        with pytest.raises(ValueError, match="cannot name"):
-            registry.register(ScalarFunction(name="register"))
 
     def test_calling_an_operator_builds_its_expression(self):
         assert OPS.grad(u, x) == Apply(OPS.grad, (u, x))
         assert OPS.add(u, 1) == Apply(OPS.add, (u, Const(1)))
 
-    def test_a_registered_operator_is_found_by_name_and_attribute(self):
+    def test_a_registered_operator_is_found_by_name(self):
         registry = OperatorRegistry()
         tanh = registry.register(ScalarFunction(name="tanh"))
         assert registry["tanh"] is tanh
-        assert registry.tanh is tanh  # pylint: disable=no-member
         assert "tanh" in registry and "tanh" not in OPS
 
     def test_a_built_in_operator_takes_its_attribute_name(self):

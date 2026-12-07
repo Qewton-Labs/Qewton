@@ -15,18 +15,15 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
-from math import prod
 from typing import Any, ClassVar
 
 import numpy as np
 
-from qewton.backends import ComputingBackend, NumPyBackend
+from qewton.backends import ComputingBackend, common_backend
 from qewton.config.variables import Variable
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.analysis.layouts import SampleSides
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.model.axes import CoordinateAxes
-from qewton.equations.model.layout import Discretization, SampleLayout
+from qewton.equations.analysis import AnalysisContext, SampleSides
+from qewton.equations.expr import FunctionSymbol
+from qewton.equations.model import Discretization, SampleLayout
 from qewton.fingerprint.measures.compute import Calculator
 
 Entry = tuple[int, ...]
@@ -71,37 +68,12 @@ class SampledFunction:
         entries: tuple[Entry, ...],
         backend: type[ComputingBackend],
     ) -> SampledFunction:
-        """The samples of `layout`'s function at `entries`."""
-        body = next(iter(layout.sizes)) if len(layout.sizes) == 1 else None
-        tensors = tuple(
-            cls._shaped(layout.tensor(entry, backend), body, layout.components, backend)
-            for entry in entries
-        )
+        """The samples of `layout`'s function at `entries`. Raises UnreadableShape
+        for a sample that fits none of the point layouts of `layout`."""
+        tensors = tuple(layout.tensor(entry, backend) for entry in entries)
         same = len({tuple(t.shape) for t in tensors}) == 1
         stacked = backend.math.stack(list(tensors)) if same else None
         return cls(layout, side, entries, tensors, stacked, backend)
-
-    @staticmethod
-    def _shaped(
-        tensor: Any,
-        body: tuple[int, ...] | None,
-        components: int,
-        backend: type[ComputingBackend],
-    ) -> Any:
-        """One sample with shape (*body, components), or (points, components) if
-        its size does not fit `body`. One value per point of a function with several
-        components fills every component."""
-        math = backend.math
-        size = prod(tensor.shape)
-        if body is not None and prod(body) * components == size:
-            return math.reshape(tensor, (*body, components))
-        if body is not None and prod(body) == size:
-            column = math.reshape(tensor, (*body, 1))
-            return math.concatenate([column] * components, axis=-1)
-        if size % components == 0:
-            return math.reshape(tensor, (size // components, components))
-        column = math.reshape(tensor, (size, 1))
-        return math.concatenate([column] * components, axis=-1)
 
     @property
     def name(self) -> str:
@@ -147,13 +119,12 @@ class SampledFunction:
         the values, scaled so that their longest side spans `EXTENT`; a grid without
         a geometry stands at its array indices. None if the positions are not known
         or the samples differ in their points."""
-        blocks = self.layout.coordinate_axes()
-        if blocks is None or self.stacked is None:
+        if self.stacked is None:
             return None
-        found = tuple(self._scaled(block) for block in blocks)
-        if any(points is None for points in found):
+        positions = self.layout.positions()
+        if positions is None:
             return None
-        return found  # type: ignore[return-value]
+        return tuple(self._scaled(points) for points in positions)
 
     @property
     def placed(self) -> bool:
@@ -171,20 +142,9 @@ class SampledFunction:
         return np.concatenate([c[i] for c, i in zip(coordinates, indices)], axis=1)
 
     @classmethod
-    def _scaled(cls, axes: CoordinateAxes) -> np.ndarray | None:
-        """The points along one coordinate, one row each in the order of its values,
-        scaled so that their longest side spans `EXTENT`; None if not known."""
-        if axes.geometry is not None:
-            points = np.asarray(axes.geometry.coordinates(), dtype=float)
-        elif axes.discretization is Discretization.GRID:
-            grids = np.meshgrid(
-                *(np.arange(n, dtype=float) for n in axes.shape), indexing="ij"
-            )
-            points = np.stack([grid.ravel() for grid in grids], axis=1)
-        else:
-            return None
-        if len(points) != prod(axes.shape):  # type: ignore[arg-type]
-            return None
+    def _scaled(cls, points: np.ndarray) -> np.ndarray:
+        """The points along one coordinate (see `SampleLayout.positions`), scaled so
+        that their longest side spans `EXTENT`."""
         low = points.min(axis=0)
         span = float((points.max(axis=0) - low).max())
         return (points - low) * (cls.EXTENT / span) if span > 0 else points - low
@@ -249,13 +209,16 @@ class SampledValues:
     sampled function, as tensors of `backend`.
 
     `pairing` says how the drawn samples of inputs and outputs pair up, None if they
-    do not; then `unpaired` says why.
+    do not; then `unpaired` says why. `sides` are the sampled inputs and outputs
+    drawn from, and `limit` the most samples drawn of each.
     """
 
     functions: tuple[SampledFunction, ...]
     backend: type[ComputingBackend]
     seed: int
     unpaired: str | None
+    sides: SampleSides
+    limit: int
     pairing: Pairing | None = None
 
     @classmethod
@@ -271,7 +234,9 @@ class SampledValues:
         functions use different ones. Paired inputs and outputs draw up to `count`
         instances, each function the samples of those."""
         sides = ctx.sample_layouts.sides(ctx.task)
-        chosen = backend or cls._common_backend(sides.inputs + sides.outputs)
+        chosen = backend or common_backend(
+            layout.samples.backend for layout in sides.inputs + sides.outputs
+        )
         unpaired = sides.unpaired
         pairing, entries = (
             Pairing.draw(sides, count, seed) if unpaired is None else (None, {})
@@ -289,12 +254,7 @@ class SampledValues:
             )
             for layout in layouts
         )
-        return cls(functions, chosen, seed, unpaired, pairing)
-
-    @staticmethod
-    def _common_backend(layouts: Iterable[SampleLayout]) -> type[ComputingBackend]:
-        found = {layout.samples.backend for layout in layouts}
-        return found.pop() if len(found) == 1 else NumPyBackend
+        return cls(functions, chosen, seed, unpaired, sides, count, pairing)
 
     @cached_property
     def calc(self) -> Calculator:
@@ -304,11 +264,9 @@ class SampledValues:
     @property
     def count(self) -> int:
         """The number of samples the measures use: the drawn instances if inputs and
-        outputs pair up, else the fewest samples drawn of any function; 0 without
-        functions."""
-        if self.pairing is not None:
-            return self.pairing.count
-        return min((f.count for f in self.functions), default=0)
+        outputs pair up, else the fewest samples drawn of any function (see
+        `SampleSides.count`), at most `limit`; 0 without functions."""
+        return min(self.sides.count, self.limit)
 
     def side(self, side: Side) -> tuple[SampledFunction, ...]:
         """The sampled functions on `side`."""

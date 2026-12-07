@@ -3,9 +3,8 @@
 import numpy as np
 import pytest
 
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.analysis.training import TrainingMode
-from qewton.equations.model.task import TaskKind
+from qewton.equations.analysis import AnalysisContext, TrainingMode
+from qewton.equations.model import TaskKind
 from qewton.fingerprint import (
     DataAnalysis,
     Fit,

@@ -15,6 +15,7 @@ from qewton.equations import (
     Severity,
     Slice,
     Variable,
+    d,
     dt,
     grad,
     lap,
@@ -187,7 +188,7 @@ class TestDelays:
     def test_no_check_without_a_time_variable(self):
         s = Variable("s", dim=1)
         w = FunctionSymbol(Variable("w", dim=1), s)
-        problem = Problem((Eq(dt(w, s), shift(w, s, -1)).on(Domain("S", ambient=s)),))
+        problem = Problem((Eq(d(w, s), shift(w, s, -1)).on(Domain("S", ambient=s)),))
         assert validate(problem) == ()
 
 
@@ -254,7 +255,7 @@ def test_a_derivative_along_a_plain_variable_is_warned(time):
     x = Variable("x", dim=2)
     u = FunctionSymbol(Variable("u", dim=1), x * time)
     on = Domain("Omega", ambient=x) * Domain("I", ambient=time)
-    eq = Eq(dt(u, time) - lap(u, x), 0).on(on)
+    eq = Eq(d(u, time) - lap(u, x), 0).on(on)
     messages = [d.message for d in validate(Problem((eq,)))]
     warned = any("no time variable" in m and "TimeVariable" in m for m in messages)
     assert warned is not isinstance(time, TimeVariable)

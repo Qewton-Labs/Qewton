@@ -35,11 +35,16 @@ from qewton.equations import (
     weak_form,
 )
 from qewton.equations.diagnostics import Severity
-from qewton.equations.expr.monomials import expand
-from qewton.equations.expr.ops import OPS, OperatorRegistry, ScalarFunction, ShapeError
-from qewton.equations.geometry.sets import boundary_of, marker_partitions
-from qewton.equations.printing.text import pretty
-from qewton.equations.registry import Registered
+from qewton.equations.expr import (
+    expand,
+    OPS,
+    OperatorRegistry,
+    ScalarFunction,
+    ShapeError,
+)
+from qewton.equations.geometry import marker_partitions
+from qewton.equations.printing import pretty
+from qewton.config import Registered
 from qewton.geometries.discrete.point_cloud import PointCloud
 
 x = Variable("x", dim=2)
@@ -113,12 +118,12 @@ class TestSets:
 
     def test_nested_boundary_parts_stay_on_the_boundary(self):
         inner = Part("c", Part("b", dO))
-        assert boundary_of(inner) == dO
+        assert inner.containing_boundary == dO and inner.on_boundary
         with pytest.raises(ValueError, match="not between boundary parts"):
             Interface(inner, Part("e", Part("b", dO)))
 
     def test_markers_of_a_nested_part_do_not_fail(self):
-        nested = Part("a", Part("b", Omega), marker=5)
+        nested = Part("a", Part("b", Omega), marker_id=5)
         assert not marker_partitions([nested])
 
     def test_sets_have_ascii_labels(self):
@@ -191,7 +196,7 @@ class TestAnalysis:
         )
         ctx = AnalysisContext(problem.task(unknown=[velocity, p]))
         (item,) = ctx.classification.conditions
-        assert ctx.owners[item.row.index] == item.unknown
+        assert ctx.constraint_unknowns[item.row.constraint_index] == item.unknown
 
     def test_an_initial_condition_belongs_to_the_highest_time_order(self):
         y = Variable("y", dim=1)
@@ -207,8 +212,10 @@ class TestAnalysis:
             ),
         )
         ctx = AnalysisContext(problem.task(unknown=[a, b]))
-        assert ctx.owners[2] == a
-        initial = [i for i in ctx.classification.conditions if i.row.index == 2]
+        assert ctx.constraint_unknowns[2] == a
+        initial = [
+            i for i in ctx.classification.conditions if i.row.constraint_index == 2
+        ]
         assert initial[0].unknown == a
 
     def test_a_boundary_without_conditions_is_counted(self):

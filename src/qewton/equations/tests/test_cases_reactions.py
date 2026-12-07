@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
+from qewton.geometries.discrete.point_cloud import PointCloud
 from qewton.config.variables import Variable
 from qewton.equations import (
     TimeVariable,
@@ -48,11 +49,9 @@ from qewton.equations import (
     lap,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import ConditionKind
-from qewton.equations.analysis.classification.equations import PdeType
-from qewton.equations.analysis.structure.batching import BatchMode
+from qewton.equations.analysis import ConditionKind, PdeType, BatchMode
 from qewton.equations.diagnostics import Severity
-from qewton.equations.expr.ops import Linearity
+from qewton.equations.expr import Linearity
 
 DIRICHLET = ConditionKind.DIRICHLET
 NEUMANN = ConditionKind.NEUMANN
@@ -191,7 +190,9 @@ def coupled_names(ctx):
     """The names of the unknowns each normalized constraint couples to."""
     found = {}
     for equation, unknown in ctx.coupling.edges:
-        found.setdefault(equation.constraint, set()).add(unknown.symbol.variable.name)
+        found.setdefault(equation.constraint_index, set()).add(
+            unknown.symbol.variable.name
+        )
     return found
 
 
@@ -534,7 +535,15 @@ class TestVaryingParameters:
         task = problem.task(
             unknown=[a, b],
             varying={symbol: values},
-            fixed={geo.omega: object()} if spatial else None,
+            fixed=(
+                {
+                    geo.omega: PointCloud(
+                        geo.omega.ambient, np.random.rand(4, geo.omega.ambient.dim)
+                    )
+                }
+                if spatial
+                else None
+            ),
         )
         return task, symbol, (a, b)
 

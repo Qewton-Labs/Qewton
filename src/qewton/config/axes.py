@@ -41,6 +41,14 @@ class Axes(Serializable):
     merged_into: Axes | None = None
     #: Whether this stands for a sequence of axes (an ellipsis).
     is_ellipsis = False
+    #: What axes of this kind hold, as messages name it; "?" for an unknown kind.
+    kind_label = "?"
+
+    @property
+    def label(self) -> str:
+        """What these axes hold, as messages name it: "batch", the name of the
+        coordinate of a geometry, "components"; "?" where it is not known."""
+        return self.kind_label
 
     @property
     def representative(self) -> Axes:
@@ -192,6 +200,7 @@ class Axes(Serializable):
         """
         return f"{self.__class__.__name__}([{', '.join(str(s) for s in self.shape)}])"
 
+
 class BatchAxes(Axes):
     """
     Represents batch-specific axes, inheriting from `Axes`.
@@ -199,6 +208,8 @@ class BatchAxes(Axes):
     This class can be used to explicitly denote dimensions that correspond to
     batch size.
     """
+
+    kind_label = "batch"
 
 
 class GeometryAxes(Axes):
@@ -259,6 +270,13 @@ class GeometryAxes(Axes):
     @property
     def variables(self):
         return self.geometry.variable
+
+    @property
+    def label(self) -> str:
+        """The name of the coordinate of the geometry; "?" without one."""
+        if self._is_placeholder():
+            return self.kind_label
+        return str(self._geometry.variable.name)
 
     def _is_placeholder(self) -> bool:
         """Whether the geometry only stands in for a shape (it has no
@@ -345,6 +363,8 @@ class FeatureAxes(Axes):
     that defines the features.
     """
 
+    kind_label = "components"
+
     def __init__(
         self,
         variable: Variable | None = None,
@@ -404,6 +424,7 @@ class FeatureAxes(Axes):
         """
         return self.variables.get_slice(variable)
 
+
 class EllipsisAxes(Axes):
     """
     Represents an ellipsis in axes, indicating a flexible number of dimensions.
@@ -423,6 +444,7 @@ class EllipsisAxes(Axes):
     waiting: tuple = ()
     #: Operation dims over a sequence holding this ellipsis.
     _dependents: tuple = ()
+    kind_label = "..."
 
     def compatible(self, other: Axes) -> bool:
         return True
@@ -703,6 +725,7 @@ class AxesDim(Serializable):
             other = AxesDim(size=other)
         return DivideDim(other, self)
 
+
 class OperationDim(AxesDim):
     """
     Represents a dimension that is derived from an operation on other dimensions.
@@ -800,6 +823,7 @@ class AddedDim(OperationDim):
         elif second is not None and first is None:
             self.dim_1.merge(AxesDim(size - second))
 
+
 class SubDim(OperationDim):
     """
     Represents a dimension whose size is the difference of two other dimensions.
@@ -817,6 +841,7 @@ class SubDim(OperationDim):
             self.dim_2.merge(AxesDim(first - size))
         elif second is not None and first is None:
             self.dim_1.merge(AxesDim(size + second))
+
 
 class ProductDim(OperationDim):
     """
@@ -837,6 +862,7 @@ class ProductDim(OperationDim):
             raise DataConfigMismatchError(f"{size} is no multiple of {known} ({self}).")
         unknown.merge(AxesDim(size // known))
 
+
 class DivideDim(OperationDim):
     """
     Represents a dimension whose size is the division of two other dimensions.
@@ -847,6 +873,7 @@ class DivideDim(OperationDim):
         first, second = self.dim_1.size, self.dim_2.size
         return first // second if first is not None and second is not None else None
 
+
 class MinimumDim(OperationDim):
     """
     Represents a dimension whose size is the minimum of two other dimensions.
@@ -856,6 +883,7 @@ class MinimumDim(OperationDim):
         """The smaller of the operands."""
         first, second = self.dim_1.size, self.dim_2.size
         return min(first, second) if first is not None and second is not None else None
+
 
 class SequenceProductDim(OperationDim):
     """
@@ -892,7 +920,11 @@ class SequenceProductDim(OperationDim):
         """Be told when a dim of the sequence or an ellipsis in it changes."""
         from qewton.config.sequences import expand
 
-        watched = [item for item in expand(self.items) if item.is_ellipsis or not isinstance(item, Axes)]
+        watched = [
+            item
+            for item in expand(self.items)
+            if item.is_ellipsis or not isinstance(item, Axes)
+        ]
         dims = self._dims()
         if dims is not None:
             watched += dims
@@ -936,7 +968,9 @@ class BroadcastDim(OperationDim):
         sizes = (self.dim_1.size, self.dim_2.size)
         beyond_one = {size for size in sizes if size not in (None, 1)}
         if len(beyond_one) > 1:
-            raise DataConfigMismatchError(f"Sizes {sizes[0]} and {sizes[1]} do not broadcast.")
+            raise DataConfigMismatchError(
+                f"Sizes {sizes[0]} and {sizes[1]} do not broadcast."
+            )
         if beyond_one:
             return beyond_one.pop()
         return 1 if sizes == (1, 1) else None
@@ -971,11 +1005,17 @@ class WindowDim(OperationDim):
 
     def _reach(self) -> int | None:
         kernel = self.kernel.size
-        return None if kernel is None else self.dilation * (kernel - 1) + 1 - 2 * self.padding
+        return (
+            None
+            if kernel is None
+            else self.dilation * (kernel - 1) + 1 - 2 * self.padding
+        )
 
     def _compute(self) -> int | None:
         size, reach = self.dim.size, self._reach()
-        return None if size is None or reach is None else (size - reach) // self.stride + 1
+        return (
+            None if size is None or reach is None else (size - reach) // self.stride + 1
+        )
 
     def solve(self, size: int) -> None:
         reach = self._reach()

@@ -7,9 +7,9 @@ from enum import Enum
 from functools import cached_property
 from typing import TYPE_CHECKING
 
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.geometry.sets import SetNode, with_factors
-from qewton.equations.model.task import Task
+from qewton.equations.analysis import AnalysisContext
+from qewton.equations.geometry import SetNode
+from qewton.equations.model import Task
 
 if TYPE_CHECKING:
     from qewton.fingerprint.measures.analysis import DataAnalysis
@@ -78,12 +78,11 @@ class FingerprintSource:
             raise ValueError("No data analysis was asked for; pass `analysis=`.")
         return self.analysis.draw(self.ctx)
 
-    @cached_property
+    @property
     def sets(self) -> tuple[SetNode, ...]:
-        """The sets of the problem and of the samples, with the factors of products."""
-        found = list(self.task.problem.sets())
-        found += [d.on for d in self.task.data.values() if d.on is not None]
-        return with_factors(found)
+        """The sets of the problem and of the samples, with the factors of products
+        (see `Task.sets`)."""
+        return self.task.sets
 
     def provides(self, needs: tuple[Needs, ...]) -> bool:
         """Whether every input in `needs` is available."""

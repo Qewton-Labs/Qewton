@@ -3,8 +3,9 @@ coordinate is a `TimeVariable`.
 
 What a variable is made of comes from `Variable` itself: `x[0].whole` is x, and
 `(x * t).quantities` is (x, t). This module adds what the equations require of a
-coordinate, `coordinate_factors`, which stands each component for its coordinate,
-and `axes_text`, the form messages print coordinates in.
+variable: `coordinate_factors`, which stands each component for its coordinate,
+`value_shape`, the shape of a value of a variable, and `coordinates_text`, the form
+messages print coordinates in.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from qewton.config.variables import Variable
+
+Shape = tuple[int, ...]
 
 
 class TimeVariable(Variable):
@@ -32,10 +35,20 @@ class TimeVariable(Variable):
         super().__init__(name, dim=1)
 
 
-def axes_text(axes: Iterable[Variable]) -> str:
+def value_shape(dim: int | tuple[int, ...] | None) -> Shape | None:
+    """The shape of a value whose Variable has dimension `dim`: () for 1, (n,) for n,
+    a tuple as given, and None for an undeclared dimension."""
+    if dim is None:
+        return None
+    if isinstance(dim, tuple):
+        return dim
+    return () if dim == 1 else (dim,)
+
+
+def coordinates_text(coordinates: Iterable[Variable]) -> str:
     """Coordinates as messages show them: their names, sorted and comma-separated,
     e.g. "t, x"."""
-    return ", ".join(sorted(str(axis.name) for axis in axes))
+    return ", ".join(sorted(str(coordinate.name) for coordinate in coordinates))
 
 
 def check_coordinate(var: object) -> Variable:

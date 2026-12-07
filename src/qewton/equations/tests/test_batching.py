@@ -17,6 +17,7 @@ from qewton.equations import (
     dot,
     grad,
 )
+from qewton.geometries.discrete.point_cloud import PointCloud
 
 
 def scalar(name, inputs):
@@ -63,7 +64,7 @@ def test_a_constant_coefficient_is_affine_in_the_operator():
     )
     entry = entry_of(task, "nu")
     assert entry.mode is BatchMode.OPERATOR_AFFINE
-    assert entry.constraints == (0, 2)
+    assert entry.constraint_indices == (0, 2)
     assert [u.variable.name for u in entry.reaches] == ["u"]
     assert entry.axis.name == "p_nu"
 
@@ -72,7 +73,12 @@ def test_a_coefficient_that_depends_on_x_is_not_separable():
     problem, s = poisson(nu_on_x=True)
     task = problem.task(
         unknown=[s["u"]],
-        fixed={**fixed_data(s, s["nu"]), s["omega"]: object()},
+        fixed={
+            **fixed_data(s, s["nu"]),
+            s["omega"]: PointCloud(
+                s["omega"].ambient, np.random.rand(4, s["omega"].ambient.dim)
+            ),
+        },
         varying={s["nu"]: np.ones((3, 4))},
     )
     assert entry_of(task, "nu").mode is BatchMode.OPERATOR_NONLINEAR
@@ -85,14 +91,12 @@ def test_a_varying_source_only_changes_the_right_hand_side():
     )
     entry = entry_of(task, "f")
     assert entry.mode is BatchMode.SOURCE_ONLY
-    assert entry.constraints == (0,)
+    assert entry.constraint_indices == (0,)
 
 
 def test_a_varying_set_is_a_geometry_batch():
     problem, s = poisson()
-    task = problem.task(
-        unknown=[s["u"]], fixed=fixed_data(s), varying={s["omega"]: "moving"}
-    )
+    task = problem.task(unknown=[s["u"]], fixed=fixed_data(s), varying=[s["omega"]])
     (entry,) = AnalysisContext(task).batching.entries
     assert entry.mode is BatchMode.GEOMETRY
     assert entry.owner == s["omega"]

@@ -100,6 +100,11 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
         return np.load(path, allow_pickle=True)
 
     @classmethod
+    def held_in_memory(cls, data) -> bool:
+        """Whether the array is held in memory: anything but a memory map."""
+        return not isinstance(data, np.memmap)
+
+    @classmethod
     def memory_consumption(cls, data) -> int:
         """Returns the memory consumption of the given data in bytes.
 

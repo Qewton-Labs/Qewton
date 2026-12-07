@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from qewton.geometries.discrete.point_cloud import PointCloud
 from qewton.config.variables import Variable
 from qewton.equations import (
     TimeVariable,
@@ -46,12 +47,14 @@ from qewton.equations import (
     lap,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import ConditionKind, CountScope
-from qewton.equations.analysis.classification.equations import PdeType
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.analysis.structure.structure import derivative_orders
+from qewton.equations.analysis import (
+    ConditionKind,
+    CountScope,
+    PdeType,
+    AnalysisContext,
+)
 from qewton.equations.diagnostics import Severity
-from qewton.equations.expr.ops import Linearity
+from qewton.equations.expr import Linearity
 
 DIR, NEU, ROB, INI = (
     ConditionKind.DIRICHLET,
@@ -92,7 +95,7 @@ def warnings(diagnostics):
 
 
 def residual_of(weak, row=0):
-    return next(r for r in weak.residuals if r.row == row)
+    return next(r for r in weak.residuals if r.constraint_index == row)
 
 
 def body(weak, row=0):
@@ -451,7 +454,11 @@ def test_varying_rigidity_adds_a_batch_axis_and_keeps_the_form():
     s = plate()
     problem = biharmonic(s, *_clamped(s), bulk=s.lap(s.D * s.lap(s.u)))
     task = problem.task(
-        unknown=[s.u], varying={s.D: np.ones(5)}, fixed={s.omega: object()}
+        unknown=[s.u],
+        varying={s.D: np.ones(5)},
+        fixed={
+            s.omega: PointCloud(s.omega.ambient, np.random.rand(4, s.omega.ambient.dim))
+        },
     )
     axis = task.batch_axes[s.D]
     assert AnalysisContext(task).inherited_batch_axes == {s.u: (axis,)}
@@ -527,10 +534,10 @@ def test_partial_derivative_conditions_have_the_right_kinds():
 def _max_spatial_order(weak, symbol, time=None):
     return max(
         (
-            max((o for a, o in orders.items() if a != time), default=0)
+            orders.spatial(time)
             for r in weak.residuals
             for t in r.terms
-            for s, orders in derivative_orders(t.integrand).items()
+            for s, orders in t.integrand.derivative_orders().items()
             if s == symbol
         ),
         default=0,
@@ -747,7 +754,7 @@ def test_cahn_hilliard_no_flux_conditions_leave_no_boundary_terms(mixed):
     # Mixed: ∂ₙμ = 0 kills -∮ ∂ₙμ q, ∂ₙc = 0 kills ∮ ∂ₙc ε² w.
     problem, unknowns = cahn_hilliard(mixed)
     _, weak = analyse(problem, *unknowns)
-    assert all(not boundary(weak, r.row) for r in weak.residuals)
+    assert all(not boundary(weak, r.constraint_index) for r in weak.residuals)
     assert not weak.diagnostics
 
 
@@ -835,7 +842,9 @@ def test_pattern_forming_initial_counts(name, given):
 def test_swift_hohenberg_with_a_varying_bifurcation_parameter():
     problem, u, omega, params = pattern_problem(_swift_hohenberg)
     task = problem.task(
-        unknown=[u], varying={params["r"]: np.linspace(0, 1, 4)}, fixed={omega: object()}
+        unknown=[u],
+        varying={params["r"]: np.linspace(0, 1, 4)},
+        fixed={omega: PointCloud(omega.ambient, np.random.rand(4, omega.ambient.dim))},
     )
     axis = task.batch_axes[params["r"]]
     assert AnalysisContext(task).inherited_batch_axes == {u: (axis,)}

@@ -15,7 +15,7 @@ from qewton.equations import (
     grad,
     lap,
 )
-from qewton.equations.expr.ops import ShapeError
+from qewton.equations.expr import ShapeError
 
 x = Variable("x", dim=2)
 t = TimeVariable()

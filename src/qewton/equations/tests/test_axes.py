@@ -29,7 +29,7 @@ from qewton.equations.fixtures import (
     periodic_poisson,
     poisson,
 )
-from qewton.equations.geometry.coordinates import TimeVariable, coordinate_factors
+from qewton.equations.geometry import TimeVariable, coordinate_factors
 
 x = Variable("x", dim=2)
 t = TimeVariable()
@@ -61,33 +61,33 @@ class TestCoordinateFactors:
 
 class TestFreeAxes:
     def test_functions_follow_their_declared_inputs(self):
-        assert u.free_axes == {x, t}
-        assert f.free_axes == frozenset()
+        assert u.free_coordinates == {x, t}
+        assert f.free_coordinates == frozenset()
 
     def test_derivatives_and_arithmetic_keep_the_axes(self):
-        assert (dt(u, t) - lap(u, x) + f).free_axes == {x, t}
+        assert (dt(u, t) - lap(u, x) + f).free_coordinates == {x, t}
 
     def test_coordinates_depend_on_themselves(self):
-        assert (u * Coord_(t)).free_axes == {x, t}
-        assert Coord_(x).free_axes == {x}
+        assert (u * Coord_(t)).free_coordinates == {x, t}
+        assert Coord_(x).free_coordinates == {x}
 
     def test_restricting_to_a_time_slice_removes_time(self):
         initial = Product((Omega, Slice(t, 0.0)))
-        assert Restrict(u, initial).free_axes == {x}
+        assert Restrict(u, initial).free_coordinates == {x}
 
     def test_restricting_to_a_boundary_keeps_space(self):
-        assert Restrict(u, dO).free_axes == {x, t}
+        assert Restrict(u, dO).free_coordinates == {x, t}
 
     def test_integrals_remove_the_axes_of_the_set(self):
-        assert integral(u, Omega).free_axes == {t}
-        assert mean(u, Omega).free_axes == {t}
-        assert integral(u, Product((Omega, Interval))).free_axes == frozenset()
+        assert integral(u, Omega).free_coordinates == {t}
+        assert mean(u, Omega).free_coordinates == {t}
+        assert integral(u, Product((Omega, Interval))).free_coordinates == frozenset()
 
     def test_normal_lives_on_the_boundary_coordinates(self):
-        assert Normal(dO).free_axes == {x}
+        assert Normal(dO).free_coordinates == {x}
 
     def test_shift_keeps_the_axes(self):
-        assert shift(u, t, -1).free_axes == {x, t}
+        assert shift(u, t, -1).free_coordinates == {x, t}
 
 
 def Coord_(var):
@@ -139,7 +139,7 @@ class TestConstraintAxes:
         with pytest.raises(AxisError, match="depends on {s}"):
             Problem((Eq(v, 0).on(Omega),))
 
-    def test_a_global_constraint_has_no_free_axes(self):
+    def test_a_global_constraint_has_no_free_coordinates(self):
         Problem((Eq(mean(u, Product((Omega, Interval))), 0).on(None),))
         Problem((Eq(mean(u, Omega), 0).on(None),))  # lifted to every time
         with pytest.raises(AxisError, match="globally"):

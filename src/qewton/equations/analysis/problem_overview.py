@@ -7,23 +7,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from qewton.config.variables import Variable
-from qewton.equations.model.shapes import infer_shapes
-from qewton.equations.expr.ops import Shape
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.geometry.coordinates import coordinate_factors
-from qewton.equations.geometry.sets import (
-    Boundary,
-    Domain,
-    Interface,
-    Part,
-    Product,
-    SetNode,
-    Slice,
-    with_factors,
-)
+from qewton.equations.model import infer_shapes
+from qewton.equations.geometry import Shape, SetNode, coordinate_factors
+from qewton.equations.expr import FunctionSymbol
 
 if TYPE_CHECKING:
-    from qewton.equations.model.problem import Problem
+    from qewton.equations.model import Problem
 
 
 @dataclass(frozen=True)
@@ -51,7 +40,7 @@ class Overview:
         if self.time is not None:
             lines.append(f"  {self.time.name}  time")
         lines.append("sets:")
-        lines += [f"  {node}  {_describe_set(node)}" for node in self.sets]
+        lines += [f"  {node}  {node.describe()}" for node in self.sets]
         lines.append("functions:")
         for symbol, shape in self.functions.items():
             note = " (assumed)" if symbol in self.assumed else ""
@@ -75,27 +64,14 @@ def _describe_shape(shape: Shape) -> str:
     return f"tensor{shape}"
 
 
-def _describe_set(node: SetNode) -> str:
-    kinds = {
-        Domain: lambda n: f"domain in {', '.join(sorted(a.name for a in n.axes))}",
-        Boundary: lambda n: f"boundary of {n.of}",
-        Part: lambda n: f"part of {n.of}",
-        Interface: lambda n: f"interface of {n.first.name} and {n.second.name}",
-        Slice: lambda n: f"slice of {n.axis.name}",
-        Product: lambda n: "product",
-    }
-    describe = kinds.get(type(node), lambda n: type(n).__name__)
-    return describe(node)
-
-
 def overview(problem: Problem) -> Overview:
     """Collect the coordinates, sets and functions of a problem."""
     inference = infer_shapes(problem)
-    time = None if problem.time is None else problem.time.whole
+    time = problem.time
     space = tuple(
         sorted((a for a in problem.coordinates() if a != time), key=lambda a: str(a.name))
     )
-    sets = sorted(with_factors(problem.sets()), key=lambda s: (s.codim, str(s)))
+    sets = sorted(problem.sets_with_factors(), key=lambda s: (s.codim, str(s)))
     functions = dict(sorted(inference.shapes.items(), key=lambda kv: str(kv[0])))
     return Overview(
         time,

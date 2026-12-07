@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from qewton.algorithms import FCN, FCNDeepONet, PCANet, FNO
 from qewton.backends import FEMBackend
-from qewton.equations.model.task import TaskKind
+from qewton.equations.model import TaskKind
 from qewton.fingerprint.approaches.approach import Approach, Family
 from qewton.fingerprint.approaches.conditions import (
     AtLeast,

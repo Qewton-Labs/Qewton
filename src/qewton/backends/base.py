@@ -207,6 +207,16 @@ class ComputingBackend(Backend[TensorType]):
         )
 
     @classmethod
+    def held_in_memory(cls, data) -> bool:  # pylint: disable=unused-argument
+        """Whether a tensor of this backend is held in memory, as opposed to read
+        from storage on access (e.g. a memory map).
+
+        Args:
+            data (TensorType): The tensor to ask about.
+        """
+        return True
+
+    @classmethod
     def memory_consumption(cls, data) -> int:
         """Returns the memory consumption of the given data in bytes.
 

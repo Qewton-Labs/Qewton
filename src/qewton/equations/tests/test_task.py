@@ -13,8 +13,9 @@ from qewton.equations import (
     Variable,
     sin,
 )
-from qewton.equations.expr.leaves import Coord
+from qewton.equations.expr import Coord
 from qewton.equations.fixtures import heat, poisson, transmission
+from qewton.geometries.discrete.point_cloud import PointCloud
 
 
 def symbol(problem, name):
@@ -23,6 +24,11 @@ def symbol(problem, name):
 
 def omega(problem):
     return next(s for s in problem.sets() if str(s) == "Omega")
+
+
+def cloud(domain, count=10):
+    """A point cloud in the coordinate of `domain`, as its discrete geometry."""
+    return PointCloud(domain.ambient, np.random.rand(count, domain.ambient.dim))
 
 
 @pytest.fixture
@@ -94,14 +100,31 @@ def test_a_factor_of_a_product_can_get_a_mesh():
     h = heat()
     space = next(s for s in h.sets() if str(s).startswith("Omega"))
     factor = space.factors[0]
-    task = h.task(unknown=[symbol(h, "w")], fixed={factor: "mesh"})
-    assert task.meshes[factor] == "mesh"
+    geometry = cloud(factor)
+    task = h.task(unknown=[symbol(h, "w")], fixed={factor: geometry})
+    assert task.geometries[factor] is geometry
+    assert task.geometry_of(factor) is geometry
 
 
-def test_set_values_are_meshes(p):
-    task = p.task(unknown=[symbol(p, "u")], fixed={omega(p): "mesh"})
-    assert task.meshes[omega(p)] == "mesh"
+def test_set_values_are_discrete_geometries(p):
+    geometry = cloud(omega(p))
+    task = p.task(unknown=[symbol(p, "u")], fixed={omega(p): geometry})
+    assert task.geometries[omega(p)] is geometry
     assert task.roles[omega(p)] is Role.FIXED
+
+
+@pytest.mark.parametrize("value", ["mesh", object(), 1.0])
+def test_a_set_takes_only_a_discrete_geometry(p, value):
+    with pytest.raises(TaskError, match="discrete geometry"):
+        p.task(unknown=[symbol(p, "u")], fixed={omega(p): value})
+    task = p.task(unknown=[symbol(p, "u")])
+    with pytest.raises(TaskError, match="discrete geometry"):
+        task.set_data(omega(p), value)
+
+
+def test_a_varying_set_takes_no_geometry(p):
+    with pytest.raises(TaskError, match="without a value"):
+        p.task(unknown=[symbol(p, "u")], varying={omega(p): cloud(omega(p))})
 
 
 class TestValues:
@@ -137,7 +160,7 @@ class TestValues:
         g = symbol(p, "g")
         with pytest.raises(TaskError, match="give a mesh"):
             p.task(fixed={g: np.ones(10)})
-        p.task(fixed={g: np.ones(10), omega(p): "mesh"})
+        p.task(fixed={g: np.ones(10), omega(p): cloud(omega(p))})
 
     def test_time_axis_needs_no_mesh(self):
         h = heat()
@@ -168,17 +191,17 @@ def test_task_prints_its_roles(p):
 
 class TestSets:
     def test_a_set_can_vary(self, p):
-        task = p.task(unknown=[symbol(p, "u")], varying={omega(p): "meshes"})
+        task = p.task(unknown=[symbol(p, "u")], varying=[omega(p)])
         assert task.roles[omega(p)] is Role.VARYING
         assert task.batch_axes[omega(p)].name == "p_Omega"
         assert "varying sets: Omega" in str(task)
 
     def test_derived_sets_vary_with_their_base(self, p):
-        task = p.task(unknown=[symbol(p, "u")], varying={omega(p): "meshes"})
+        task = p.task(unknown=[symbol(p, "u")], varying=[omega(p)])
         assert all(task.varies(s) for s in p.sets())
 
     def test_fixed_sets_do_not_vary(self, p):
-        task = p.task(unknown=[symbol(p, "u")], fixed={omega(p): "mesh"})
+        task = p.task(unknown=[symbol(p, "u")], fixed={omega(p): cloud(omega(p))})
         assert not any(task.varies(s) for s in p.sets())
 
     def test_a_set_cannot_be_unknown(self, p):
@@ -187,7 +210,7 @@ class TestSets:
 
     def test_a_moving_split_on_a_fixed_boundary(self, p):
         names = {str(s): s for s in p.sets()}
-        task = p.task(unknown=[symbol(p, "u")], varying={names["Gamma_D"]: "split"})
+        task = p.task(unknown=[symbol(p, "u")], varying=[names["Gamma_D"]])
         assert task.varies(names["Gamma_D"]) and task.varies(names["Gamma_N"])
         assert not task.varies(names["Omega"])
         assert not task.varies(names["∂Omega"])
@@ -196,6 +219,6 @@ class TestSets:
         problem = transmission()
         (gamma,) = problem.interfaces
         left = gamma.first
-        task = problem.task(unknown=[symbol(problem, "u")], varying={left: "meshes"})
+        task = problem.task(unknown=[symbol(problem, "u")], varying=[left])
         assert task.varies(gamma) and task.varies(gamma.second)
         assert not task.varies(left.of)

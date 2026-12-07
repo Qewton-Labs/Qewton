@@ -3,17 +3,24 @@ normals and tangents of boundaries."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import ClassVar
 
 from qewton.config.variables import Variable
-from qewton.equations.expr.base import Axes, Expr, SymbolShapes
-from qewton.equations.expr.ops import Linearity, Shape, ShapeError, Solver, value_shape
-from qewton.equations.geometry.coordinates import (
+from qewton.equations.expr.base import Coordinates, Expr, SymbolShapes
+from qewton.equations.expr.derivatives import Path
+from qewton.equations.expr.linearity import Linearity
+from qewton.equations.expr.shapes import ShapeError, Solver
+from qewton.equations.geometry import (
+    SetNode,
+    Shape,
     check_coordinate,
     check_coordinate_product,
     coordinate_factors,
+    coordinates_text,
+    value_shape,
 )
-from qewton.equations.geometry.sets import SetNode, has_normal, set_free_axes
 from qewton.equations.scalars import is_integer, is_real, plain
 
 
@@ -58,18 +65,33 @@ class FunctionSymbol(Expr):
         """The name of the function, e.g. "u"."""
         return str(self.variable.name)
 
+    @property
+    def label(self) -> str:
+        """An identifier for the function, its name; used to name things after it,
+        as `SetNode.label` is for sets, such as the batch axis of a varying
+        function."""
+        return self.name
+
     def coordinates(self) -> tuple[Variable, ...]:
         return coordinate_factors(self.inputs) if self.inputs is not None else ()
 
+    def spatial_dim(self, time: Variable | None) -> int:
+        """The number of spatial coordinates the function depends on: the dimensions
+        of its inputs other than `time` (the time coordinate, or None)."""
+        return sum(axis.dim for axis in self.coordinates() if axis != time)
+
     def symbols(self) -> tuple[FunctionSymbol, ...]:
         return (self,)
+
+    def derivative_paths(self) -> Iterator[tuple[FunctionSymbol, Path]]:
+        yield self, ()
 
     def _shape(self, shapes: SymbolShapes) -> Shape | None:
         if self.variable.dim is None:
             return shapes.get(self)
         return value_shape(self.variable.dim)
 
-    def _free_axes(self) -> Axes:
+    def _free_coordinates(self) -> Coordinates:
         return frozenset(self.coordinates())
 
     def linearity(self, unknowns: frozenset[FunctionSymbol]) -> Linearity:
@@ -117,7 +139,7 @@ class Coord(Expr):
     def _shape(self, shapes: SymbolShapes) -> Shape | None:
         return ()
 
-    def _free_axes(self) -> Axes:
+    def _free_coordinates(self) -> Coordinates:
         return frozenset(self.coordinates())
 
 
@@ -156,6 +178,11 @@ class Const(Expr):
     def is_zero(self) -> bool:
         """Whether every entry is zero."""
         return self._all(self.value, lambda v: v == 0)
+
+    @property
+    def is_negative(self) -> bool:
+        """Whether it is a number below zero; a vector or matrix never is."""
+        return not isinstance(self.value, tuple) and self.value < 0
 
     @staticmethod
     def _filled(shape: Shape, value: float) -> float | tuple:
@@ -196,12 +223,17 @@ class Const(Expr):
 
 @dataclass(frozen=True)
 class FrameVector(Expr):
-    """A unit vector field of a boundary or interface `of`: its normal or tangent."""
+    """A unit vector field of a boundary or interface `of`: its normal or tangent.
+
+    `is_tangential` says whether the vector lies in the tangent space of the set.
+    """
+
+    is_tangential = False
 
     of: SetNode
 
     def __post_init__(self):
-        if not has_normal(self.of):
+        if not self.of.has_normal:
             raise ValueError(
                 f"A {type(self).__name__.lower()} only exists on a boundary, a part of "
                 "one, or an interface."
@@ -211,22 +243,43 @@ class FrameVector(Expr):
         return (self.of,)
 
     def _shape(self, shapes: SymbolShapes) -> Shape | None:
-        axes = self.of.axes
-        if len(axes) != 1:
+        coordinates = self.of.ordered_coordinates
+        if len(coordinates) != 1:
             raise ShapeError(
                 f"A {type(self).__name__.lower()} needs a single coordinate, "
-                f"got {len(axes)}."
+                f"got {len(coordinates)}."
             )
-        (axis,) = axes
-        return (axis.dim,)
+        (coordinate,) = coordinates
+        return (coordinate.dim,)
 
-    def _free_axes(self) -> Axes:
-        return set_free_axes(self.of)
+    def _free_coordinates(self) -> Coordinates:
+        return self.of.free_coordinates
+
+    def dot(self, other: FrameVector) -> float | None:
+        """The scalar product with the unit vector `other`: 1 for two normals or two
+        tangents of one set, 0 for a normal and a tangent of it, None for vectors of
+        different sets."""
+        if other.of != self.of:
+            return None
+        return 1.0 if self.is_tangential == other.is_tangential else 0.0
 
 
 @dataclass(frozen=True)
 class Normal(FrameVector):
     """The outward unit normal of a boundary, or of an interface (first to second)."""
+
+    def component(self, coordinate: Variable) -> Expr:
+        """nᵢ, the component along `coordinate`, which must be a component of the
+        single coordinate the set lives in (x₁ of x for a set in x)."""
+        coordinates = self.of.ordered_coordinates
+        leaves = coordinates[0].leaves if len(coordinates) == 1 else []
+        if coordinate not in leaves:
+            raise ValueError(
+                f"The normal of {self.of} has no component along {coordinate.name}: "
+                f"it lives in {coordinates_text(coordinates)}, so the component "
+                "exists only for a component of a single coordinate."
+            )
+        return self[leaves.index(coordinate)]
 
 
 @dataclass(frozen=True)
@@ -238,9 +291,13 @@ class Tangent(FrameVector):
     of a vector with `tangential(v, boundary)` instead.
     """
 
+    is_tangential = True
+    # The dimension of the domains whose boundaries have a tangent.
+    DIMENSION: ClassVar[int] = 2
+
     def __post_init__(self):
         super().__post_init__()
-        if self.shape not in (None, (2,)):
+        if self.shape not in (None, (self.DIMENSION,)):
             raise ShapeError(
                 f"A tangent vector exists on the boundary of a two-dimensional domain "
                 f"only, not in {self.shape}; use tangential(v, boundary) for the "

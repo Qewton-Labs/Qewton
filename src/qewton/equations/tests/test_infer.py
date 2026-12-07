@@ -26,7 +26,7 @@ from qewton.equations.fixtures import (
     periodic_poisson,
     poisson,
 )
-from qewton.equations.model.shapes import infer_shapes
+from qewton.equations.model import infer_shapes
 
 x = Variable("x", dim=2)
 t = TimeVariable()

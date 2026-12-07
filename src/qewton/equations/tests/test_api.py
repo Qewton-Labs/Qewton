@@ -2,12 +2,16 @@ import pytest
 
 from qewton.config.variables import Variable
 from qewton.equations.expr import api
-from qewton.equations.expr.apply import Apply
-from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol
-from qewton.equations.expr.wrappers import Integral, Shift
-from qewton.equations.expr.ops import OPS
-from qewton.equations.geometry.sets import Domain
-from qewton.equations.geometry.coordinates import TimeVariable
+from qewton.equations.expr import (
+    Apply,
+    Const,
+    Coord,
+    FunctionSymbol,
+    Integral,
+    Shift,
+    OPS,
+)
+from qewton.equations.geometry import Domain, TimeVariable
 
 x = Variable("x", dim=2)
 t = TimeVariable()
@@ -20,7 +24,7 @@ nu = FunctionSymbol(Variable("nu"), None)
 
 
 class TestDerivatives:
-    def test_gradient_takes_the_axes(self):
+    def test_gradient_builds_its_node(self):
         assert api.grad(u, x) == Apply(OPS.grad, (u, x))
 
     def test_gradient_over_space_and_time(self):
@@ -41,11 +45,22 @@ class TestDerivatives:
     def test_time_derivative_is_the_partial_derivative_along_time(self):
         assert api.dt(u_xt, t) == api.d(u_xt, t)
 
-    def test_derivatives_need_their_axes(self):
+    def test_time_derivative_needs_the_time_coordinate(self):
+        s = Variable("s", dim=1)
+        u_xs = FunctionSymbol(Variable("u"), x * s)
+        with pytest.raises(ValueError, match="TimeVariable"):
+            api.dt(u_xs, s)
+
+    def test_gradient_takes_the_coordinates(self):
+        gradient = api.grad(u_xt, x * t)
+        assert gradient.along == x * t and gradient.coordinates() == (x, t)
+        assert api.lap(u, x).along == x and Apply(OPS.add, (u, v)).along is None
+
+    def test_derivatives_need_their_coordinates(self):
         with pytest.raises(TypeError):
             api.grad(u)
 
-    def test_axes_must_be_coordinates(self):
+    def test_derivative_coordinates_must_be_coordinates(self):
         with pytest.raises(ValueError):
             api.div(v, Const(1.0))
 
@@ -134,7 +149,7 @@ class TestShift:
         assert str(api.shift(self.u1, x, (-1, 0))) == "u(x + (−1, 0))"
 
     def test_delay_equation_builds(self):
-        from qewton.equations.model.constraints import Eq
+        from qewton.equations.model import Eq
 
         eq = Eq(api.dt(self.u1, t), api.shift(self.u1, t, -1))
         assert str(eq.lhs) == "∂u/∂t"
@@ -146,7 +161,7 @@ class TestShift:
             api.shift(self.u1, t, FunctionSymbol(Variable("s", dim=1), t))
 
     def test_offset_shape_follows_the_axis(self):
-        from qewton.equations.expr.ops import ShapeError
+        from qewton.equations.expr import ShapeError
 
         with pytest.raises(ShapeError):
             api.shift(self.u1, x, 1)

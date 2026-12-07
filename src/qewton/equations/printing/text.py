@@ -1,4 +1,4 @@
-"""Readable text for expressions, sets, constraints and problems.
+"""Readable text for expressions, sets, constraints, problems and weak forms.
 
     pretty(-div(nu * grad(u, x), x))  gives  "−∇_x·(nu·∇_x u)"
 
@@ -14,18 +14,22 @@ from functools import singledispatchmethod
 from typing import ClassVar
 
 from qewton.config.variables import Variable
-from qewton.equations.expr.apply import Apply
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import (
+from qewton.equations.expr import (
+    Apply,
+    Expr,
     Const,
     Coord,
-    FrameVector,
     FunctionSymbol,
     Normal,
+    Tangent,
+    OPS,
+    Operator,
+    Index,
+    Integral,
+    Restrict,
+    Shift,
 )
-from qewton.equations.expr.ops import OPS, Operator
-from qewton.equations.expr.wrappers import Index, Integral, Restrict, Shift
-from qewton.equations.geometry.sets import (
+from qewton.equations.geometry import (
     Boundary,
     Domain,
     Interface,
@@ -36,8 +40,8 @@ from qewton.equations.geometry.sets import (
     SetNode,
     Slice,
 )
-from qewton.equations.model.constraints import Constraint, PendingConstraint, Relation
-from qewton.equations.model.problem import Problem
+from qewton.equations.compile import FormTerm, Measure, Residual, WeakProblem
+from qewton.equations.model import Constraint, PendingConstraint, Relation, Problem
 from qewton.equations.printable import Printable
 
 # Precedence levels, loosest binding first.
@@ -52,7 +56,8 @@ class TextPrinter:
     """Prints symbolic objects as one-line text with mathematical notation.
 
     `print(obj)` takes an expression, a coordinate, a set, a constraint (also one
-    without a set yet), a partition, a periodic declaration or a problem, and raises
+    without a set yet), a partition, a periodic declaration, a problem, or a part of
+    a weak form (a measure, a term, a residual or the weak problem), and raises
     TypeError for anything else. Operators in `prefix` are written before their
     operand (∇_x u, Δ_x u); `d` is written as a quotient (∂u/∂t); other operators
     without a rule print as `name(arguments)`.
@@ -117,9 +122,12 @@ class TextPrinter:
         return self.value(expr.value)
 
     @node.register
-    def _frame(self, expr: FrameVector) -> str:
-        letter = "n" if isinstance(expr, Normal) else "τ"
-        return f"{letter}_{{{self.set(expr.of)}}}"
+    def _normal(self, expr: Normal) -> str:
+        return f"n_{{{self.set(expr.of)}}}"
+
+    @node.register
+    def _tangent(self, expr: Tangent) -> str:
+        return f"τ_{{{self.set(expr.of)}}}"
 
     @node.register
     def _restricted(self, expr: Restrict) -> str:
@@ -132,7 +140,7 @@ class TextPrinter:
     @node.register
     def _shift(self, expr: Shift) -> str:
         name, offset = expr.axis.name, expr.offset
-        if isinstance(offset, Const) and self._negative(offset):
+        if isinstance(offset, Const) and offset.is_negative:
             moved = f"{name} {_MINUS} {self.value(-offset.value)}"  # type: ignore
         else:
             moved = f"{name} + {self.operand(offset, ADD + 1)}"
@@ -211,19 +219,15 @@ class TextPrinter:
 
     def level(self, expr: Expr) -> int:
         """The precedence level of `expr` (see ADD ... ATOM)."""
-        if isinstance(expr, Const) and self._negative(expr):
+        if isinstance(expr, Const) and expr.is_negative:
             return NEG
         if not isinstance(expr, Apply):
             return ATOM
         return self.precedence.get(expr.op, ATOM)
 
-    @staticmethod
-    def _negative(expr: Const) -> bool:
-        return not isinstance(expr.value, tuple) and expr.value < 0
-
     def _signed(self, expr: Expr) -> bool:
         if isinstance(expr, Const):
-            return self._negative(expr)
+            return expr.is_negative
         return isinstance(expr, Apply) and expr.op is OPS.neg
 
     @staticmethod
@@ -260,10 +264,19 @@ class TextPrinter:
     def _named(self, node: Domain | Part) -> str:
         return node.name
 
+    @singledispatchmethod
+    def operand_set(self, node: SetNode) -> str:
+        """The text of a set as the operand of ∂: in parentheses unless named."""
+        return f"({self.set(node)})"
+
+    @operand_set.register(Domain)
+    @operand_set.register(Part)
+    def _named_operand(self, node: Domain | Part) -> str:
+        return self.set(node)
+
     @set.register
     def _boundary(self, node: Boundary) -> str:
-        inner = self.set(node.of)
-        return f"∂{inner}" if isinstance(node.of, (Domain, Part)) else f"∂({inner})"
+        return f"∂{self.operand_set(node.of)}"
 
     @set.register
     def _interface(self, node: Interface) -> str:
@@ -271,10 +284,7 @@ class TextPrinter:
 
     @set.register
     def _product_set(self, node: Product) -> str:
-        return " × ".join(
-            f"({self.set(f)})" if isinstance(f, Product) else self.set(f)
-            for f in node.factors
-        )
+        return " × ".join(self.set(f) for f in node.factors)
 
     @set.register
     def _slice(self, node: Slice) -> str:
@@ -335,12 +345,44 @@ class TextPrinter:
 
     # endregion
 
+    # region Weak forms
+    @print.register
+    def _measure(self, measure: Measure) -> str:
+        symbol = "ds" if measure.is_boundary else "dx"
+        return f"{symbol}({measure.on.label})" if measure.is_part else symbol
+
+    @print.register
+    def _form_term(self, term: FormTerm) -> str:
+        sign = "+" if term.sign > 0 else "-"
+        return f"{sign} ∫ {self.node(term.integrand)} {self.print(term.measure)}"
+
+    @print.register
+    def _residual(self, residual: Residual) -> str:
+        body = " ".join(self.print(term) for term in residual.terms) or "0"
+        return f"F[{self.node(residual.test)}] = {body} = 0"
+
+    @print.register
+    def _weak_problem(self, weak: WeakProblem) -> str:
+        lines = [f"find {', '.join(self.node(u) for u in weak.unknowns)}:"]
+        lines += [f"  {self.print(residual)}" for residual in weak.residuals]
+        lines += [f"  essential: {self.print(c)}" for c in weak.essential]
+        lines += [f"  also: {self.print(c)}" for c in weak.constraints]
+        lines += [
+            f"  {self.node(unknown)} in {space.value}"
+            for unknown, space in weak.spaces.items()
+        ]
+        lines += [f"  {diagnostic}" for diagnostic in weak.diagnostics]
+        return "\n".join(lines)
+
+    # endregion
+
 
 _PRINTER = TextPrinter()
 
 
 def pretty(obj: object) -> str:
-    """Readable text for an expression, set, constraint, partition or problem."""
+    """Readable text for an expression, set, constraint, partition, problem or weak
+    form."""
     return _PRINTER.print(obj)
 
 

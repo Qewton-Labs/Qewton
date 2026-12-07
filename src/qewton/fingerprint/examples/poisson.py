@@ -30,7 +30,7 @@ import numpy as np
 
 import qewton.equations as eq
 from qewton.backends import NumPyBackend
-from qewton.equations.model.task import Task
+from qewton.equations.model import Task
 from qewton.geometries.base import DiscreteGeometry
 from qewton.geometries.continuous.domains_2d.circle import Circle
 from qewton.geometries.discrete.grid_geometry import GridGeometry

@@ -5,14 +5,20 @@ A node class says in its own methods what it is made of and what follows from th
 - structure: `children`, `with_children`, `sets`, `coordinates`, from which `walk`,
   `transform`, `symbols` and `contains` follow;
 - its output shape: `_shape(shapes)`, read through `shape` and `shape_with`;
-- the coordinates it varies with: `_free_axes()`, read through `free_axes`;
+- the coordinates it varies with: `_free_coordinates()`, read through
+  `free_coordinates`;
 - how it depends on given unknowns: `linearity(unknowns)`;
+- the terms of the sum it is: `signed_terms()`;
+- the derivative it takes, `differentiation()`, from which `derivative_paths`,
+  `derivative_orders` and `differentiated_coordinates` follow, and the coordinates
+  it couples distant points along, `nonlocal_coordinates`;
+- the same expression in more basic operators: `expanded()`;
 - what a known result shape says about its operands, for shape inference:
   `require_shape` and `require_operand_shapes`.
 
 The base class has a default for everything except `_shape`. A new node class
 defines `_shape`, and a printer in `printing/text.py`, without which `str(node)`
-raises. Building a node checks its shape and axes at once (`_check`).
+raises. Building a node checks its shape and coordinates at once (`_check`).
 """
 
 from __future__ import annotations
@@ -22,17 +28,21 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 from qewton.config.variables import Variable
-from qewton.equations.expr.ops import OPS, Linearity, OpLinearity, Shape, Solver
-from qewton.equations.geometry.sets import SetNode
+from qewton.equations.expr.derivatives import DerivativeOrders, Differentiation, Path
+from qewton.equations.expr.linearity import Linearity, OpLinearity
+from qewton.equations.expr.ops import OPS
+from qewton.equations.expr.shapes import Solver
+from qewton.equations.geometry import SetNode, Shape
 from qewton.equations.printable import Printable
 
 if TYPE_CHECKING:
     from qewton.equations.expr.leaves import FunctionSymbol
 
-Axes = frozenset[Variable]
+Coordinates = frozenset[Variable]
 SymbolShapes = Mapping["FunctionSymbol", Shape]
 
 
+# pylint: disable-next=too-many-public-methods
 class Expr(Printable):
     """Base class of expressions: the sides of equations, conditions and so on."""
 
@@ -107,19 +117,90 @@ class Expr(Printable):
     # endregion
 
     # region Coordinates
-    def _free_axes(self) -> Axes:
+    def _free_coordinates(self) -> Coordinates:
         """The coordinates this node varies with. By default those of its children;
         a node that adds or removes coordinates overrides this."""
-        return frozenset().union(*(child.free_axes for child in self.children()))
+        return frozenset().union(*(child.free_coordinates for child in self.children()))
 
     @cached_property
-    def free_axes(self) -> Axes:
+    def free_coordinates(self) -> Coordinates:
         """The coordinates the value of this expression varies with, e.g. {x, t}.
 
         A function depends on its declared inputs, a constant on none; restricting to
         a slice removes the sliced coordinate, integrating over a set its coordinates.
         """
-        return self._free_axes()
+        return self._free_coordinates()
+
+    # endregion
+
+    # region Sums
+    def signed_terms(self, sign: int = 1) -> Iterator[tuple[Expr, int]]:
+        """The expression cut at its top-level sums: each term with its sign (+1 or
+        -1), the sign of the whole being `sign`. An expression that is no sum is its
+        own single term."""
+        yield self, sign
+
+    # endregion
+
+    # region Rewriting
+    def expanded(self) -> Expr:
+        """This node written with more basic operators, e.g. lap(u, x) as
+        div(grad(u, x), x); the node itself by default. Its children stay as they are."""
+        return self
+
+    # endregion
+
+    # region Derivatives and coupling
+    def differentiation(self) -> Differentiation | None:
+        """The derivative this node takes of its operands; None for a node that takes
+        none, the default."""
+        return None
+
+    def derivative_paths(self) -> Iterator[tuple[FunctionSymbol, Path]]:
+        """Every occurrence of a function in this expression, with the derivatives
+        on the path from this node to it, outermost first."""
+        # pylint: disable-next=assignment-from-none
+        step = self.differentiation()
+        above: Path = () if step is None else (step,)
+        for child in self.children():
+            for symbol, path in child.derivative_paths():
+                yield symbol, above + path
+
+    def derivative_orders(self) -> dict[FunctionSymbol, DerivativeOrders]:
+        """How often each function in this expression is differentiated, and along
+        what (see `expr/derivatives.py`), in order of first appearance."""
+        paths: dict[FunctionSymbol, list[Path]] = {}
+        for symbol, path in self.derivative_paths():
+            paths.setdefault(symbol, []).append(path)
+        return {symbol: DerivativeOrders.of(found) for symbol, found in paths.items()}
+
+    def differentiated_coordinates(
+        self, unknowns: Collection[FunctionSymbol]
+    ) -> frozenset[Variable]:
+        """The coordinates some derivative in this expression of an expression with
+        one of `unknowns` is taken along."""
+        # pylint: disable-next=assignment-from-none
+        step = self.differentiation()
+        own = step.along if step is not None and self.contains(unknowns) else frozenset()
+        return own.union(
+            *(child.differentiated_coordinates(unknowns) for child in self.children())
+        )
+
+    def nonlocal_coordinates(
+        self, unknowns: Collection[FunctionSymbol]
+    ) -> frozenset[Variable]:
+        """The coordinates along which this expression couples values of one of
+        `unknowns` at distant points: those an integral over them, or a shift along
+        them, acts on."""
+        return self._couples_along(unknowns).union(
+            *(child.nonlocal_coordinates(unknowns) for child in self.children())
+        )
+
+    def _couples_along(self, unknowns: Collection[FunctionSymbol]) -> frozenset[Variable]:
+        """The coordinates along which this node itself couples values of one of
+        `unknowns` at distant points; none by default."""
+        del unknowns
+        return frozenset()
 
     # endregion
 
@@ -157,7 +238,7 @@ class Expr(Printable):
         """Raise ShapeError or AxisError now if the known shapes or coordinates do
         not fit; node classes call this at the end of `__post_init__`."""
         _ = self.shape
-        _ = self.free_axes
+        _ = self.free_coordinates
 
     # region Building expressions
     def __add__(self, other):

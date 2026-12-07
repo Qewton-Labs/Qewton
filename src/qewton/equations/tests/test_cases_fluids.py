@@ -23,6 +23,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from qewton.geometries.discrete.point_cloud import PointCloud
 from qewton.config.variables import Variable
 from qewton.equations import (
     TimeVariable,
@@ -55,10 +56,9 @@ from qewton.equations import (
     sym,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import ConditionKind
-from qewton.equations.analysis.classification.equations import Inequality, PdeType
+from qewton.equations.analysis import ConditionKind, Inequality, PdeType
 from qewton.equations.diagnostics import Severity
-from qewton.equations.expr.ops import Linearity
+from qewton.equations.expr import Linearity
 
 DIRICHLET = ConditionKind.DIRICHLET
 NEUMANN = ConditionKind.NEUMANN
@@ -586,7 +586,7 @@ class TestNavierStokes:
             unknown=[u, p],
             fixed={
                 **{symbols[k]: v for k, v in values.items() if k != name},
-                omega: object(),
+                omega: PointCloud(omega.ambient, np.random.rand(4, omega.ambient.dim)),
             },
             varying={symbols[name]: np.linspace(1, 2, 3)},
         )

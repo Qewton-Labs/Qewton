@@ -20,12 +20,11 @@ from qewton.equations import (
     div,
     domain,
     grad,
-    marker_of,
     subdomains,
     weak_form,
 )
 from qewton.equations.diagnostics import Severity
-from qewton.equations.model.task import TaskError
+from qewton.equations.model import TaskError
 from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
@@ -74,13 +73,13 @@ class TestParts:
         Omega = domain(unit_square(name="Omega"))
         parts = boundary_parts(Omega)
         assert [p.name for p in parts] == ["bottom", "right", "top", "left"]
-        assert [p.marker for p in parts] == [1, 2, 3, 4]
+        assert [p.marker_id for p in parts] == [1, 2, 3, 4]
         assert all(p.of == Boundary(Omega) for p in parts)
 
     def test_subdomains_are_the_cell_markers(self):
         Omega = domain(unit_square(name="Omega"))
         lower, upper = subdomains(Omega)
-        assert (lower.name, lower.marker, upper.name, upper.marker) == (
+        assert (lower.name, lower.marker_id, upper.name, upper.marker_id) == (
             "lower",
             5,
             "upper",
@@ -94,8 +93,8 @@ class TestParts:
         top = boundary_parts(Omega)[2]
         by_hand = Part("top", Boundary(Domain("Omega", ambient=x)))
         assert top == by_hand and hash(top) == hash(by_hand)
-        assert marker_of(Part("top", Boundary(Omega))) == 3
-        assert marker_of(Part("inlet", Boundary(Omega))) is None
+        assert Part("top", Boundary(Omega)).resolved_marker_id() == 3
+        assert Part("inlet", Boundary(Omega)).resolved_marker_id() is None
 
     def test_geometries_without_markers_have_no_parts(self):
         square = domain(Rectangle(x, (0.0, 0.0), 1.0, 1.0, name="Omega"))
@@ -103,6 +102,27 @@ class TestParts:
             boundary_parts(square)
         with pytest.raises(ValueError, match="no geometry"):
             subdomains(Domain("Omega", ambient=x))
+
+
+class TestGeometryMarkers:
+    """What geometries answer about their markers."""
+
+    def test_a_mesh_names_its_subdomains_and_boundary_parts(self):
+        square = unit_square()
+        assert [m.name for m in square.subdomain_markers()] == ["lower", "upper"]
+        assert [m.id for m in square.boundary_markers()] == [1, 2, 3, 4]
+        assert square.covers_cells({5, 6}) and not square.covers_cells({5})
+        assert square.covers_boundary({1, 2, 3, 4})
+        assert not square.covers_boundary({1, 2, 3})
+
+    def test_a_continuous_geometry_has_no_markers(self):
+        rectangle = Rectangle(x, origin=(0.0, 0.0), width=1.0, height=1.0)
+        assert rectangle.subdomain_markers() == rectangle.boundary_markers() == ()
+        assert not rectangle.covers_cells({1}) and not rectangle.covers_boundary({1})
+
+    def test_a_domain_knows_whether_its_geometry_has_markers(self):
+        assert domain(unit_square(name="Omega")).has_markers
+        assert not Domain("Omega", ambient=x).has_markers
 
 
 class TestPartitions:

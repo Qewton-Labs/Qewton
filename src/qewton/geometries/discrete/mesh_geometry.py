@@ -7,6 +7,7 @@ import numpy as np
 from qewton.config.variables import Variable
 from qewton.geometries.base import Geometry, DiscreteGeometry, BoundaryGeometry, Structure
 from qewton.geometries.discrete.mesh import Mesh
+from qewton.geometries.markers import Marker
 from qewton.backends.base import TensorType, ComputingBackend
 from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
@@ -99,8 +100,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
 
     @property
     def topological_dim(self) -> int:
-        # A simplex with k vertices has dimension k - 1.
-        return self.mesh.cells.shape[1] - 1
+        return self.mesh.topological_dim
 
     @property
     def cells(self) -> np.ndarray:
@@ -119,8 +119,20 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         cell_volumes = self.mesh.compute_cell_volumes()
         return self.backend.math.sum(cell_volumes)
 
-    def get_marker(self, marker):
-        return self.get_submesh(marker=marker)
+    def get_region(self, name):
+        return self.get_submesh(marker=name)
+
+    def subdomain_markers(self) -> tuple[Marker, ...]:
+        return self.mesh.subdomain_markers()
+
+    def boundary_markers(self) -> tuple[Marker, ...]:
+        return self.mesh.boundary_markers()
+
+    def covers_cells(self, ids: set[int]) -> bool:
+        return self.mesh.covers_cells(ids)
+
+    def covers_boundary(self, ids: set[int]) -> bool:
+        return self.mesh.covers_boundary(ids)
 
     def mesh_info(self):
         """Print out some general information about the mesh."""
@@ -261,7 +273,9 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
             not_found = not_found[..., None]
         nan = self.backend.build_tensor(float("nan"))
         return self._transfer(
-            self.backend.math.where(not_found, nan, interpolated), points_device, warn=False
+            self.backend.math.where(not_found, nan, interpolated),
+            points_device,
+            warn=False,
         )
 
     def locate(self, points):
@@ -508,7 +522,9 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
         points, idx = self.mesh.sample_random_from_vertices(n_points, device=self.device)
         if include_normals:
             normals = self.geometry.mesh.boundary_normals_at_vertex[idx]
-            return self._transfer(points, device), self._transfer(normals, device, warn=False)
+            return self._transfer(points, device), self._transfer(
+                normals, device, warn=False
+            )
         return self._transfer(points, device)
 
     def sample_grid_from_discretization(
@@ -517,7 +533,9 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
         points, idx = self.mesh.sample_grid_from_vertices(n_points, device=self.device)
         if include_normals:
             normals = self.geometry.mesh.boundary_normals_at_vertex[idx]
-            return self._transfer(points, device), self._transfer(normals, device, warn=False)
+            return self._transfer(points, device), self._transfer(
+                normals, device, warn=False
+            )
         return self._transfer(points, device)
 
     def sample_random_uniform(
@@ -527,7 +545,9 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
         if include_normals:
             idx_mapped = self.mesh.map_cells_to_original(idx)
             normals = self.geometry.mesh.boundary_normals[idx_mapped]
-            return self._transfer(points, device), self._transfer(normals, device, warn=False)
+            return self._transfer(points, device), self._transfer(
+                normals, device, warn=False
+            )
         return self._transfer(points, device)
 
     def sample_grid(
@@ -536,7 +556,9 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
         result = self._sample_grid_here(n_points, include_normals)
         if include_normals:
             points, normals = result
-            return self._transfer(points, device), self._transfer(normals, device, warn=False)
+            return self._transfer(points, device), self._transfer(
+                normals, device, warn=False
+            )
         return self._transfer(result, device)
 
     def _sample_grid_here(self, n_points: int, include_normals: bool):

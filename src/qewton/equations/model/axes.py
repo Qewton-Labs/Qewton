@@ -33,7 +33,7 @@ reads: the coordinates in the order of the function's inputs, the components las
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from math import prod
@@ -44,16 +44,13 @@ import numpy as np
 from qewton.config.axes import (
     Axes,
     BatchAxes,
-    EllipsisAxes,
-    EllipsisDim,
     FeatureAxes,
     GeometryAxes,
 )
 from qewton.config.data_configurations.base import DataConfiguration
 from qewton.config.variables import Variable
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.expr.ops import Shape
-from qewton.equations.geometry.coordinates import axes_text, coordinate_factors
+from qewton.equations.expr import FunctionSymbol
+from qewton.equations.geometry import Shape, coordinates_text, coordinate_factors
 from qewton.geometries.base import DiscreteGeometry, Geometry, Structure
 
 Lengths = tuple[int | None, ...]
@@ -66,6 +63,28 @@ class Discretization(Enum):
     VALUES = "one value per sample"
     GRID = "grid"
     POINTS = "points"
+
+    @classmethod
+    def of(cls, structure: Structure) -> Discretization:
+        """How values at the points of a geometry connected as `structure` are laid
+        out: on a grid for a grid, else at a list of points."""
+        return cls.GRID if structure is Structure.GRID else cls.POINTS
+
+    def points_named(self, structure: Structure | None) -> str:
+        """What the points of values laid out so are called, at the points of a
+        geometry connected as `structure` (None without one): "grid points",
+        "mesh nodes" or "points"."""
+        if self is Discretization.GRID:
+            return POINT_NAMES[Structure.GRID]
+        return POINT_NAMES.get(structure, POINT_NAMES[Structure.POINTS])  # type: ignore[arg-type]
+
+
+# What the points of a geometry of each structure are called.
+POINT_NAMES = {
+    Structure.GRID: "grid points",
+    Structure.MESH: "mesh nodes",
+    Structure.POINTS: "points",
+}
 
 
 class GridSpacing(Enum):
@@ -100,6 +119,14 @@ class BatchRule(Enum):
     NONE = "none"
     ONE = "one"
     ANY = "any"
+
+    def stored(self, config: DataConfiguration | None) -> int:
+        """The number of batch axes data under this rule is stored with: one per
+        BatchAxes its configuration `config` starts with; without one, a single
+        axis of instances unless it takes a single value."""
+        if config is not None:
+            return len(SampleAxes.batch_axes_of(config))
+        return 0 if self is BatchRule.NONE else 1
 
 
 class UnreadableShape(ValueError):
@@ -160,19 +187,43 @@ class CoordinateAxes:
 
     def placed_at(self, geometry: DiscreteGeometry) -> CoordinateAxes:
         """These axes with their values at the points of `geometry`."""
-        grid = geometry.structure is Structure.GRID
-        kind = Discretization.GRID if grid else Discretization.POINTS
+        kind = Discretization.of(geometry.structure)
         return replace(self, discretization=kind, geometry=geometry)
+
+    def positions(self) -> np.ndarray | None:
+        """The points along this coordinate, one row each in the order of the
+        values: the coordinates of the points of the geometry, or for a grid
+        without a geometry its array indices; None if not known. The lengths of
+        the axes must be known. Raises UnreadableShape if the geometry has another
+        number of points than the axes."""
+        if None in self.shape:
+            raise UnreadableShape(
+                f"The axes of {self.coordinate.name} have open lengths {self.shape}; "
+                "their positions are known once a sample gives the lengths."
+            )
+        if self.geometry is not None:
+            points = np.asarray(self.geometry.coordinates(), dtype=float)
+        elif self.discretization is Discretization.GRID:
+            grids = np.meshgrid(
+                *(np.arange(n, dtype=float) for n in self.shape), indexing="ij"  # type: ignore[arg-type]
+            )
+            points = np.stack([grid.ravel() for grid in grids], axis=1)
+        else:
+            return None
+        count = prod(self.shape)  # type: ignore[arg-type]
+        if len(points) != count:
+            raise UnreadableShape(
+                f"The geometry of {self.coordinate.name} has {len(points)} points, "
+                f"but its axes hold {count} values."
+            )
+        return points
 
     def describe(self, size: Shape) -> str:
         """Where the values along this coordinate sit, for axes of lengths `size`."""
         name = self.coordinate.name
         if self.discretization is Discretization.GRID and len(size) > 1:
             return f"a {' × '.join(map(str, size))} grid of {name}"
-        if self.discretization is Discretization.GRID:
-            what = "grid points"
-        else:
-            what = {Structure.MESH: "mesh nodes"}.get(self.structure, "points")  # type: ignore[arg-type]
+        what = self.discretization.points_named(self.structure)
         return f"{prod(size)} {what} of {name}"
 
 
@@ -210,7 +261,7 @@ class SampleAxes:
         """The axes `config` gives the samples of `function`, whose output has shape
         `output`; `rule` says how many BatchAxes it may start with. Raises
         UnreadableShape if the configuration does not fit."""
-        return _ConfigReader(function, output, rule).read(config)
+        return ConfigurationReader(function, output, rule).read(config)
 
     @staticmethod
     def batch_axes_of(config: DataConfiguration | None) -> tuple[Axes, ...]:
@@ -221,23 +272,6 @@ class SampleAxes:
             if not isinstance(axes, BatchAxes):
                 break
             found.append(axes.representative)
-        return tuple(found)
-
-    @staticmethod
-    def labels_of(config: DataConfiguration) -> tuple[str, ...]:
-        """What each axes of `config` hold, as text: "batch", the name of the
-        coordinate of a geometry, "components"."""
-        found = []
-        for axes in config.axes:
-            if isinstance(axes, BatchAxes):
-                found.append("batch")
-            elif isinstance(axes, GeometryAxes):
-                variable = axes.geometry.variable
-                found.append("?" if variable.is_empty else str(variable.name))
-            elif isinstance(axes, FeatureAxes):
-                found.append("components")
-            else:
-                found.append("?")
         return tuple(found)
 
     def __getitem__(self, coordinate: Variable) -> CoordinateAxes:
@@ -263,11 +297,7 @@ class SampleAxes:
         structures = {c.structure for c in self.coordinates}
         if not self.coordinates or None in structures:
             return None
-        if structures == {Structure.GRID}:
-            return Structure.GRID
-        if structures == {Structure.POINTS}:
-            return Structure.POINTS
-        return Structure.MESH
+        return Structure.of_product(structures)  # type: ignore[arg-type]
 
     @property
     def placed(self) -> frozenset[Variable]:
@@ -348,69 +378,92 @@ class SampleAxes:
         return shape if self.order is None else tuple(shape[i] for i in self.order)
 
 
-class _ConfigReader:
-    """Reads a DataConfiguration against the function its data belongs to."""
+class ConfigurationReader:
+    """Reads a DataConfiguration against the function its data belongs to: the
+    function, the shape of its output and the `BatchRule` of its data. Each kind of
+    axes after the BatchAxes is read by its entry in `readers`.
+
+    While reading, `found` collects the axes of each coordinate with their stored
+    positions, `components` and `feature` the lengths and positions of the output
+    components, and `labels` and `lengths` name and measure every stored axis.
+    """
 
     def __init__(self, function: FunctionSymbol, output: Shape, rule: BatchRule) -> None:
         self.function = function
         self.output = output
         self.rule = rule
         self.inputs = function.coordinates()
+        self.found: dict[Variable, tuple[CoordinateAxes, list[int]]] = {}
+        self.components: Lengths = ()
+        self.feature: list[int] = []
+        self.labels: list[str] = []
+        self.lengths: list[int | None] = []
+        self.start = 0
+        self.readers: dict[type[Axes], Callable[[Any], None]] = {
+            GeometryAxes: self._read_geometry,
+            FeatureAxes: self._read_feature,
+        }
 
     def read(self, config: DataConfiguration) -> SampleAxes:
         """The axes `config` gives; raises UnreadableShape if it does not fit."""
         axes = list(config.axes)
         self._check_open(config, axes)
         batch = self._batch(axes)
-        found: dict[Variable, tuple[CoordinateAxes, list[int]]] = {}
-        components: Lengths = ()
-        feature: list[int] = []
-        labels: list[str] = ["batch"] * max(len(batch) - 1, 0)
-        lengths: list[int | None] = list(batch[1:])
-        start = len(lengths)
+        self.labels = [BatchAxes.kind_label] * max(len(batch) - 1, 0)
+        self.lengths = list(batch[1:])
+        self.start = len(self.lengths)
         for entry in axes:
-            if isinstance(entry, GeometryAxes):
-                for coordinate_axes in self._coordinates(entry):
-                    self._add(found, coordinate_axes, len(lengths) - start)
-                    labels += [str(coordinate_axes.coordinate.name)] * len(
-                        coordinate_axes.shape
-                    )
-                    lengths += coordinate_axes.shape
-            elif isinstance(entry, FeatureAxes):
-                components = _lengths(entry)
-                first = len(lengths) - start
-                feature = list(range(first, first + len(components)))
-                labels += ["components"] * len(components)
-                lengths += components
-            else:
+            reader = self.readers.get(type(entry))
+            if reader is None:
                 self._fail(
                     "each axes of its DataConfiguration are a GeometryAxes or a "
                     f"FeatureAxes, after the BatchAxes; got {entry}"
                 )
-        self._check_components(components)
-        missing = [c for c in self.inputs if c not in found]
+            reader(entry)  # type: ignore[misc]
+        self._check_components(self.components)
+        missing = [c for c in self.inputs if c not in self.found]
         if missing:
             self._fail(
-                f"its DataConfiguration has no GeometryAxes for {axes_text(missing)}; "
-                "give one per input"
+                "its DataConfiguration has no GeometryAxes for "
+                f"{coordinates_text(missing)}; give one per input"
             )
-        order = tuple([i for c in self.inputs for i in found[c][1]] + feature)
+        return self._axes(config, batch)
+
+    def _read_geometry(self, entry: GeometryAxes) -> None:
+        """Record the axes of each coordinate a GeometryAxes holds."""
+        for coordinate_axes in self._coordinates(entry):
+            self._add(coordinate_axes, len(self.lengths) - self.start)
+            self.labels += [str(coordinate_axes.coordinate.name)] * len(
+                coordinate_axes.shape
+            )
+            self.lengths += coordinate_axes.shape
+
+    def _read_feature(self, entry: FeatureAxes) -> None:
+        """Record the axes of the output components."""
+        self.components = _lengths(entry)
+        first = len(self.lengths) - self.start
+        self.feature = list(range(first, first + len(self.components)))
+        self.labels += [entry.kind_label] * len(self.components)
+        self.lengths += self.components
+
+    def _axes(self, config: DataConfiguration, batch: Lengths) -> SampleAxes:
+        """The axes read, with the order that moves them into reading order."""
+        order = tuple([i for c in self.inputs for i in self.found[c][1]] + self.feature)
         return SampleAxes(
             self.function,
             config,
             batch,
-            tuple(found[c][0] for c in self.inputs),
-            components,
-            tuple(labels),
-            tuple(lengths),
+            tuple(self.found[c][0] for c in self.inputs),
+            self.components,
+            tuple(self.labels),
+            tuple(self.lengths),
             None if order == tuple(range(len(order))) else order,
         )
 
     def _check_open(self, config: DataConfiguration, axes: list[Axes]) -> None:
         """Fail if an axis is left open by an ellipsis."""
         if any(
-            isinstance(entry, EllipsisAxes)
-            or any(isinstance(dim, EllipsisDim) for dim in entry.shape)
+            entry.is_ellipsis or any(dim.is_ellipsis for dim in entry.shape)
             for entry in axes
         ):
             self._fail(
@@ -460,7 +513,7 @@ class _ConfigReader:
         if len(covered) > 1:
             self._fail(
                 f"the geometry of {geometry.variable.name} has no points, so its axes "
-                f"cannot be split into {axes_text(covered)}; give each its own "
+                f"cannot be split into {coordinates_text(covered)}; give each its own "
                 "GeometryAxes, or a discrete geometry of the product"
             )
         (coordinate,) = covered
@@ -481,19 +534,20 @@ class _ConfigReader:
         if variable.is_empty:
             self._fail(
                 "a GeometryAxes of its DataConfiguration has a geometry without a "
-                f"coordinate; give it a geometry of {axes_text(self.inputs) or 'none'}"
+                "coordinate; give it a geometry of "
+                f"{coordinates_text(self.inputs) or 'none'}"
             )
         covered = coordinate_factors(variable)
         if variable.dim != sum(c.dim for c in covered):
             self._fail(
                 f"the geometry of {variable.name} is over a part of "
-                f"{axes_text(covered)}; give one over all of it"
+                f"{coordinates_text(covered)}; give one over all of it"
             )
         extra = [c for c in covered if c not in self.inputs]
         if extra:
             self._fail(
-                f"it does not depend on {axes_text(extra)}, which a GeometryAxes of "
-                "its DataConfiguration holds"
+                f"it does not depend on {coordinates_text(extra)}, which a "
+                "GeometryAxes of its DataConfiguration holds"
             )
         return covered
 
@@ -505,18 +559,30 @@ class _ConfigReader:
         product."""
         shape = tuple(int(n) for n in geometry.shape)
         if len(covered) == 1:
-            grid = geometry.structure is Structure.GRID
-            kind = Discretization.GRID if grid else Discretization.POINTS
+            kind = Discretization.of(geometry.structure)
             return [CoordinateAxes(covered[0], shape, kind, geometry)]
-        factors = geometry.factors
-        if not factors:
+        found = []
+        for run in self._runs(geometry, covered):
+            part = run[0] if len(run) == 1 else geometry.subproduct(run)
+            if not isinstance(part, DiscreteGeometry):
+                return self._fail(
+                    f"a factor of the geometry of {geometry.variable.name} has no points"
+                )
+            found += self._split(part, self._covered(part))
+        return found
+
+    def _runs(
+        self, geometry: DiscreteGeometry, covered: tuple[Variable, ...]
+    ) -> list[list[Geometry]]:
+        """The factors of a product geometry, one run per coordinate: factors over
+        parts of one coordinate (the axes of a grid of x) form one run."""
+        if not geometry.factors:
             return self._fail(
                 f"the geometry of {geometry.variable.name} is no product, so its axes "
-                f"cannot be split into {axes_text(covered)}"
+                f"cannot be split into {coordinates_text(covered)}"
             )
-        # Factors over parts of one coordinate (the axes of a grid of x) form a run.
         runs: list[tuple[Variable | None, list[Geometry]]] = []
-        for factor in factors:
+        for factor in geometry.factors:
             if factor.variable.is_empty:
                 return self._fail(
                     f"a factor of the geometry of {geometry.variable.name} has no "
@@ -528,29 +594,19 @@ class _ConfigReader:
                 runs[-1][1].append(factor)
             else:
                 runs.append((whole, [factor]))
-        found = []
-        for _, run in runs:
-            part = run[0] if len(run) == 1 else geometry.subproduct(run)
-            if not isinstance(part, DiscreteGeometry):
-                return self._fail(
-                    f"a factor of the geometry of {geometry.variable.name} has no points"
-                )
-            found += self._split(part, self._covered(part))
-        return found
+        return [run for _, run in runs]
 
-    def _add(
-        self,
-        found: dict[Variable, tuple[CoordinateAxes, list[int]]],
-        axes: CoordinateAxes,
-        start: int,
-    ) -> None:
+    def _add(self, axes: CoordinateAxes, start: int) -> None:
         """Record the axes of a coordinate, stored from position `start`."""
-        if axes.coordinate in found:
+        if axes.coordinate in self.found:
             self._fail(
                 f"{axes.coordinate.name} has more than one GeometryAxes in its "
                 "DataConfiguration"
             )
-        found[axes.coordinate] = (axes, list(range(start, start + len(axes.shape))))
+        self.found[axes.coordinate] = (
+            axes,
+            list(range(start, start + len(axes.shape))),
+        )
 
     def _check_components(self, components: Lengths) -> None:
         """Fail if the FeatureAxes do not hold the output components: the output

@@ -9,14 +9,20 @@ Until .on(...) is called the result is a PendingConstraint, which Problem refuse
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from enum import Enum
 
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import Const, FunctionSymbol, as_expr
-from qewton.equations.expr.ops import ShapeError
-from qewton.equations.geometry.sets import SetNode
+from qewton.config.variables import Variable
+from qewton.equations.expr import (
+    Const,
+    DerivativeOrders,
+    Expr,
+    FunctionSymbol,
+    ShapeError,
+    as_expr,
+)
+from qewton.equations.geometry import SetNode, Shape
 from qewton.equations.printable import Printable
 
 
@@ -28,6 +34,11 @@ class Relation(Enum):
     LE = "<="
     GE = ">="
     COMPLEMENTARITY = "⊥"
+
+    @property
+    def bounds(self) -> bool:
+        """Whether it bounds one side by the other: ≤ or ≥."""
+        return self in (Relation.LE, Relation.GE)
 
 
 @dataclass(frozen=True)
@@ -69,6 +80,39 @@ class Constraint(Printable):
         found = (s for side in self.sides for s in side.symbols())
         return tuple(dict.fromkeys(found))
 
+    @property
+    def factors(self) -> tuple[SetNode, ...]:
+        """The factors of the set it holds on (see `SetNode.factors`); () for a
+        global constraint."""
+        return () if self.on is None else self.on.factors
+
+    def spatial_factor(self, time: Variable | None) -> SetNode | None:
+        """The factor of the set it holds on that is not the time interval of `time`
+        (see `SetNode.spatial_factor`); None for a global constraint."""
+        return None if self.on is None else self.on.spatial_factor(time)
+
+    def derivative_orders(self) -> dict[FunctionSymbol, DerivativeOrders]:
+        """How often each function is differentiated in either side, and along what
+        (see `Expr.derivative_orders`)."""
+        found: dict[FunctionSymbol, DerivativeOrders] = {}
+        for side in self.sides:
+            for symbol, orders in side.derivative_orders().items():
+                seen = found.get(symbol)
+                found[symbol] = orders if seen is None else seen.merged(orders)
+        return found
+
+    def nonlocal_coordinates(
+        self, unknowns: Collection[FunctionSymbol]
+    ) -> frozenset[Variable]:
+        """The coordinates along which either side couples values of one of
+        `unknowns` at distant points (see `Expr.nonlocal_coordinates`)."""
+        return frozenset().union(*(s.nonlocal_coordinates(unknowns) for s in self.sides))
+
+    def residual_terms(self) -> tuple[tuple[Expr, int], ...]:
+        """The signed terms of `lhs - rhs` (see `Expr.signed_terms`), those of `rhs`
+        with their sign flipped."""
+        return (*self.lhs.signed_terms(), *self.rhs.signed_terms(-1))
+
     def sets(self) -> tuple[SetNode, ...]:
         """The set it holds on, then every set its sides refer to, without repeats."""
         found = [] if self.on is None else [self.on]
@@ -76,16 +120,30 @@ class Constraint(Printable):
         return tuple(dict.fromkeys(found))
 
 
+def stands_for_any_shape(expr: Expr, shape: Shape | None) -> bool:
+    """Whether a side `expr` of shape `shape` fits a side of any shape: a scalar
+    constant does."""
+    return isinstance(expr, Const) and shape == ()
+
+
+def sides_shape(lhs: Expr, left: Shape, rhs: Expr, right: Shape) -> Shape | None:
+    """The shape of both sides of a constraint, `lhs` of shape `left` and `rhs` of
+    shape `right`: their shape if they have one, the other's if one stands for any
+    shape; None if they do not fit."""
+    if left == right or stands_for_any_shape(rhs, right):
+        return left
+    if stands_for_any_shape(lhs, left):
+        return right
+    return None
+
+
 def _check_sides(lhs: Expr, rhs: Expr) -> None:
-    """Both sides must have one shape; a scalar constant may stand for any shape."""
+    """Both sides must have one shape, where both are known."""
     left, right = lhs.shape, rhs.shape
-    if left is None or right is None or left == right:
+    if left is None or right is None:
         return
-    if (isinstance(rhs, Const) and right == ()) or (
-        isinstance(lhs, Const) and left == ()
-    ):
-        return
-    raise ShapeError(f"The sides of a constraint have shapes {left} and {right}.")
+    if sides_shape(lhs, left, rhs, right) is None:
+        raise ShapeError(f"The sides of a constraint have shapes {left} and {right}.")
 
 
 @dataclass(frozen=True)

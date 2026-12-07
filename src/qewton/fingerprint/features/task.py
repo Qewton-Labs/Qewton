@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from qewton.equations.model.task import Role, TaskKind
+from qewton.equations.model import Role
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
 from qewton.fingerprint.features.names import TaskFeature
@@ -20,7 +20,7 @@ class TaskFeatures(FeatureExtractor):
     def extract(self, source: FingerprintSource) -> Iterator[Feature]:
         task = source.task
         names = self.listed
-        yield self.feature(TaskFeature.KIND, task.kind, self._why(source))
+        yield self.feature(TaskFeature.KIND, task.kind, task.kind_reason)
         equations = bool(task.problem.constraints)
         yield self.feature(
             TaskFeature.EQUATIONS,
@@ -56,18 +56,6 @@ class TaskFeatures(FeatureExtractor):
             set(modes.values()),
             "; ".join(f"{u.name}: {m.value}" for u, m in modes.items()),
         )
-
-    @staticmethod
-    def _why(source: FingerprintSource) -> str:
-        task = source.task
-        kind = task.kind
-        if kind is TaskKind.LEARNED_MAPPING:
-            return f"learns {task.mapping}"
-        if kind is TaskKind.INVERSE:
-            return f"samples of {FeatureExtractor.listed(task.observed, _name)}"
-        if kind is TaskKind.PARAMETER_SWEEP:
-            return f"{len(task.batch_axes)} batch axes"
-        return "no samples and nothing varies"
 
 
 def _name(function) -> str:

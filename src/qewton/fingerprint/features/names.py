@@ -19,12 +19,8 @@ from __future__ import annotations
 import textwrap
 from enum import Enum
 
-from qewton.equations.analysis.classification.conditions import ConditionKind
-from qewton.equations.analysis.classification.equations import PdeType
-from qewton.equations.analysis.structure.batching import BatchMode
-from qewton.equations.analysis.training import TrainingMode
-from qewton.equations.model.axes import Discretization, GridSpacing
-from qewton.equations.model.task import TaskKind
+from qewton.equations.analysis import ConditionKind, PdeType, BatchMode, TrainingMode
+from qewton.equations.model import Discretization, GridSpacing, TaskKind
 from qewton.fingerprint.features.domains import DomainKind, Regularity
 from qewton.fingerprint.features.feature import Feature, FeatureKind
 

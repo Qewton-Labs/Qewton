@@ -134,7 +134,7 @@ One visitor `lower(expr, target)` over `Expr` maps each operator (an `Operator` 
 
 Choices the equations cannot make go into a `Discretization` object:
 
-- the mesh, from `Task.meshes[Omega]` or the domain's geometry
+- the mesh, from `Task.geometry_of(Omega)` or the domain's geometry
   (`MeshBackend.create_mesh`);
 - the element per unknown, defaulting from `WeakProblem.spaces` (H1 → Lagrange 1,
   L2 → DG 0, H(div) → Raviart–Thomas 1), overridable (Taylor–Hood);

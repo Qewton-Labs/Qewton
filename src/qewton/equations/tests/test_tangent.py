@@ -29,11 +29,9 @@ from qewton.equations import (
     tangential,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import CountScope
-from qewton.equations.analysis.classification.traces import TraceKind, occurrences
+from qewton.equations.analysis import CountScope, TraceKind, occurrences
 from qewton.equations.diagnostics import Severity
-from qewton.equations.expr.monomials import expand
-from qewton.equations.expr.ops import OPS, Linearity, ShapeError
+from qewton.equations.expr import Monomial, expand, OPS, Linearity, ShapeError
 
 
 def fn(name, inputs, dim=1):
@@ -109,7 +107,7 @@ class TestTangentVector:
         tangent = Tangent(box.boundary)
         assert tangent.shape == (2,)
         assert str(tangent) == "τ_{∂Omega}"
-        assert tangent.free_axes == box.n.free_axes
+        assert tangent.free_coordinates == box.n.free_coordinates
 
     def test_does_not_exist_in_3d(self):
         with pytest.raises(ShapeError, match="tangential"):
@@ -165,6 +163,21 @@ class TestFrameAlgebra:
         n, tau, p = self.box.n, Tangent(self.box.boundary), self.box.p
         (found,) = self.single(tangential(p * tau, n))
         assert found.core == p * tau
+
+    def test_unit_vectors_know_their_scalar_products(self):
+        n, tau = self.box.n, Tangent(self.box.boundary)
+        assert n.dot(n) == tau.dot(tau) == 1.0 and n.dot(tau) == 0.0
+        assert tau.is_tangential and not n.is_tangential
+        other = Normal(Boundary(Domain("Q", ambient=n.of.ordered_coordinates[0])))
+        assert n.dot(other) is None
+
+    def test_monomials_compare_whatever_the_order_of_their_factors(self):
+        p, u = self.box.p, self.box.u
+        first, second = Monomial(1.0, (p, u), None), Monomial(2.0, (u, p), None)
+        assert first.key == second.key
+        assert Monomial.proportional((first,), (second,))
+        (combined,) = Monomial.combine((first, second))
+        assert combined.coef == 3.0
 
 
 class TestTraceKinds:

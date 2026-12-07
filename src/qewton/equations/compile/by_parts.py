@@ -31,28 +31,27 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from qewton.config.variables import Variable
-from qewton.equations.analysis.classification.traces import TraceKind
-from qewton.equations.analysis.structure.structure import (
-    derivative_orders,
-    signed_terms,
-    spatial_order,
+from qewton.equations.analysis import TraceKind, occurrences
+from qewton.equations.expr import (
+    cross,
+    curl,
+    d,
+    div,
+    dot,
+    grad,
+    inner,
+    Apply,
+    Expr,
+    Const,
+    FunctionSymbol,
+    Normal,
+    OPS,
+    Operator,
+    ShapeError,
 )
-from qewton.equations.expr.api import cross, curl, d, div, dot, grad, inner
-from qewton.equations.expr.apply import Apply
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import Const, FunctionSymbol, Normal
-from qewton.equations.expr.ops import OPS, Operator, Shape, ShapeError
-from qewton.equations.expr.wrappers import Index
+from qewton.equations.geometry import Shape
 
 Flux = Callable[[Expr, Normal, Variable], Expr]
-
-
-def _normal_component(normal: Normal, axis: Variable) -> Expr:
-    """nᵢ for the coordinate `axis`; the normal's coordinate has `axis` as a leaf."""
-    (ambient,) = normal.of.axes
-    leaves = ambient.leaves
-    position = leaves.index(axis)
-    return Index(normal, position)
 
 
 @dataclass(frozen=True)
@@ -60,12 +59,13 @@ class Rule:
     """How one operator moves onto the test function.
 
     `moved` builds the test factor of the interior term from the current one and the
-    derivative axes. `flux` builds the boundary integrand's flux from the operand, the
-    normal and the axes. `applies` tells from the operand's shape whether the rule is
-    valid. `interior_sign` is the sign of the interior term. `trace` is the trace of
-    the test function the boundary integral needs. `scalar_test`, if set, says that
+    coordinates differentiated along. `flux` builds the boundary integrand's flux from
+    the operand, the normal and those coordinates. `applies` tells from the operand's
+    shape whether the rule is valid. `interior_sign` is the sign of the interior term.
+    `trace` is the trace of the test function the boundary integral needs.
+    `scalar_test`, if set, says that
     the flux is the operand times a factor of the normal, so that the piece is also
-    the operand tested with `scalar_test(test, normal, axes)`: p (w·n) for ∇p.
+    the operand tested with `scalar_test(test, normal, along)`: p (w·n) for ∇p.
     """
 
     moved: Callable[[Expr, Variable], Expr]
@@ -77,22 +77,22 @@ class Rule:
 
 
 RULES: dict[Operator, Rule] = {
-    OPS.div: Rule(moved=grad, flux=lambda operand, normal, _axes: dot(operand, normal)),
+    OPS.div: Rule(moved=grad, flux=lambda operand, normal, _along: dot(operand, normal)),
     OPS.grad: Rule(
         moved=div,
-        flux=lambda operand, normal, _axes: operand * normal,
+        flux=lambda operand, normal, _along: operand * normal,
         applies=lambda shape: shape == (),
         trace=TraceKind.NORMAL,
-        scalar_test=lambda test, normal, _axes: dot(test, normal),
+        scalar_test=lambda test, normal, _along: dot(test, normal),
     ),
     OPS.d: Rule(
         moved=d,
-        flux=lambda operand, normal, axis: operand * _normal_component(normal, axis),
-        scalar_test=lambda test, normal, axis: _normal_component(normal, axis) * test,
+        flux=lambda operand, normal, axis: operand * normal.component(axis),
+        scalar_test=lambda test, normal, axis: normal.component(axis) * test,
     ),
     OPS.curl: Rule(
         moved=curl,
-        flux=lambda operand, normal, _axes: cross(normal, operand),
+        flux=lambda operand, normal, _along: cross(normal, operand),
         applies=lambda shape: shape == (3,),
         interior_sign=1,
         trace=TraceKind.TANGENTIAL,
@@ -102,21 +102,28 @@ RULES: dict[Operator, Rule] = {
 
 @dataclass(frozen=True)
 class BoundaryPiece:
-    """`sign * ∮ inner(rule.flux(operand, n, axes), test)` on any part of the boundary."""
+    """`sign * ∮ inner(rule.flux(operand, n, along), test)` on any part of the
+    boundary."""
 
     sign: int
     operand: Expr
     rule: Rule
-    axes: Variable
+    along: Variable
     test: Expr
 
     def flux(self, operand: Expr, normal: Normal) -> Expr:
-        return self.rule.flux(operand, normal, self.axes)
+        return self.rule.flux(operand, normal, self.along)
 
     def scalar_test(self, test: Expr, normal: Normal) -> Expr | None:
         if self.rule.scalar_test is None:
             return None
-        return self.rule.scalar_test(test, normal, self.axes)
+        return self.rule.scalar_test(test, normal, self.along)
+
+    def test_order(self, test: FunctionSymbol, time: Variable | None) -> int | None:
+        """The highest spatial derivative order of the test function `test` in the
+        test factor: 0 for v, 1 for ∂ₙv; None if it does not occur."""
+        found = occurrences(self.test, frozenset({test}), time)
+        return max((o.order for o in found), default=None)
 
 
 @dataclass
@@ -133,13 +140,13 @@ class Pieces:
         self.notes += other.notes
 
 
-def _moved(rule: Rule, test: Expr, axes: Variable) -> Expr:
+def _moved(rule: Rule, test: Expr, along: Variable) -> Expr:
     """The test factor after the operator moved onto it; a constant factor stays out."""
     if isinstance(test, Apply) and test.op is OPS.mul:
         factor, base = test.operands
-        if not factor.free_axes:
-            return factor * rule.moved(base, axes)
-    return rule.moved(test, axes)
+        if not factor.free_coordinates:
+            return factor * rule.moved(base, along)
+    return rule.moved(test, along)
 
 
 def _commuted(term: Expr, time: Variable | None) -> Expr | None:
@@ -148,11 +155,11 @@ def _commuted(term: Expr, time: Variable | None) -> Expr | None:
     if not isinstance(term, Apply) or term.op is not OPS.d or time is None:
         return None
     operand = term.operands[0]
-    if term.axes != time or not isinstance(operand, Apply) or operand.op not in RULES:
+    if term.along != time or not isinstance(operand, Apply) or operand.op not in RULES:
         return None
-    if operand.axes == time:
+    if operand.along == time:
         return None
-    return operand.op(d(operand.operands[0], time), operand.axes)
+    return operand.op(d(operand.operands[0], time), operand.along)
 
 
 @dataclass(frozen=True)
@@ -169,11 +176,10 @@ class Cutter:
 
     def excess(self, expr: Expr) -> int:
         """How far the spatial derivatives in `expr` exceed what the spaces allow."""
-        found = derivative_orders(expr)
         return max(
             (
-                spatial_order(orders, self.time) - self.allowed[symbol]
-                for symbol, orders in found.items()
+                orders.spatial(self.time) - self.allowed[symbol]
+                for symbol, orders in expr.derivative_orders().items()
                 if symbol in self.allowed
             ),
             default=0,
@@ -181,17 +187,12 @@ class Cutter:
 
     def cut(self, expr: Expr, test: Expr, sign: int, out: Pieces) -> None:
         """Add the pieces of `sign * ∫ inner(expr, test)` to `out`."""
-        for term, term_sign in signed_terms(expr, sign):
+        for term, term_sign in expr.signed_terms(sign):
             if not (isinstance(term, Const) and term.is_zero):
                 self._cut_term(term, test, term_sign, out)
 
-    def pairing(self, term: Expr, test: Expr) -> Expr:
-        """inner(term, test); a scalar term of a vector equation acts on every
-        component, as in u + 1, so it is spread over the components first."""
-        return paired(term, test, self.shapes)
-
     def _keep(self, term: Expr, test: Expr, sign: int, out: Pieces, note: bool) -> None:
-        out.interior.append((sign, self.pairing(term, test)))
+        out.interior.append((sign, tested(term, test, self.shapes)))
         if note:
             out.notes.append(
                 f"{term} has more derivatives than its space allows and cannot be "
@@ -200,7 +201,7 @@ class Cutter:
 
     def _cut_term(self, term: Expr, test: Expr, sign: int, out: Pieces) -> None:
         if self.excess(inner(term, test)) <= 0:
-            out.interior.append((sign, self.pairing(term, test)))
+            out.interior.append((sign, tested(term, test, self.shapes)))
             return
         swapped = _commuted(term, self.time)
         if swapped is not None:
@@ -210,22 +211,19 @@ class Cutter:
             return
         self._keep(term, test, sign, out, note=True)
 
-    def _shape(self, expr: Expr) -> Shape | None:
-        return shape_or_none(expr, self.shapes)
-
     def _by_parts(self, term: Expr, test: Expr, sign: int, out: Pieces) -> bool:
         if not isinstance(term, Apply) or term.op not in RULES:
             return False
         rule = RULES[term.op]
-        operand, axes = term.operands[0], term.axes
-        if term.op is OPS.d and axes == self.time:
+        operand, along = term.operands[0], term.along
+        if term.op is OPS.d and along == self.time:
             return False  # never integrate by parts in time
-        shape = self._shape(operand)
+        shape = shape_or_none(operand, self.shapes)
         if shape is None or not rule.applies(shape):
             return False
-        moved = _moved(rule, test, axes)
+        moved = _moved(rule, test, along)
         trial = Pieces()
-        trial.boundary.append(BoundaryPiece(sign, operand, rule, axes, test))
+        trial.boundary.append(BoundaryPiece(sign, operand, rule, along, test))
         try:
             self.cut(operand, moved, rule.interior_sign * sign, trial)
         except ShapeError:
@@ -249,7 +247,7 @@ class Cutter:
             key=lambda pair: pair[0].contains(unknowns),
         )
         for factor, rest in candidates:
-            if self._shape(factor) != ():
+            if shape_or_none(factor, self.shapes) != ():
                 continue
             trial = Pieces()
             self.cut(rest, factor * test, sign, trial)
@@ -273,9 +271,10 @@ def shape_or_none(expr: Expr, shapes: Mapping[FunctionSymbol, Shape]) -> Shape |
         return None
 
 
-def paired(term: Expr, test: Expr, shapes: Mapping[FunctionSymbol, Shape]) -> Expr:
-    """inner(term, test); a scalar term against a non-scalar test function acts on
-    every component, as in u + 1, so it is spread over the components first."""
+def tested(term: Expr, test: Expr, shapes: Mapping[FunctionSymbol, Shape]) -> Expr:
+    """`term` tested with `test`, inner(term, test); a scalar term against a
+    non-scalar test function acts on every component, as in u + 1 of a vector
+    equation, so it is spread over the components first."""
     test_shape = shape_or_none(test, shapes)
     if shape_or_none(term, shapes) == () and test_shape not in (None, ()):
         term = term * Const.full(test_shape, 1.0)  # type: ignore[arg-type]

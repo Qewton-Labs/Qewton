@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from math import inf
 from enum import Enum
 
-from qewton.equations.geometry.sets import Domain
-from qewton.geometries.base import DiscreteGeometry, Geometry
+from qewton.equations.geometry import Domain
+from qewton.equations.model import Task
 
 
 class DomainKind(Enum):
@@ -22,18 +22,14 @@ class DomainKind(Enum):
     POINTS = "points"
 
     @classmethod
-    def of(
-        cls, domain: Domain, meshes: Mapping[object, object] | None = None
-    ) -> DomainKind:
-        """The kind of `domain`, from the geometry a task's `meshes` give it, or
-        else the one it was made from."""
-        given = (meshes or {}).get(domain)
-        geometry = given if isinstance(given, Geometry) else domain.geometry
-        if geometry is None:
-            return cls.SYMBOLIC
-        if isinstance(geometry, DiscreteGeometry):
-            return cls[geometry.structure.name]
-        return cls.CONTINUOUS
+    def of(cls, domain: Domain, task: Task) -> DomainKind:
+        """The kind of `domain` in `task`: the structure of its discrete geometry
+        (see `Task.geometry_of`), else whether it was made from a continuous
+        geometry."""
+        discrete = task.geometry_of(domain)
+        if discrete is not None:
+            return cls[discrete.structure.name]
+        return cls.SYMBOLIC if domain.geometry is None else cls.CONTINUOUS
 
 
 class Regularity(Enum):

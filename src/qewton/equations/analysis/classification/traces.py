@@ -25,24 +25,33 @@ it, as in ∂ₙu + k u, are separate traces: that condition is Robin.
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 
 from qewton.config.variables import Variable
-from qewton.equations.expr.apply import Apply
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import FrameVector, FunctionSymbol, Normal, Tangent
-from qewton.equations.expr.monomials import expand
-from qewton.equations.expr.ops import OPS
-from qewton.equations.analysis.structure.structure import residual_terms
-from qewton.equations.geometry.coordinates import coordinate_factors
-from qewton.equations.model.constraints import Constraint
+from qewton.equations.expr import (
+    Apply,
+    Expr,
+    FrameVector,
+    FunctionSymbol,
+    Normal,
+    Tangent,
+    expand,
+    OPS,
+    Operator,
+)
+from qewton.equations.model import Constraint
 from qewton.equations.analysis.classification.rows import Region, Row
+
+_LOG = logging.getLogger(__name__)
 
 
 class TraceKind(Enum):
+    """Which components of a trace a condition states (see the module docstring)."""
+
     FULL = "full"
     NORMAL = "normal"
     TANGENTIAL = "tangential"
@@ -57,20 +66,27 @@ class Occurrence:
     kind: TraceKind
 
 
-def _frame_kind(op, args: tuple) -> TraceKind | None:
-    """The trace kind an operator with a normal or tangent argument selects: u·n is
-    normal; n×u, u·τ and tangential(u, n) are tangential; None for other nodes."""
-    if op is OPS.tangential:
-        return TraceKind.TANGENTIAL
-    if op not in (OPS.dot, OPS.inner, OPS.cross):
-        return None
-    if any(isinstance(a, Tangent) for a in args) or (
-        op is OPS.cross and any(isinstance(a, Normal) for a in args)
-    ):
-        return TraceKind.TANGENTIAL
-    if any(isinstance(a, Normal) for a in args):
-        return TraceKind.NORMAL
-    return None
+# The trace kind an operator selects with a normal or tangent as one argument: u·n is
+# normal; n×u, u·τ and tangential(u, n) are tangential.
+_SELECTED_BY = {
+    (OPS.dot, Normal): TraceKind.NORMAL,
+    (OPS.inner, Normal): TraceKind.NORMAL,
+    (OPS.cross, Normal): TraceKind.TANGENTIAL,
+    (OPS.tangential, Normal): TraceKind.TANGENTIAL,
+    (OPS.dot, Tangent): TraceKind.TANGENTIAL,
+    (OPS.inner, Tangent): TraceKind.TANGENTIAL,
+    (OPS.cross, Tangent): TraceKind.TANGENTIAL,
+}
+
+
+def _frame_kind(op: Operator, args: tuple[Expr, ...]) -> TraceKind | None:
+    """The trace kind `op` selects with its frame-vector arguments (see
+    `_SELECTED_BY`), tangential before normal; None if it selects none."""
+    selected = {_SELECTED_BY.get((op, type(arg))) for arg in args}
+    return next(
+        (kind for kind in (TraceKind.TANGENTIAL, TraceKind.NORMAL) if kind in selected),
+        None,
+    )
 
 
 def _walk(
@@ -85,10 +101,10 @@ def _walk(
             yield Occurrence(expr, order, kind)
         return
     if isinstance(expr, Apply):
-        args = expr.args[: expr.op.arity]
-        if expr.op.takes_axes:
-            spatial = sum(1 for a in coordinate_factors(expr.axes) if a != time)  # type: ignore
-            order += expr.op.order * min(spatial, 1)
+        args = expr.operands
+        step = expr.differentiation()
+        if step is not None:
+            order += step.spatial(time)
         elif (selected := _frame_kind(expr.op, args)) is not None:
             # The outermost selection says which components are constrained: in
             # tangential(∂ₙu, n) or (σn)·τ the inner ·n is the derivative direction.
@@ -169,7 +185,7 @@ def condition_traces(
     that condition one on c₁, and D∂ₙρ in D∂ₙρ − χρ∂ₙc one on ρ. Remaining ties go
     to the unknown with the highest `rank`, then to the first one found.
     """
-    terms = residual_terms(constraint)
+    terms = constraint.residual_terms()
     found = tuple(principal(term, unknowns, time) for term, _ in terms)  # type: ignore
     alone = _alone(constraint, unknowns, time)
     best: tuple[int, int, int, int] | None = None
@@ -197,7 +213,12 @@ def _alone(
     counted: Counter = Counter()
     try:
         monomials = expand(constraint.lhs, unknowns) + expand(constraint.rhs, unknowns)
-    except ValueError:
+    except ValueError as failure:
+        _LOG.debug(
+            "No monomials of %s (%s): the principal unknown is chosen without them.",
+            constraint,
+            failure,
+        )
         return counted
     for monomial in monomials:
         if monomial.core is None:
@@ -274,8 +295,8 @@ def conditions_traces(
         if row.region is Region.BULK:
             continue
         traces = condition_traces(row.constraint, unknowns, time, rank)
-        if row.region is Region.INITIAL and row.orders:
-            orders = {s: row.time_order(s, time) for s in row.orders}
+        if row.region is Region.INITIAL and row.unknowns:
+            orders = row.time_orders
             traces = replace(traces, unknown=max(orders, key=orders.__getitem__))
-        found[row.index] = traces
+        found[row.constraint_index] = traces
     return found

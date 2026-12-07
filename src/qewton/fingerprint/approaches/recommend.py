@@ -15,8 +15,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.model.task import Task
+from qewton.equations.analysis import AnalysisContext
+from qewton.equations.model import Task
 from qewton.fingerprint.approaches.approach import Approach, Assessment, Fit
 from qewton.fingerprint.features.fingerprint import Fingerprint
 from qewton.fingerprint.features.names import AnalysisFeature

@@ -21,37 +21,20 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 
-from qewton.equations.geometry.coordinates import axes_text
-from qewton.equations.expr.apply import Apply
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import Const
-from qewton.equations.expr.wrappers import Restrict, Shift
+from qewton.equations.geometry import (
+    coordinates_text,
+    Domain,
+    SetNode,
+    parts_among,
+)
+from qewton.equations.expr import Apply, Expr, Const, Restrict, Shift, OPS, ShapeError
 from qewton.equations.diagnostics import (
     Diagnostic,
     by_severity,
     error,
     warning,
 )
-from qewton.equations.model.shapes import infer_shapes
-from qewton.equations.expr.ops import OPS, ShapeError
-from qewton.equations.geometry.markers import markers
-from qewton.equations.geometry.sets import (
-    Boundary,
-    Domain,
-    Interface,
-    Part,
-    Product,
-    SetNode,
-    factor_along,
-    factors,
-    is_subset,
-    marker_of,
-    set_free_axes,
-    sliced_axes,
-    with_factors,
-)
-from qewton.equations.model.constraints import Constraint
-from qewton.equations.model.problem import Problem
+from qewton.equations.model import infer_shapes, Constraint, Problem
 
 Found = Iterator[Diagnostic]
 
@@ -77,11 +60,10 @@ def _geometry_names(problem: Problem) -> Found:
     """Two different geometries must not make domains of the same name: sets are
     told apart by name, so they would be one set."""
     by_name: dict[str, list] = {}
-    for node in _all_domains(problem):
-        if node.geometry is not None:
-            seen = by_name.setdefault(node.name, [])
-            if all(g is not node.geometry for g in seen):
-                seen.append(node.geometry)
+    for node in _domains_with_geometry(problem):
+        seen = by_name.setdefault(node.name, [])
+        if all(g is not node.geometry for g in seen):
+            seen.append(node.geometry)
     for name, geometries in sorted(by_name.items()):
         if len(geometries) > 1:
             kinds = ", ".join(type(g).__name__ for g in geometries)
@@ -93,9 +75,10 @@ def _geometry_names(problem: Problem) -> Found:
             )
 
 
-def _all_domains(problem: Problem) -> Iterator[Domain]:
-    """Every domain object the problem refers to, equal ones included: sets compare
-    by name, so collecting them in a set would hide a second geometry."""
+def _domains_with_geometry(problem: Problem) -> Iterator[Domain]:
+    """Every domain object with a geometry the problem refers to, equal ones
+    included: sets compare by name, so collecting them in a set would hide a second
+    geometry."""
     pending: list[SetNode] = []
     for constraint in problem.constraints:
         if constraint.on is not None:
@@ -103,8 +86,8 @@ def _all_domains(problem: Problem) -> Iterator[Domain]:
         pending.extend(s for node in constraint.nodes() for s in node.sets())
     while pending:
         node = pending.pop()
-        if isinstance(node, Domain):
-            yield node
+        if node.domain_with_geometry is node:
+            yield node.domain_with_geometry
         pending.extend(node.built_from())
 
 
@@ -113,13 +96,11 @@ def _markers(problem: Problem) -> Found:
     the parts in use should cover what they partition."""
     partitioned = {p.whole for p in problem.partitions}
     warned: set[SetNode] = set()
-    for node in sorted(with_factors(problem.sets()), key=str):
-        if not isinstance(node, Part):
+    for node in sorted(parts_among(problem.sets_with_factors()), key=str):
+        meshed = node.of.domain_with_geometry
+        if meshed is None or not meshed.has_markers:
             continue
-        meshed = _meshed_domain(node.of)
-        if meshed is None or not markers(meshed.geometry):
-            continue
-        if marker_of(node) is None:
+        if node.resolved_marker_id() is None:
             yield warning(
                 f"{node.name} is no marker of the mesh of {meshed.name}, so the mesh "
                 "cannot tell where it is.",
@@ -134,13 +115,6 @@ def _markers(problem: Problem) -> Found:
             )
 
 
-def _meshed_domain(whole: SetNode) -> Domain | None:
-    domain_ = whole.of if isinstance(whole, Boundary) else whole
-    if isinstance(domain_, Domain) and domain_.geometry is not None:
-        return domain_
-    return None
-
-
 def _nodes(problem: Problem) -> Iterator[tuple[Constraint, Expr]]:
     for constraint in problem.constraints:
         for node in constraint.nodes():
@@ -150,7 +124,7 @@ def _nodes(problem: Problem) -> Iterator[tuple[Constraint, Expr]]:
 def _held_on(problem: Problem) -> set[SetNode]:
     """The sets constraints hold on, with the factors of products split up. A
     periodic condition, held on one side, constrains the other side too."""
-    held_on = {f for constraint in problem.constraints for f in factors(constraint.on)}
+    held_on = {f for constraint in problem.constraints for f in constraint.factors}
     for declaration in problem.periodic:
         if {declaration.first, declaration.second} & held_on:
             held_on |= {declaration.first, declaration.second}
@@ -172,7 +146,7 @@ def _partitions(problem: Problem) -> Found:
                 yield error(
                     f"{part} is a part of {part.of}, not of {partition.whole}.", partition
                 )
-            elif not any(is_subset(part, held) for held in held_on):
+            elif not any(part.is_subset_of(held) for held in held_on):
                 yield warning(f"No constraint holds on {part}.", partition)
 
 
@@ -188,10 +162,12 @@ def _interfaces(problem: Problem) -> Found:
             )
     declared = set(problem.interfaces)
     for constraint in problem.constraints:
-        for factor in factors(constraint.on):
-            if isinstance(factor, Interface) and factor not in declared:
+        for factor in constraint.factors:
+            interface = factor.containing_interface
+            if interface is not None and interface not in declared:
                 yield warning(
-                    f"{factor} is not declared in Problem(interfaces=...).", constraint
+                    f"{interface} is not declared in Problem(interfaces=...).",
+                    constraint,
                 )
 
 
@@ -202,7 +178,7 @@ def _periodic(problem: Problem) -> Found:
         shifts = [
             node
             for constraint, node in _nodes(problem)
-            if sides & set(factors(constraint.on))
+            if sides & set(constraint.factors)
             and isinstance(node, Shift)
             and node.axis.whole == axis
         ]
@@ -213,24 +189,14 @@ def _periodic(problem: Problem) -> Found:
                 declaration,
             )
         for shift in shifts:
-            if isinstance(shift.offset, Const) and not _matches(
-                shift.offset.value, declaration.offset
+            if isinstance(shift.offset, Const) and not declaration.matches(
+                shift.offset.value
             ):
                 yield error(
                     f"{shift} shifts by {shift.offset.value}, but the sets are "
                     f"declared periodic with offset {declaration.offset}.",
                     declaration,
                 )
-
-
-def _matches(value: object, offset: object) -> bool:
-    return value == offset or value == _negated(offset)
-
-
-def _negated(offset: object) -> object:
-    if isinstance(offset, tuple):
-        return tuple(-v for v in offset)
-    return -offset  # type: ignore[operator]
 
 
 def _time_declared(problem: Problem) -> Found:
@@ -242,11 +208,7 @@ def _time_declared(problem: Problem) -> Found:
         if not (isinstance(node, Apply) and node.op is OPS.d):
             continue
         (axis,) = node.coordinates()
-        if (
-            isinstance(constraint.on, Product)
-            and axis.dim == 1
-            and axis.name not in reported
-        ):
+        if len(constraint.factors) > 1 and axis.dim == 1 and axis.name not in reported:
             reported.add(axis.name)
             yield warning(
                 f"{node} differentiates along {axis.name}, but the problem has no time "
@@ -259,31 +221,31 @@ def _time_declared(problem: Problem) -> Found:
 def _delays(problem: Problem) -> Found:
     if problem.time is None:
         return
-    time = problem.time.whole
+    time = problem.time
     shifts = [
         (constraint, node)
         for constraint, node in _nodes(problem)
         if isinstance(node, Shift) and node.axis.whole == time
     ]
     for constraint, shift in shifts:
-        if _is_advance(shift):
+        if shift.is_advance:
             yield warning(
                 f"{shift} looks ahead in time: it is an advance, not a delay.", constraint
             )
-    delays = [s for s in shifts if not _is_advance(s[1])]
+    delays = [s for s in shifts if not s[1].is_advance]
     if not delays:
         return
     held_on = {c.on for c in problem.constraints if c.on is not None}
-    slices = {s for s in held_on if time in sliced_axes(s)}
+    slices = {s for s in held_on if time in s.sliced_coordinates}
     # The history is given on a time set other than the ones the delay equations
     # hold on (I for an equation on I or Omega x I, H for its history on H or
     # Omega x H).
-    equations = {factor_along(c.on, time) for c, _ in delays}
+    equations = {c.on.factor_along(time) for c, _ in delays if c.on is not None}
     history = {
         factor
         for s in held_on
-        if (factor := factor_along(s, time)) is not None
-        and time in set_free_axes(factor)
+        if (factor := s.factor_along(time)) is not None
+        and time in factor.free_coordinates
         and factor not in equations
     }
     if not history:
@@ -300,15 +262,6 @@ def _delays(problem: Problem) -> Found:
         )
 
 
-def _is_advance(shift: Shift) -> bool:
-    offset = shift.offset
-    return (
-        isinstance(offset, Const)
-        and isinstance(offset.value, (int, float))
-        and offset.value > 0
-    )
-
-
 def _slices(problem: Problem) -> Found:
     for constraint in problem.constraints:
         if constraint.on is None:
@@ -319,7 +272,7 @@ def _slices(problem: Problem) -> Found:
         if not coordinates:
             continue
         for axis in sorted(
-            sliced_axes(constraint.on) - coordinates, key=lambda a: str(a.name)
+            constraint.on.sliced_coordinates - coordinates, key=lambda a: str(a.name)
         ):
             yield warning(
                 f"The slice of {axis.name} in {constraint.on} fixes a coordinate that "
@@ -333,9 +286,9 @@ def _restrictions(problem: Problem) -> Found:
         if not isinstance(node, Restrict):
             continue
         target = node.on
-        missing = target.axes - node.expr.free_axes
+        missing = target.coordinates - node.expr.free_coordinates
         if missing:
-            names = axes_text(missing)
+            names = coordinates_text(missing)
             yield warning(
                 f"{node.expr} does not depend on {names}, so restricting it to "
                 f"{target} has no effect.",

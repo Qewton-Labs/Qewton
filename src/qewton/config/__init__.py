@@ -23,3 +23,5 @@ from .saving.saving import Serializer, Serializable
 from .saving.loading import Deserializer
 from .saving.schema_keys import SavingKeys, ALLOWED_MODULE_PREFIXES
 from .saving.callables import save, load
+
+from .registry import Registered

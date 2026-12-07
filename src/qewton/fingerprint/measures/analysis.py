@@ -17,7 +17,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from qewton.backends import ComputingBackend
-from qewton.equations.analysis.context import AnalysisContext
+from qewton.equations.analysis import AnalysisContext
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
 from qewton.fingerprint.features.names import AnalysisFeature

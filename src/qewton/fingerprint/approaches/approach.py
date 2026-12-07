@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar
 
-from qewton.equations.registry import Registered
+from qewton.config import Registered
 from qewton.fingerprint.approaches.conditions import Check, Condition
 from qewton.fingerprint.features.fingerprint import Fingerprint
 

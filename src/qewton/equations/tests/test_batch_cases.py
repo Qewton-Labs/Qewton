@@ -218,7 +218,7 @@ class TestInteriorAndBoundaryData:
         found = layout(task, self.u)
         index = {"f": 2, "g": 1}
         entry = tuple(index[name] for name in stored)
-        assert np.array_equal(found.tensor(entry, NumPyBackend), values[2, 1])
+        assert np.array_equal(found.tensor(entry, NumPyBackend), values[2, 1][..., None])
 
 
 class TestTimeDependent:
@@ -245,8 +245,8 @@ class TestTimeDependent:
         found = layout(task, w)
         assert not errors(task)
         assert axis_names(found) == ["p_w0", "p_f"]
-        assert found.sizes == {(15, 7)} and found.axes.order == (1, 0)
-        assert np.allclose(found.axes[t].values(), np.linspace(0.0, 1.0, 7))
+        assert found.sizes == {(15, 7)} and found.reading.axes.order == (1, 0)
+        assert np.allclose(found.reading.axes[t].values(), np.linspace(0.0, 1.0, 7))
 
     def test_heat_with_a_source_given_by_a_range(self):
         problem = fixtures.heat()
@@ -455,7 +455,7 @@ class TestVaryingSets:
         Omega = next(s for s in self.problem.sets() if str(s) == "Omega")
         return self.problem.task(
             unknown={u: observations},
-            varying={Omega: object(), **nu},
+            varying={Omega: None, **nu},
             fixed={
                 f: 1.0,
                 g: 0.0,
@@ -588,7 +588,7 @@ class TestKindsOfData:
         task = self.product(torch.zeros(3, 14), torch.zeros(2, 14), values)
         found = layout(task, self.u)
         assert not errors(task) and found.count == 6
-        assert torch.equal(found.tensor((2, 1), TorchBackend), values[2, 1])
+        assert torch.equal(found.tensor((2, 1), TorchBackend), values[2, 1][..., None])
 
     def test_a_memory_map(self, tmp_path):
         path = tmp_path / "u.npy"
@@ -597,7 +597,7 @@ class TestKindsOfData:
         task = self.product(np.zeros((3, 14)), np.zeros((2, 14)), values)
         found = layout(task, self.u)
         assert found.batch_shape == (3, 2)
-        assert np.array_equal(found.tensor((1, 1), NumPyBackend), values[1, 1])
+        assert np.array_equal(found.tensor((1, 1), NumPyBackend), values[1, 1][..., None])
 
     def test_single_instances(self):
         task = self.product(np.zeros((1, 14)), np.zeros((1, 14)), np.zeros((1, 1, 14)))

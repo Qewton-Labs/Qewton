@@ -1,10 +1,21 @@
 """Canonical problems used in tests, notebooks and documentation."""
 
-from qewton.equations.model.constraints import Complementary, Eq
-from qewton.equations.expr.api import div, dot, dt, grad, jump, lap, mean, shift, trace
-from qewton.equations.expr.leaves import FunctionSymbol, Normal
-from qewton.equations.expr.wrappers import Restrict
-from qewton.equations.geometry.sets import (
+from qewton.equations.model import Complementary, Eq, Problem
+from qewton.equations.expr import (
+    div,
+    dot,
+    dt,
+    grad,
+    jump,
+    lap,
+    mean,
+    shift,
+    trace,
+    FunctionSymbol,
+    Normal,
+    Restrict,
+)
+from qewton.equations.geometry import (
     Boundary,
     Domain,
     Interface,
@@ -13,10 +24,9 @@ from qewton.equations.geometry.sets import (
     Periodic,
     Product,
     Slice,
+    TimeVariable,
 )
-from qewton.equations.model.problem import Problem
 from qewton.config.variables import Variable
-from qewton.equations.geometry.coordinates import TimeVariable
 
 
 def poisson() -> Problem:
@@ -216,7 +226,7 @@ def transmission() -> Problem:
             Eq(-div(k1 * grad(u, x), x), f).on(left),
             Eq(-div(k2 * grad(u, x), x), f).on(right),
             Eq(jump(u, gamma), 0).on(gamma),
-            Eq(flux(k2, 1), flux(k1, 0)).on(gamma),
+            Eq(flux(k2, right), flux(k1, left)).on(gamma),
             Eq(Restrict(u, Boundary(omega)), g).on(Boundary(omega)),
         ),
         partitions=(Partition(omega, (left, right)),),

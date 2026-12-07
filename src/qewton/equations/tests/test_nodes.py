@@ -1,10 +1,8 @@
 import pytest
 
 from qewton.config.variables import Variable
-from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol, Normal
-from qewton.equations.expr.wrappers import Restrict
-from qewton.equations.geometry.sets import Boundary, Domain, Part, Product, Slice
-from qewton.equations.geometry.coordinates import TimeVariable
+from qewton.equations.expr import Const, Coord, FunctionSymbol, Normal, Restrict
+from qewton.equations.geometry import Boundary, Domain, Part, Product, Slice, TimeVariable
 
 x = Variable("x", dim=2)
 t = TimeVariable()

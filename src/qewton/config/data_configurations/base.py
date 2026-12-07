@@ -18,7 +18,12 @@ from qewton.config.axes import (
     FeatureAxes,
     AxesDim,
 )
-from qewton.config.dtypes import loaded_dtype, merge_dtypes, merge_element_dtypes, saved_dtype
+from qewton.config.dtypes import (
+    loaded_dtype,
+    merge_dtypes,
+    merge_element_dtypes,
+    saved_dtype,
+)
 from qewton.config.errors import DataConfigMismatchError, StructureUnknown
 from qewton.config.sequences import bind, expand, merge_sequences
 from qewton.config.saving.loading import Deserializer
@@ -295,7 +300,9 @@ class DataConfiguration(Serializable):
         else:
             slots = self._refined(index + 1) if index < -1 else self._slots()
             position = len(slots) + index + 1
-        return self._from_slots(slots[:position] + [(None, AxesDim(1))] + slots[position:])
+        return self._from_slots(
+            slots[:position] + [(None, AxesDim(1))] + slots[position:]
+        )
 
     def permute(self, order: list[int]) -> DataConfiguration:
         """The configuration with its dims in `order`, which also fixes their
@@ -355,7 +362,9 @@ class DataConfiguration(Serializable):
         for new_dim in new_dims[1:]:
             total = AddedDim(total, new_dim)
         dim.merge(total)
-        return [self._from_slots(before + [(axes, new_dim)] + after) for new_dim in new_dims]
+        return [
+            self._from_slots(before + [(axes, new_dim)] + after) for new_dim in new_dims
+        ]
 
     def broadcast(self, other: DataConfiguration) -> DataConfiguration:
         """The configuration that this data and `other` broadcast to, aligned
@@ -377,7 +386,12 @@ class DataConfiguration(Serializable):
         return _from_axes_slots(result)
 
     def window(
-        self, index: int, kernel: int, stride: int = 1, padding: int = 0, dilation: int = 1
+        self,
+        index: int,
+        kernel: int,
+        stride: int = 1,
+        padding: int = 0,
+        dilation: int = 1,
     ) -> DataConfiguration:
         """The configuration after a sliding window (a convolution or pooling)
         over the dim at `index`."""
@@ -385,7 +399,9 @@ class DataConfiguration(Serializable):
         position = _position(index, slots)
         axes, dim = slots[position]
         new_dim = WindowDim(dim, kernel, stride, padding, dilation)
-        return self._from_slots(slots[:position] + [(axes, new_dim)] + slots[position + 1 :])
+        return self._from_slots(
+            slots[:position] + [(axes, new_dim)] + slots[position + 1 :]
+        )
 
     def _slots(self) -> list[tuple]:
         """(axes, dim) for every dim in order; an unbound ellipsis of axes is
@@ -405,7 +421,10 @@ class DataConfiguration(Serializable):
         back = max([-i for i in indices if i < 0], default=0)
         while True:
             slots = self._slots()
-            ends = [(slots[:front], True), (slots[len(slots) - back :][::-1] if back else [], False)]
+            ends = [
+                (slots[:front], True),
+                (slots[len(slots) - back :][::-1] if back else [], False),
+            ]
             opened = False
             for part, at_start in ends:
                 open_slot = next((slot for slot in part if _is_open(slot)), None)
@@ -439,7 +458,9 @@ class DataConfiguration(Serializable):
         kept in order is the same object, one that changed is a new axes of
         its kind, and a new dim without axes gets an axes of unknown kind."""
         axes = _from_axes_slots(slots).axes
-        return DataConfiguration(*axes, dtype=self.dtype, element_dtype=self.element_dtype)
+        return DataConfiguration(
+            *axes, dtype=self.dtype, element_dtype=self.element_dtype
+        )
 
     # endregion
 
@@ -485,9 +506,11 @@ class DataConfiguration(Serializable):
         """
         parts = []
         for axes in self.axes:
-            sizes = ", ".join(str(d.size) for d in axes.shape) if not isinstance(
-                axes, EllipsisAxes
-            ) else "..."
+            sizes = (
+                ", ".join(str(d.size) for d in axes.shape)
+                if not isinstance(axes, EllipsisAxes)
+                else "..."
+            )
             if isinstance(axes, FeatureAxes):
                 variable = axes.variables
                 names = (
@@ -495,7 +518,9 @@ class DataConfiguration(Serializable):
                     if variable is not None and not variable.is_empty
                     else None
                 )
-                parts.append(f"the features {names}" if names else f"unnamed features ({sizes})")
+                parts.append(
+                    f"the features {names}" if names else f"unnamed features ({sizes})"
+                )
             elif isinstance(axes, GeometryAxes):
                 variable = axes.geometry.variable
                 named = variable is not None and not variable.is_empty and variable.name
@@ -505,7 +530,9 @@ class DataConfiguration(Serializable):
                     else f"a geometry without a Variable ({sizes})"
                 )
             else:
-                parts.append(f"{type(axes).__name__.removesuffix('Axes').lower()} axes ({sizes})")
+                parts.append(
+                    f"{type(axes).__name__.removesuffix('Axes').lower()} axes ({sizes})"
+                )
         return ", ".join(parts)
 
     def get_variable_slice(self, variable: Variable) -> tuple:
@@ -635,12 +662,15 @@ class DataConfiguration(Serializable):
             self.dtype = self.element_dtype = None
             return
         self.dtype = loaded_dtype(serializer.id_to_obj[data_config["dtype"]])
-        self.element_dtype = loaded_dtype(serializer.id_to_obj[data_config["element_dtype"]])
+        self.element_dtype = loaded_dtype(
+            serializer.id_to_obj[data_config["element_dtype"]]
+        )
 
     def ready_to_load(self, serializer: Deserializer, data_config: dict) -> bool:
         keys = ("axes",) if serializer.version < 2 else ("axes", "dtype", "element_dtype")
-        return all(serializer.ready_to_reference.get(data_config[key], False) for key in keys)
-
+        return all(
+            serializer.ready_to_reference.get(data_config[key], False) for key in keys
+        )
 
 
 def _position(index: int, slots: list) -> int:
@@ -726,14 +756,21 @@ def _broadcast_slots(aligned: list) -> list:
         )
         if their_spans and (not my_spans or from_second):
             axes = their_axes
-        elif my_spans and their_spans and type(my_axes) is Axes and type(their_axes) is not Axes:
+        elif (
+            my_spans
+            and their_spans
+            and type(my_axes) is Axes
+            and type(their_axes) is not Axes
+        ):
             axes = their_axes
         else:
             axes = my_axes
         for i in slots:
             chosen[i] = axes
     slots = []
-    for i, (((my_axes, mine), (their_axes, theirs)), take) in enumerate(zip(aligned, takes)):
+    for i, (((my_axes, mine), (their_axes, theirs)), take) in enumerate(
+        zip(aligned, takes)
+    ):
         if take == "both":
             dim = BroadcastDim(mine, theirs)
         elif take == "second" or take == "either" and chosen[i] is their_axes:

@@ -13,19 +13,20 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from qewton.config.variables import Variable
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.expr.ops import AxisError
-from qewton.equations.geometry.coordinates import TimeVariable, axes_text
-from qewton.equations.geometry.sets import (
+from qewton.equations.expr import FunctionSymbol, AxisError
+from qewton.equations.geometry import (
+    TimeVariable,
+    coordinates_text,
     Interface,
     Partition,
     Periodic,
     SetNode,
     marker_partitions,
-    set_free_axes,
+    with_factors,
 )
 from qewton.equations.model.constraints import Constraint
-from qewton.equations.model.task import Task, build_task
+from qewton.equations.model.builder import build_task
+from qewton.equations.model.task import Task
 from qewton.equations.printable import Printable
 
 
@@ -108,6 +109,10 @@ class Problem(Printable):
         """
         return build_task(self, unknown, fixed, varying)
 
+    def partition_of(self, whole: SetNode) -> Partition | None:
+        """The partition of `whole` into parts, None if it has none."""
+        return next((p for p in self.partitions if p.whole == whole), None)
+
     def symbols(self) -> frozenset[FunctionSymbol]:
         """Every function: those in a constraint, and the declared `functions`."""
         found = {s for c in self.constraints for s in c.symbols()}
@@ -127,6 +132,11 @@ class Problem(Printable):
         found.update(self.interfaces)
         return frozenset(found)
 
+    def sets_with_factors(self) -> tuple[SetNode, ...]:
+        """Every set the problem refers to (see `sets`), with the factors of every
+        product among them (see `with_factors`)."""
+        return with_factors(self.sets())
+
     def coordinates(self) -> frozenset[Variable]:
         """Every coordinate the problem uses: those of its sets, the inputs of its
         functions, coordinate components, and derivative and shift axes."""
@@ -134,7 +144,7 @@ class Problem(Printable):
 
     def _used_coordinates(self) -> list[Variable]:
         """The coordinates of `coordinates`, each as often as it is used."""
-        found: list[Variable] = [axis for s in self.sets() for axis in s.axes]
+        found: list[Variable] = [axis for s in self.sets() for axis in s.coordinates]
         for constraint in self.constraints:
             for node in constraint.nodes():
                 found.extend(node.coordinates())
@@ -170,9 +180,9 @@ def _time_of(coordinates: list[Variable]) -> TimeVariable | None:
     times = {c for c in coordinates if isinstance(c, TimeVariable)}
     if len(times) > 1:
         raise ValueError(
-            f"A problem has one time coordinate, got {axes_text(times)}. Use a plain "
-            "Variable for any other time-like coordinate, such as the variable of a "
-            "memory integral."
+            "A problem has one time coordinate, got "
+            f"{coordinates_text(times)}. Use a plain Variable for any other "
+            "time-like coordinate, such as the variable of a memory integral."
         )
     if not times:
         return None
@@ -193,13 +203,13 @@ def _check_axes(constraint: Constraint, time: Variable | None) -> None:
     A global constraint holds on no coordinate.
     """
     on = constraint.on
-    allowed = frozenset() if on is None else set_free_axes(on)
+    allowed = frozenset() if on is None else on.free_coordinates
     if time is not None:
         allowed |= {time.whole}
-    used = constraint.lhs.free_axes | constraint.rhs.free_axes
+    used = constraint.lhs.free_coordinates | constraint.rhs.free_coordinates
     extra = used - allowed
     if extra:
-        names = "{" + axes_text(extra) + "}"
+        names = "{" + coordinates_text(extra) + "}"
         where = "globally" if on is None else f"on {on}"
         hint = (
             " Integrate or restrict it first."

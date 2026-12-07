@@ -1,4 +1,6 @@
 from qewton.config.variables import Variable
+import pytest
+
 from qewton.equations import (
     Boundary,
     Domain,
@@ -10,6 +12,7 @@ from qewton.equations import (
     Partition,
     Problem,
     Restrict,
+    d,
     div,
     dot,
     fixtures,
@@ -17,8 +20,7 @@ from qewton.equations import (
     weak_form,
 )
 from qewton.equations.diagnostics import Severity
-from qewton.equations.analysis.structure.structure import signed_terms
-from qewton.equations.expr.ops import Linearity
+from qewton.equations.expr import Linearity
 
 
 def weak_of(name, *unknown):
@@ -113,7 +115,7 @@ class TestStokes:
 
     def test_pairing_uses_the_free_unknown_for_continuity(self):
         weak = weak_of("stokes", "u", "p")
-        paired = {r.row: r.unknown.variable.name for r in weak.residuals}
+        paired = {r.constraint_index: r.unknown.variable.name for r in weak.residuals}
         assert paired == {0: "u", 1: "p"}
 
 
@@ -239,7 +241,42 @@ class TestPairing:
         assert len({r.unknown for r in weak.residuals}) == 2
 
 
-def test_signed_terms_is_public():
+def test_an_expression_splits_into_signed_terms():
     x = Variable("x", dim=1)
     u = FunctionSymbol(Variable("u"), x)
-    assert [s for _, s in signed_terms(u - u + u)] == [1, -1, 1]
+    assert [s for _, s in (u - u + u).signed_terms()] == [1, -1, 1]
+    assert [s for _, s in (-(u - u)).signed_terms(-1)] == [1, -1]
+
+
+class TestUnsupportedSets:
+    def test_a_product_of_separate_spatial_domains_is_reported(self):
+        x, y = Variable("x", dim=1), Variable("y", dim=1)
+        plane = Domain("X", ambient=x) * Domain("Y", ambient=y)
+        u = FunctionSymbol(Variable("u", dim=1), x * y)
+        problem = Problem((Eq(d(d(u, x), x) + d(d(u, y), y), 1).on(plane),))
+        weak = weak_form(problem.task(unknown=[u]))
+        assert weak.residuals == ()
+        (found,) = weak.diagnostics
+        assert found.severity is Severity.ERROR
+        assert "product of separate spatial domains (X × Y)" in found.message
+
+    def test_a_normal_has_components_along_its_coordinate_only(self):
+        x, y = Variable("x", dim=2), Variable("y", dim=1)
+        normal = Normal(Boundary(Domain("Omega", ambient=x)))
+        assert str(normal.component(x.leaves[1])) == "n_{∂Omega}[1]"
+        with pytest.raises(ValueError, match="no component along y"):
+            normal.component(y)
+
+
+def test_a_natural_condition_that_states_no_boundary_term_is_reported():
+    x = Variable("x", dim=2)
+    omega = Domain("Omega", ambient=x)
+    u = FunctionSymbol(Variable("u", dim=1), x)
+    wall = Boundary(omega)
+    top = Part("Top", wall)
+    flux = dot(Restrict(grad(u, x), top), Normal(wall))
+    problem = Problem((Eq(-div(grad(u, x), x), 1).on(omega), Eq(flux, 0).on(top)))
+    weak = weak_form(problem.task(unknown=[u]))
+    unstated = [d for d in weak.diagnostics if "no boundary term" in d.message]
+    assert [d.severity for d in unstated] == [Severity.WARNING]
+    assert unstated[0].where == problem.constraints[1]

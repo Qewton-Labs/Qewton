@@ -1,130 +1,47 @@
 """Operators and their registry.
 
-An `Operator` says how many expression arguments it takes, whether derivative axes
-follow them, its derivative order, its linearity, and how shapes go through it. Each
-kind of operator is a subclass (`Gradient`, `Sum`, ...) with these as class
-attributes and methods; the operators themselves are instances in the registry.
+An `Operator` says how many expression arguments it takes, whether derivative
+coordinates follow them, its derivative order, its linearity, its algebraic
+properties, and how shapes go through it. Each kind of operator is a subclass
+(`Gradient`, `Sum`, ...) with these as class attributes and methods; the operators
+themselves are instances in the registry.
 
-`OPS` holds every operator: by name (`OPS["grad"]`, e.g. to load saved expressions),
-and, for the built-in ones, as attributes (`OPS.grad`), which is how code refers to
+`OPS` holds every operator by name (`OPS["grad"]`, e.g. to load saved expressions);
+the built-in ones are also its attributes (`OPS.grad`), which is how code refers to
 them. Calling an operator builds the expression: `OPS.grad(u, x)`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from enum import Enum
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from qewton.config.variables import Variable
+from qewton.equations.expr.linearity import OpLinearity
+from qewton.equations.expr.shapes import ShapeError
+from qewton.equations.geometry import Shape
 
 if TYPE_CHECKING:
     from qewton.equations.expr.base import Expr
-    from qewton.equations.expr.leaves import FunctionSymbol
-
-Shape = tuple[int, ...]
-
-
-def value_shape(dim: int | tuple[int, ...] | None) -> Shape | None:
-    """The shape of a value whose Variable has dimension `dim`: () for 1, (n,) for n,
-    a tuple as given, and None for an undeclared dimension."""
-    if dim is None:
-        return None
-    if isinstance(dim, tuple):
-        return dim
-    return () if dim == 1 else (dim,)
-
-
-class ShapeError(ValueError):
-    """Raised when the arguments of an operator have incompatible shapes."""
-
-
-class AxisError(ValueError):
-    """Raised when an expression or constraint uses coordinates inconsistently."""
-
-
-class Linearity(str, Enum):
-    """How an expression depends on a set of unknowns.
-
-    - NONE: no unknown occurs.
-    - LINEAR: a linear function of the unknowns, e.g. nu * grad(u).
-    - AFFINE: linear plus something that does not depend on them, e.g. u + 1.
-    - NONLINEAR: anything else, e.g. u * u or sin(u).
-    """
-
-    NONE = "none"
-    LINEAR = "linear"
-    AFFINE = "affine"
-    NONLINEAR = "nonlinear"
-
-    def __str__(self) -> str:
-        return self.value
-
-    def plus(self, other: Linearity) -> Linearity:
-        """The dependence of the sum of two expressions."""
-        if Linearity.NONLINEAR in (self, other):
-            return Linearity.NONLINEAR
-        if self is Linearity.NONE:
-            return other
-        if other is Linearity.NONE:
-            return self
-        return Linearity.LINEAR if self is other is Linearity.LINEAR else Linearity.AFFINE
-
-
-class OpLinearity(str, Enum):
-    """How an operator depends on its arguments.
-
-    - LINEAR: linear in every argument jointly, like a sum or a derivative.
-    - MULTILINEAR: linear in each argument alone, like a product.
-    - NONLINEAR: neither, like sin.
-    """
-
-    LINEAR = "linear"
-    MULTILINEAR = "multilinear"
-    NONLINEAR = "nonlinear"
-
-    def __str__(self) -> str:
-        return self.value
-
-    def of_result(self, arguments: list[Linearity]) -> Linearity:
-        """The dependence of the result, given that of each expression argument."""
-        involved = [part for part in arguments if part is not Linearity.NONE]
-        if not involved:
-            return Linearity.NONE
-        if self is OpLinearity.NONLINEAR:
-            return Linearity.NONLINEAR
-        if self is OpLinearity.MULTILINEAR:
-            return Linearity.NONLINEAR if len(involved) > 1 else involved[0]
-        result = Linearity.NONE
-        for part in arguments:
-            result = result.plus(part)
-        # A term without unknowns next to one with is a constant offset.
-        if len(involved) < len(arguments) and result is Linearity.LINEAR:
-            return Linearity.AFFINE
-        return result
-
-
-class Solver(Protocol):
-    """What operators and nodes may ask of shape inference."""
-
-    def known(self, expr: Expr) -> Shape | None:
-        """The shape of `expr` if it is already determined, else None."""
-
-    def back(self, expr: Expr, target: Shape) -> None:
-        """Record that `expr` has shape `target`."""
-
-    def record(self, symbol: FunctionSymbol, shape: Shape) -> None:
-        """Record that the function `symbol`, whose shape is not declared, has
-        `shape`; raises ShapeError if it already has another one."""
+    from qewton.equations.expr.shapes import Solver
 
 
 class Operator:
     """One operator. A kind of operator is a subclass that states:
 
     - `arity`: the number of expression arguments;
-    - `takes_axes`: whether a coordinate product follows them, e.g. x in grad(u, x);
-    - `order`: the derivative order along each coordinate of those axes;
+    - `differentiates`: whether a coordinate product follows them, the coordinates
+      differentiated along, e.g. x in grad(u, x);
+    - `order`: the derivative order along each of those coordinates;
     - `linearity`: how it depends on its arguments;
+    - `commutative`: whether two scalar arguments may be swapped;
+    - `scales`: whether a number as one argument scales the other, as in 2·u;
+    - `contracts_vectors`: whether two vectors give their scalar product, as dot
+      and inner do;
+    - `summands`: the terms of a sum with their signs; empty for an operator
+      that is no sum;
+    - `expansion`: the same expression in more basic operators, as lap(u, x) is
+      div(grad(u, x), x); None for an operator that is basic;
     - `result_shape`: the result shape from the argument shapes;
     - `infer_operands`: what a known result shape says about the arguments, for
       shape inference; by default nothing;
@@ -136,9 +53,12 @@ class Operator:
     """
 
     arity: int = 1
-    takes_axes: bool = False
+    differentiates: bool = False
     order: int = 0
     linearity: OpLinearity = OpLinearity.LINEAR
+    commutative: bool = False
+    scales: bool = False
+    contracts_vectors: bool = False
 
     def __init__(self, name: str = "") -> None:
         self.name = name
@@ -155,7 +75,7 @@ class Operator:
     def __call__(self, *args: object) -> Expr:
         """The expression applying this operator, e.g. `OPS.grad(u, x)`. Python
         numbers and one-dimensional coordinates are accepted as expressions; the
-        derivative axes follow the expression arguments as they are."""
+        derivative coordinates follow the expression arguments as they are."""
         # Apply and the leaves build on this module, so they are imported on use.
         # pylint: disable-next=import-outside-toplevel,cyclic-import
         from qewton.equations.expr.apply import Apply
@@ -166,8 +86,21 @@ class Operator:
         operands = tuple(as_expr(arg) for arg in args[: self.arity])
         return Apply(self, operands + args[self.arity :])
 
+    def summands(self, operands: tuple[Expr, ...]) -> tuple[tuple[Expr, int], ...]:
+        """The terms of the sum this operator forms of `operands`, each with its sign
+        (+1 or -1); empty if it forms no sum."""
+        del operands
+        return ()
+
+    def expansion(  # pylint: disable=unused-argument
+        self, operands: tuple[Expr, ...], along: Variable | None
+    ) -> Expr | None:
+        """This operator applied to `operands` (and differentiating along `along`),
+        written with more basic operators; None if it is basic, the default."""
+        return None
+
     def result_shape(  # pylint: disable=unused-argument
-        self, shapes: tuple[Shape, ...], axes: Variable | None
+        self, shapes: tuple[Shape, ...], along: Variable | None
     ) -> Shape:
         """The result shape; raises ShapeError if the argument shapes do not fit.
         By default the shape of the first argument."""
@@ -176,7 +109,7 @@ class Operator:
     def infer_operands(
         self,
         operands: tuple[Expr, ...],
-        axes: Variable | None,
+        along: Variable | None,
         target: Shape,
         solver: Solver,
     ) -> None:
@@ -195,7 +128,7 @@ class BinaryOperator(Operator):
 
     arity = 2
 
-    def infer_operands(self, operands, axes, target, solver):
+    def infer_operands(self, operands, along, target, solver):
         first, second = operands
         for operand, other in ((first, second), (second, first)):
             shape = solver.known(other)
@@ -212,9 +145,17 @@ class BinaryOperator(Operator):
 
 
 class Sum(BinaryOperator):
-    """u + v or u - v: equal shapes, where a scalar fits any shape."""
+    """u + v, or u - v with `sign` -1: equal shapes, where a scalar fits any shape."""
 
-    def result_shape(self, shapes, axes):
+    def __init__(self, name: str = "", *, sign: int = 1) -> None:
+        super().__init__(name)
+        self.sign = sign
+
+    def summands(self, operands):
+        first, second = operands
+        return ((first, 1), (second, self.sign))
+
+    def result_shape(self, shapes, along):
         first, second = shapes
         if second in (first, ()):
             return first
@@ -232,8 +173,10 @@ class Product(BinaryOperator):
     """u * v: one factor is a scalar, and the result has the shape of the other."""
 
     linearity = OpLinearity.MULTILINEAR
+    commutative = True
+    scales = True
 
-    def result_shape(self, shapes, axes):
+    def result_shape(self, shapes, along):
         first, second = shapes
         if first == ():
             return second
@@ -255,8 +198,9 @@ class Contraction(BinaryOperator):
     nothing is inferred."""
 
     linearity = OpLinearity.MULTILINEAR
+    contracts_vectors = True
 
-    def result_shape(self, shapes, axes):
+    def result_shape(self, shapes, along):
         first, second = shapes
         if not first or not second:
             raise ShapeError(
@@ -274,8 +218,11 @@ class InnerProduct(BinaryOperator):
     """inner(u, v): equal shapes, contracted to a scalar."""
 
     linearity = OpLinearity.MULTILINEAR
+    commutative = True
+    scales = True
+    contracts_vectors = True
 
-    def result_shape(self, shapes, axes):
+    def result_shape(self, shapes, along):
         first, second = shapes
         if first != second:
             raise ShapeError(f"{self.name} needs equal shapes, got {first} and {second}.")
@@ -290,7 +237,7 @@ class CrossProduct(BinaryOperator):
 
     linearity = OpLinearity.MULTILINEAR
 
-    def result_shape(self, shapes, axes):
+    def result_shape(self, shapes, along):
         if shapes != ((3,), (3,)):
             first, second = shapes
             raise ShapeError(
@@ -308,7 +255,7 @@ class TangentialPart(BinaryOperator):
 
     linearity = OpLinearity.MULTILINEAR
 
-    def result_shape(self, shapes, axes):
+    def result_shape(self, shapes, along):
         vector, normal = shapes
         if len(normal) != 1 or vector != normal:
             raise ShapeError(
@@ -317,19 +264,19 @@ class TangentialPart(BinaryOperator):
             )
         return vector
 
-    def infer_operands(self, operands, axes, target, solver):
+    def infer_operands(self, operands, along, target, solver):
         solver.back(operands[0], target)
 
 
 class Transpose(Operator):
     """transpose(A): the two axes of a matrix swapped."""
 
-    def result_shape(self, shapes, axes):
+    def result_shape(self, shapes, along):
         if len(shapes[0]) != 2:
             raise ShapeError(f"{self.name} needs a matrix, got shape {shapes[0]}.")
         return shapes[0][::-1]
 
-    def infer_operands(self, operands, axes, target, solver):
+    def infer_operands(self, operands, along, target, solver):
         if len(target) != 2:
             raise ShapeError(f"a transpose is a matrix, got {target}.")
         solver.back(operands[0], target[::-1])
@@ -338,7 +285,7 @@ class Transpose(Operator):
 class MatrixTrace(Operator):
     """tr(A): the sum of the diagonal of a square matrix."""
 
-    def result_shape(self, shapes, axes):
+    def result_shape(self, shapes, along):
         shape = shapes[0]
         if len(shape) != 2 or shape[0] != shape[1]:
             raise ShapeError(f"{self.name} needs a square matrix, got shape {shape}.")
@@ -358,7 +305,7 @@ class ScalarFunction(Operator):
         super().__init__(name)
         self.arity = arity
 
-    def result_shape(self, shapes, axes):
+    def result_shape(self, shapes, along):
         if any(shape != () for shape in shapes):
             raise ShapeError(f"Expected scalar arguments, got shapes {shapes}.")
         return ()
@@ -371,23 +318,30 @@ class ScalarFunction(Operator):
 class ShapePreserving(Operator):
     """An operator whose result has the shape of its operand, e.g. -v."""
 
-    def infer_operands(self, operands, axes, target, solver):
+    def infer_operands(self, operands, along, target, solver):
         solver.back(operands[0], target)
+
+
+class Negation(ShapePreserving):
+    """-u: the operand with its sign flipped, a sum of one negative term."""
+
+    def summands(self, operands):
+        return ((operands[0], -1),)
 
 
 class Derivative(Operator):
     """An operator differentiating along the coordinates that follow its operand;
-    `axes` is never None for it."""
+    `along` is never None for it."""
 
-    takes_axes = True
+    differentiates = True
     order = 1
 
 
 class PartialDerivative(Derivative, ShapePreserving):
     """d(u, t): the derivative along one coordinate."""
 
-    def result_shape(self, shapes, axes):
-        if axes.dim != 1:
+    def result_shape(self, shapes, along):
+        if along.dim != 1:
             raise ShapeError(
                 f"{self.name} needs a single coordinate; use grad for several."
             )
@@ -395,19 +349,23 @@ class PartialDerivative(Derivative, ShapePreserving):
 
 
 class Laplacian(Derivative, ShapePreserving):
-    """lap(u, x): the sum of the second derivatives, of the shape of u."""
+    """lap(u, x): the sum of the second derivatives, of the shape of u; it is
+    div(grad(u, x), x)."""
 
     order = 2
+
+    def expansion(self, operands, along):
+        return OPS.div(OPS.grad(operands[0], along), along)
 
 
 class Gradient(Derivative):
     """grad(u, x): a new last axis of the length of the coordinates."""
 
-    def result_shape(self, shapes, axes):
-        return shapes[0] + (axes.dim,)
+    def result_shape(self, shapes, along):
+        return shapes[0] + (along.dim,)
 
-    def infer_operands(self, operands, axes, target, solver):
-        dim = axes.dim
+    def infer_operands(self, operands, along, target, solver):
+        dim = along.dim
         if not target or target[-1] != dim:
             raise ShapeError(f"a gradient along {dim} ends in {dim}, got {target}.")
         solver.back(operands[0], target[:-1])
@@ -416,23 +374,23 @@ class Gradient(Derivative):
 class Divergence(Derivative):
     """div(v, x): the last axis, of the length of the coordinates, is summed away."""
 
-    def result_shape(self, shapes, axes):
-        shape, dim = shapes[0], axes.dim
+    def result_shape(self, shapes, along):
+        shape, dim = shapes[0], along.dim
         if not shape or shape[-1] != dim:
             raise ShapeError(
                 f"{self.name} needs a last axis of length {dim}, got shape {shape}."
             )
         return shape[:-1]
 
-    def infer_operands(self, operands, axes, target, solver):
-        solver.back(operands[0], target + (axes.dim,))
+    def infer_operands(self, operands, along, target, solver):
+        solver.back(operands[0], target + (along.dim,))
 
 
 class Curl(Derivative):
     """curl(v, x): a 3-vector along three coordinates."""
 
-    def result_shape(self, shapes, axes):
-        if shapes[0] != (3,) or axes.dim != 3:
+    def result_shape(self, shapes, along):
+        if shapes[0] != (3,) or along.dim != 3:
             raise ShapeError(f"{self.name} needs a 3-vector and three coordinates.")
         return (3,)
 
@@ -440,19 +398,20 @@ class Curl(Derivative):
 class OperatorRegistry(Mapping[str, Operator]):
     """Every operator by name. The built-in ones are also attributes: `OPS.grad`.
 
-    Code refers to an operator by its attribute (`expr.op is OPS.lap`), never by its
-    name, so pylint and editors flag a misspelled one. A built-in operator is one more
-    attribute below, and its name is the attribute's name. An operator defined
-    elsewhere is registered once:
+    Code refers to a built-in operator by its attribute (`expr.op is OPS.lap`), never
+    by its name, so pylint and editors flag a misspelled one. A built-in operator is
+    one more attribute below, and its name is the attribute's name. An operator
+    defined elsewhere is registered once and referred to by the object `register`
+    returns:
 
         TANH = OPS.register(ScalarFunction(name="tanh"))
 
-    after which it is also `OPS["tanh"]` and `OPS.tanh`.
+    after which it is also `OPS["tanh"]`.
     """
 
     add = Sum()
-    sub = Sum()
-    neg = ShapePreserving()
+    sub = Sum(sign=-1)
+    neg = Negation()
     mul = Product()
     dot = Contraction()
     inner = InnerProduct()
@@ -483,10 +442,7 @@ class OperatorRegistry(Mapping[str, Operator]):
             )
         if op.name in self._operators:
             raise ValueError(f"Operator {op.name!r} is already registered.")
-        if hasattr(self, op.name):
-            raise ValueError(f"{op.name!r} cannot name an operator: OPS uses it.")
         self._operators[op.name] = op
-        setattr(self, op.name, op)
         return op
 
     def __getitem__(self, name: str) -> Operator:

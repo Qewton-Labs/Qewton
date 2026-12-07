@@ -25,9 +25,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from qewton.config.variables import Variable
+from qewton.equations.analysis.classification.assignment import assignment
 from qewton.equations.analysis.classification.rows import Row
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.geometry.sets import Part, spatial_domain, unwrap_parts
+from qewton.equations.expr import FunctionSymbol
 
 # A pair's score, by criterion in order of importance: (paired, present, evolution,
 # spatial order, neighbour). `_weight` turns it into one number such that every
@@ -41,10 +41,10 @@ def _score(
     time: Variable | None,
     domains: Mapping[FunctionSymbol, set],
 ) -> Score:
-    if unknown in row.orders:
-        evolution = int(row.time_order(unknown, time) > 0)
-        return (1, 1, evolution, row.space_order(unknown, time), 0)
-    here = spatial_domain(row.constraint.on, time)
+    if unknown in row.unknowns:
+        evolution = int(row.time_order(unknown) > 0)
+        return (1, 1, evolution, row.space_order(unknown), 0)
+    here = row.constraint.spatial_factor(time)
     near = here is not None and here in domains.get(unknown, set())
     return (1, 0, 0, 0, int(near))
 
@@ -59,90 +59,38 @@ def _weight(score: Score, base: int) -> float:
     return float(value)
 
 
+def _weights(scores: list[list[Score | None]]) -> list[list[float | None]]:
+    """The weights of the assignment from the `scores` of each row (one list per
+    row, one entry per unknown, None where they cannot pair)."""
+    columns = len(scores[0]) if scores else 0
+    largest = max((max(s) for r in scores for s in r if s is not None), default=0)
+    base = (min(len(scores), columns) + 1) * (largest + 1)
+    return [[None if s is None else _weight(s, base) for s in r] for r in scores]
+
+
 def _group_key(row: Row, time: Variable | None) -> object:
-    domain = spatial_domain(row.constraint.on, time)
-    if isinstance(domain, Part):
-        return (unwrap_parts(domain), frozenset(row.orders), row.components)
-    return row.index
-
-
-def assignment(weights: Sequence[Sequence[float | None]]) -> list[tuple[int, int]]:
-    """The pairs (row, column) of a maximum-weight assignment; None forbids a pair.
-
-    Every row and column is used at most once. A forbidden pair costs more than any
-    assignment gains, so the result has as many allowed pairs as possible, and among
-    those the largest total weight.
-    """
-    rows = len(weights)
-    columns = len(weights[0]) if rows else 0
-    if not rows or not columns:
-        return []
-    transpose = rows > columns
-    matrix = [list(r) for r in (zip(*weights) if transpose else weights)]
-    heaviest = max((abs(w) for r in matrix for w in r if w is not None), default=0.0)
-    forbidden = (heaviest + 1.0) * (min(rows, columns) + 1)
-    cost = [[forbidden if w is None else -w for w in r] for r in matrix]
-    pairs = _hungarian(cost)
-    found = [(i, j) for i, j in pairs if matrix[i][j] is not None]
-    return [(j, i) for i, j in found] if transpose else found
-
-
-def _hungarian(cost: list[list[float]]) -> list[tuple[int, int]]:
-    """A minimum-cost assignment of every row; needs no more rows than columns."""
-    # The classic potentials method; the names follow the usual presentation.
-    # pylint: disable=too-many-locals
-    n, m = len(cost), len(cost[0])
-    inf = float("inf")
-    u = [0.0] * (n + 1)
-    v = [0.0] * (m + 1)
-    owner = [0] * (m + 1)
-    way = [0] * (m + 1)
-    for i in range(1, n + 1):
-        owner[0] = i
-        j0 = 0
-        least = [inf] * (m + 1)
-        used = [False] * (m + 1)
-        while True:
-            used[j0] = True
-            i0, delta, j1 = owner[j0], inf, 0
-            for j in range(1, m + 1):
-                if not used[j]:
-                    current = cost[i0 - 1][j - 1] - u[i0] - v[j]
-                    if current < least[j]:
-                        least[j], way[j] = current, j0
-                    if least[j] < delta:
-                        delta, j1 = least[j], j
-            for j in range(m + 1):
-                if used[j]:
-                    u[owner[j]] += delta
-                    v[j] -= delta
-                else:
-                    least[j] -= delta
-            j0 = j1
-            if owner[j0] == 0:
-                break
-        while j0:
-            j1 = way[j0]
-            owner[j0] = owner[j1]
-            j0 = j1
-    return [(owner[j] - 1, j - 1) for j in range(1, m + 1) if owner[j]]
+    domain = row.constraint.spatial_factor(time)
+    if domain is not None and domain.whole != domain:
+        return (domain.whole, frozenset(row.unknowns), row.components)
+    return row.constraint_index
 
 
 def pair(
     rows: Sequence[Row],
     unknowns: Sequence[FunctionSymbol],
-    sizes: Mapping[FunctionSymbol, int],
+    components: Mapping[FunctionSymbol, int],
     time: Variable | None,
 ) -> dict[int, FunctionSymbol]:
-    """The partner of each row, by row index. Rows without a partner are left out.
+    """The partner of each row, by constraint index. Rows without a partner are left
+    out.
 
-    `rows` are the bulk equations to pair, `sizes` the number of components of each
-    unknown.
+    `rows` are the bulk equations to pair, `components` the number of components of
+    each unknown, and `time` the time coordinate or None.
     """
     domains: dict[FunctionSymbol, set] = {}
     for row in rows:
-        here = spatial_domain(row.constraint.on, time)
-        for symbol in row.orders:
+        here = row.constraint.spatial_factor(time)
+        for symbol in row.unknowns:
             domains.setdefault(symbol, set()).add(here)
     leaders: dict[object, Row] = {}
     for row in rows:
@@ -150,17 +98,17 @@ def pair(
     chosen = list(leaders.values())
     scores = [
         [
-            _score(row, u, time, domains) if sizes.get(u) == row.components else None
+            _score(row, u, time, domains) if components.get(u) == row.components else None
             for u in unknowns
         ]
         for row in chosen
     ]
-    largest = max((max(s) for r in scores for s in r if s is not None), default=0)
-    base = (min(len(chosen), len(unknowns)) + 1) * (largest + 1)
-    weights = [[None if s is None else _weight(s, base) for s in r] for r in scores]
-    partner = {chosen[i].index: unknowns[j] for i, j in assignment(weights)}
+    partners = {
+        chosen[i].constraint_index: unknowns[j] for i, j in assignment(_weights(scores))
+    }
+    leader = {row.constraint_index: leaders[_group_key(row, time)] for row in rows}
     return {
-        row.index: partner[leaders[_group_key(row, time)].index]
-        for row in rows
-        if leaders[_group_key(row, time)].index in partner
+        index: partners[first.constraint_index]
+        for index, first in leader.items()
+        if first.constraint_index in partners
     }

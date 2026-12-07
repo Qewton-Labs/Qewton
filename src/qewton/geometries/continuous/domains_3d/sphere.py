@@ -47,9 +47,7 @@ class Sphere(ContinuousGeometry[TensorType]):
         radius = self._on(self.radius, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
         p_device = points.device if hasattr(points, "device") else cpu
-        norm = self.backend.linalg.norm(points - center, order=2, axis=1).reshape(
-            -1, 1
-        )
+        norm = self.backend.linalg.norm(points - center, order=2, axis=1).reshape(-1, 1)
         return norm <= radius
 
     def bounding_box(self):
@@ -79,9 +77,7 @@ class Sphere(ContinuousGeometry[TensorType]):
         scaled_n = int(math.ceil((n_points * 6 / math.pi) ** (1.0 / 3.0)))
         if scaled_n < 2:
             return self.sample_random_uniform(n_points, device=device)
-        axis = self.backend.math.linspace(
-            -1.0 * radius, radius, scaled_n, device=device
-        )
+        axis = self.backend.math.linspace(-1.0 * radius, radius, scaled_n, device=device)
         X, Y, Z = self.backend.math.meshgrid(axis, axis, axis, indexing="xy")
         pts = self.backend.math.stack([X.ravel(), Y.ravel(), Z.ravel()], axis=-1)
         inside = self.backend.linalg.norm(pts, order=2, axis=1) <= radius
@@ -120,9 +116,7 @@ class SphereBoundary(ContinuousBoundaryGeometry[TensorType]):
         radius = self._on(self.geometry.radius, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
         p_device = points.device if hasattr(points, "device") else cpu
-        norm = self.backend.linalg.norm(
-            points - center, order=2, axis=1
-        ).reshape(-1, 1)
+        norm = self.backend.linalg.norm(points - center, order=2, axis=1).reshape(-1, 1)
         return self.backend.math.isclose(norm, radius)
 
     def _get_volume(self):

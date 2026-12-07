@@ -18,7 +18,7 @@ from qewton.equations import (
     lap,
     trace,
 )
-from qewton.equations.analysis.prepare.validation import validate
+from qewton.equations.analysis import validate
 from qewton.equations.fixtures import transmission
 
 
@@ -54,10 +54,10 @@ def test_trace_and_jump_print_and_check_the_side():
     problem = transmission()
     gamma = problem.interfaces[0]
     u = next(s for s in problem.symbols() if s.name == "u")
-    assert str(trace(u, gamma, 0)) == "u|_{Omega_1}|_{Omega_1 | Omega_2}"
+    assert str(trace(u, gamma, gamma.first)) == "u|_{Omega_1}|_{Omega_1 | Omega_2}"
     assert "−" in str(jump(u, gamma))
-    with pytest.raises(ValueError):
-        trace(u, gamma, 2)
+    with pytest.raises(ValueError, match="one of its sides, Omega_1 or Omega_2"):
+        trace(u, gamma, Part("Omega_3", gamma.first.of))
 
 
 def test_transmission_problem_is_valid_and_prints_its_interface():

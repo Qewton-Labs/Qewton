@@ -23,15 +23,9 @@ from dataclasses import dataclass
 
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic, warning
-from qewton.equations.model.shapes import Inference
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.expr.ops import Shape
-from qewton.equations.expr.wrappers import Integral, Restrict
-from qewton.equations.geometry.coordinates import coordinate_factors
-from qewton.equations.geometry.sets import Product, SetNode, factors, is_subset
-from qewton.equations.model.problem import Problem
-from qewton.equations.model.task import Role, Task
+from qewton.equations.model import Inference, Problem, Role, Task
+from qewton.equations.expr import Expr, FunctionSymbol, Integral, Restrict
+from qewton.equations.geometry import Shape, coordinate_factors, Product, SetNode
 
 
 @dataclass(frozen=True)
@@ -108,9 +102,9 @@ def _narrowed(where: SetNode | None, on: SetNode) -> SetNode:
     A restriction to a boundary inside a constraint lifted to boundary x I still
     evaluates on boundary x I: the factors it does not mention are kept.
     """
-    if not isinstance(where, Product) or not on.axes < where.axes:
+    if where is None or not on.coordinates < where.coordinates:
         return on
-    rest = tuple(f for f in where.factors if not f.axes & on.axes)
+    rest = tuple(f for f in where.factors if not f.coordinates & on.coordinates)
     return Product((on,) + rest) if rest else on
 
 
@@ -118,7 +112,7 @@ def _integrated(where: SetNode | None, over: SetNode) -> SetNode:
     """The set an integrand over `over` is evaluated on, in a constraint on `where`."""
     if where is None:
         return over
-    rest = tuple(f for f in factors(where) if not f.axes & over.axes)
+    rest = tuple(f for f in where.factors if not f.coordinates & over.coordinates)
     return Product((over,) + rest) if rest else over
 
 
@@ -142,7 +136,7 @@ def _occurrences(expr: Expr, where: SetNode | None):
 
 
 def _outermost(sets: set[SetNode]) -> tuple[SetNode, ...]:
-    kept = [s for s in sets if not any(o != s and is_subset(s, o) for o in sets)]
+    kept = [s for s in sets if not any(o != s and s.is_subset_of(o) for o in sets)]
     return tuple(sorted(kept, key=lambda s: (s.codim, str(s))))
 
 
@@ -173,7 +167,8 @@ def build_signatures(
 
     evaluated = evaluation_sets(problem)
     seen_with = {
-        s: frozenset().union(*(w.axes for w in sets)) for s, sets in evaluated.items()
+        s: frozenset().union(*(w.coordinates for w in sets))
+        for s, sets in evaluated.items()
     }
 
     table: dict[FunctionSymbol, Signature] = {}

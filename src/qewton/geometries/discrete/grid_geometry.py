@@ -40,7 +40,9 @@ def _grid_cells(shape: tuple[int, ...]) -> np.ndarray:
                 path.append(corner(offset))
             tetrahedra.append(np.stack(path, axis=1))
         return np.concatenate(tetrahedra)
-    raise NotImplementedError("Cells of grids with more than three axes are not supported.")
+    raise NotImplementedError(
+        "Cells of grids with more than three axes are not supported."
+    )
 
 
 class GridGeometry(DiscreteGeometry[TensorType]):

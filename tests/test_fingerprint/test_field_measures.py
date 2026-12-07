@@ -23,7 +23,7 @@ from qewton.fingerprint import (
     Regularity,
     recommend,
 )
-from qewton.equations.model.axes import GridSpacing
+from qewton.equations.model import GridSpacing
 from qewton.geometries.discrete.grid_geometry import GridGeometry
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry

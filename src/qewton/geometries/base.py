@@ -2,6 +2,7 @@
 and :class:`BoundaryGeometry`."""
 
 from __future__ import annotations
+from collections.abc import Iterable
 from enum import Enum, auto
 from types import EllipsisType
 import warnings
@@ -14,6 +15,7 @@ from qewton.config.devices import Device, cpu
 from qewton.config.saving.saving import Serializable
 from qewton.backends.base import ComputingBackend, TensorType
 from qewton.backends import DEFAULT_DL_BACKEND
+from qewton.geometries.markers import Marker
 
 
 def vertex_distance_for(
@@ -42,7 +44,8 @@ class DeviceTransferWarning(UserWarning):
     ``to(device)`` avoids the transfer."""
 
 
-# The common interface of every geometry: sampling, meshing, markers, products, ...
+# The common interface of every geometry: sampling, meshing, regions, markers,
+# products, ...
 # pylint: disable-next=too-many-public-methods
 class Geometry(Serializable, Generic[TensorType]):
     """Geometric domain used for sampling points, meshing and plotting.
@@ -68,7 +71,7 @@ class Geometry(Serializable, Generic[TensorType]):
         shape (tuple of (int or None) or EllipsisType): The discrete shape of
             the geometry.
         backend (type[ComputingBackend]): The backend used for computations.
-        markers (dict): Named subdomains of this geometry.
+        regions (dict): Named subdomains of this geometry, see :meth:`set_region`.
         boundary (BoundaryGeometry): The boundary of this geometry. Created by
             :meth:`create_boundary` on first access and cached in
             ``boundary_object``.
@@ -102,7 +105,7 @@ class Geometry(Serializable, Generic[TensorType]):
         self.shape: tuple[int | None, ...] | EllipsisType = shape
         if variable is not None and dim is not None:
             assert variable.dim == dim
-        self.markers = {}
+        self.regions = {}
         self._user_volume = None
         self.boundary_object: BoundaryGeometry | None = None
         self.backend = backend
@@ -366,12 +369,12 @@ class Geometry(Serializable, Generic[TensorType]):
         """
         raise NotImplementedError()
 
-    def set_marker(self, marker, marker_description):
-        """Mark a subdomain of this geometry.
+    def set_region(self, name, description):
+        """Name a subdomain of this geometry.
 
         Args:
-            marker (hashable): The name of the marker.
-            marker_description (Any): The description of the marked subdomain.
+            name (hashable): The name of the region.
+            description (Any): The description of the subdomain.
 
         Raises:
             NotImplementedError: Always, since general geometries can not be
@@ -383,22 +386,44 @@ class Geometry(Serializable, Generic[TensorType]):
             "the filter functions in the sampler object instead."
         )
 
-    def get_marker(self, marker):
-        """Return the subdomain stored under `marker`.
+    def get_region(self, name):
+        """Return the subdomain named `name`.
 
         Args:
-            marker (hashable): The name of the marker.
+            name (hashable): The name of the region.
 
         Returns:
-            Any: The stored marker entry.
+            Any: The stored region.
 
         Raises:
-            KeyError: If no marker with this name exists.
+            KeyError: If no region with this name exists.
         """
         # TODO!!!
-        if marker in self.markers:
-            return self.markers[marker]
-        raise KeyError(f"{marker} marker not found.")
+        if name in self.regions:
+            return self.regions[name]
+        raise KeyError(f"{name} region not found.")
+
+    def subdomain_markers(self) -> tuple[Marker, ...]:
+        """The named markers on the cells of this geometry's mesh, which name its
+        subdomains; () for a geometry without a marked mesh."""
+        return ()
+
+    def boundary_markers(self) -> tuple[Marker, ...]:
+        """The named markers on the facets of this geometry's mesh, which name parts
+        of its boundary; () for a geometry without a marked mesh."""
+        return ()
+
+    def covers_cells(self, ids: set[int]) -> bool:
+        """Whether every cell of this geometry's mesh carries one of the marker
+        `ids`; False for a geometry without a marked mesh."""
+        del ids
+        return False
+
+    def covers_boundary(self, ids: set[int]) -> bool:
+        """Whether every boundary facet of this geometry's mesh is marked with one of
+        the marker `ids`; False for a geometry without a marked mesh."""
+        del ids
+        return False
 
     def sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
@@ -537,6 +562,17 @@ class Structure(Enum):
     POINTS = auto()
     MESH = auto()
     GRID = auto()
+
+    @classmethod
+    def of_product(cls, structures: Iterable[Structure]) -> Structure:
+        """The structure of a Cartesian product of geometries with `structures`: a
+        grid if all factors are grids, points if all are points, else a mesh."""
+        found = set(structures)
+        if found == {cls.GRID}:
+            return cls.GRID
+        if found == {cls.POINTS}:
+            return cls.POINTS
+        return cls.MESH
 
 
 def boundary_facets(cells: np.ndarray) -> np.ndarray:

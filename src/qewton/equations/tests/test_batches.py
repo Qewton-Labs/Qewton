@@ -22,7 +22,7 @@ from qewton.equations import (
     learn,
 )
 from qewton.equations.diagnostics import Severity
-from qewton.equations.model.batches import Instances
+from qewton.equations.model import Instances
 from qewton.geometries.discrete.point_cloud import PointCloud
 
 x = Variable("x", dim=2)
@@ -109,7 +109,7 @@ class TestProducts:
             unknown={u: on_cloud(data, Bf, Ba)},
         )
         layout = AnalysisContext(task).sample_layouts[u]
-        assert np.array_equal(layout.tensor((2, 1), NumPyBackend), data[2, 1])
+        assert np.array_equal(layout.tensor((2, 1), NumPyBackend), data[2, 1][..., None])
 
     def test_a_fresh_batch_axes_is_the_one_axis_left(self):
         task = diffusion.task(

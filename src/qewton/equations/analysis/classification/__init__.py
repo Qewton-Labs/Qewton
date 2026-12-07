@@ -1,17 +1,17 @@
 """Classification: what kind of problem a task is.
 
 `rows.py` gives each constraint its region and orders; `pairing.py` pairs each
-equation with the unknown it determines; `traces.py` reads which traces of an unknown
-a condition fixes; `equations.py`, `conditions.py` and `spaces.py` classify equations,
-conditions and unknowns, and `classify.py` collects their findings (typed records,
-see `findings.py`) into a `Classification`.
+equation with the unknown it determines (`assignment.py` solves the assignment);
+`traces.py` reads which traces of an unknown a condition fixes; `equations.py` and
+`spaces.py` classify equations and unknowns; `kinds.py` gives each condition its kind
+(`complementarities.py` finds complementarities among them), `needs.py` says what each
+unknown needs and `counts.py` whether it has it; `classify.py` collects their findings
+(typed records, see `findings.py`) into a `Classification`.
 """
 
 from qewton.equations.analysis.classification.classify import Classification
-from qewton.equations.analysis.classification.conditions import (
+from qewton.equations.analysis.classification.counts import (
     ConditionCount,
-    ConditionData,
-    ConditionKind,
     Count,
     CountScope,
     UnknownCount,
@@ -23,7 +23,26 @@ from qewton.equations.analysis.classification.equations import (
     PdeType,
 )
 from qewton.equations.analysis.classification.findings import Finding
-from qewton.equations.analysis.classification.spaces import FunctionSpace, SpaceGuess
+from qewton.equations.analysis.classification.kinds import (
+    ConditionData,
+    ConditionKind,
+    TraceCharacter,
+    essential_traces,
+)
+from qewton.equations.analysis.classification.rows import Region, Row
+from qewton.equations.analysis.classification.spaces import (
+    FunctionSpace,
+    HCurl,
+    HDiv,
+    Sobolev,
+    SpaceGuess,
+    SpaceGuesses,
+)
+from qewton.equations.analysis.classification.traces import (
+    TraceKind,
+    occurrences,
+    vanishes,
+)
 
 __all__ = [
     "Classification",
@@ -36,8 +55,19 @@ __all__ = [
     "EquationType",
     "Finding",
     "FunctionSpace",
+    "HCurl",
+    "HDiv",
     "Inequality",
     "PdeType",
+    "Region",
+    "Row",
+    "Sobolev",
     "SpaceGuess",
+    "SpaceGuesses",
+    "TraceCharacter",
+    "TraceKind",
     "UnknownCount",
+    "essential_traces",
+    "occurrences",
+    "vanishes",
 ]

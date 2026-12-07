@@ -1,14 +1,17 @@
 """Structure: what the equations look like and how the unknowns couple.
 
-`structure.py` has derivative orders, the operator/source split and linearity,
+`structure.py` has the operator/source split, linearity and the decoupled axes,
 `coupling.py` the scalar coupling graph, and `batching.py` with `batch_axes.py`
 what each parameter axis does to the problem.
 """
 
+from qewton.equations.analysis.structure.batch_axes import VaryingAxes
 from qewton.equations.analysis.structure.batching import (
     BatchEntry,
     BatchMode,
+    BatchPlacement,
     Batching,
+    SplitPart,
 )
 from qewton.equations.analysis.structure.coupling import (
     CouplingBlock,
@@ -16,13 +19,7 @@ from qewton.equations.analysis.structure.coupling import (
     EquationNode,
     UnknownNode,
 )
-from qewton.equations.analysis.structure.structure import (
-    BatchPlacement,
-    Split,
-    Term,
-    constraint_orders,
-    derivative_orders,
-)
+from qewton.equations.analysis.structure.structure import Split, Term
 
 __all__ = [
     "BatchEntry",
@@ -33,8 +30,8 @@ __all__ = [
     "EquationNode",
     "UnknownNode",
     "BatchPlacement",
+    "SplitPart",
     "Split",
     "Term",
-    "constraint_orders",
-    "derivative_orders",
+    "VaryingAxes",
 ]

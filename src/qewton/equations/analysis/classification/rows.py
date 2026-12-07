@@ -8,26 +8,9 @@ from enum import Enum
 from math import prod
 
 from qewton.config.variables import Variable
-from qewton.equations.model.shapes import constraint_shape
-from qewton.equations.analysis.structure.structure import (
-    Orders,
-    constraint_orders,
-    spatial_order,
-)
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.expr.wrappers import Integral, Restrict
-from qewton.equations.geometry.sets import (
-    Interface,
-    SetNode,
-    Slice,
-    factor_along,
-    factors,
-    lies_on_boundary,
-)
-from qewton.equations.expr.ops import Shape
-from qewton.equations.model.constraints import Constraint
-from qewton.equations.model.problem import Problem
+from qewton.equations.model import constraint_shape, Constraint, Problem
+from qewton.equations.expr import Expr, FunctionSymbol, Integral, Restrict
+from qewton.equations.geometry import SetNode, Shape
 
 
 class Region(Enum):
@@ -52,9 +35,9 @@ def _only_restricted(expr: Expr, on: SetNode, unknowns: frozenset) -> bool:
 def _set_region(parts: tuple[SetNode, ...]) -> Region | None:
     """The region a set shows by its factors alone, in the order they take priority."""
     tests = (
-        (Region.INITIAL, lambda p: isinstance(p, Slice)),
-        (Region.INTERFACE, lambda p: isinstance(p, Interface)),
-        (Region.BOUNDARY, lies_on_boundary),
+        (Region.INITIAL, lambda p: bool(p.sliced_coordinates)),
+        (Region.INTERFACE, lambda p: p.containing_interface is not None),
+        (Region.BOUNDARY, lambda p: p.on_boundary),
     )
     return next((r for r, test in tests if any(test(p) for p in parts)), None)
 
@@ -78,7 +61,7 @@ def _region(
     on = constraint.on
     if on is None:
         return Region.GLOBAL
-    shown = _set_region(factors(on))
+    shown = _set_region(on.factors)
     if shown is not None:
         return shown
     sides = constraint.sides
@@ -89,7 +72,7 @@ def _region(
         return Region.GLOBAL
     # The history of a delay equation: u itself prescribed on a time set before the
     # interval the equations hold on, alone or times a spatial domain.
-    held = factor_along(on, time)
+    held = on.factor_along(time)
     if (
         held is not None
         and held not in evolution
@@ -101,30 +84,45 @@ def _region(
 
 @dataclass(frozen=True)
 class Row:
-    """A normalized constraint with its region, unknown orders and component count."""
+    """A normalized constraint with its region, the orders of its unknowns and its
+    component count.
 
-    index: int
+    `space_orders` and `time_orders` hold, for each unknown in the constraint, its
+    highest derivative order along the spatial coordinates and along the time
+    coordinate of the problem (see `DerivativeOrders`); `components` is the number of
+    scalar equations the constraint stands for.
+    """
+
+    constraint_index: int
     constraint: Constraint
     region: Region
-    orders: dict[FunctionSymbol, Orders]
+    space_orders: dict[FunctionSymbol, int]
+    time_orders: dict[FunctionSymbol, int]
     components: int
 
-    def space_order(self, symbol: FunctionSymbol, time: Variable | None) -> int:
-        """The highest derivative order of `symbol` along the coordinates other than
-        `time` (the problem's time coordinate, or None)."""
-        return spatial_order(self.orders.get(symbol, {}), time)
+    @property
+    def unknowns(self) -> tuple[FunctionSymbol, ...]:
+        """The unknowns in the constraint, in order of first appearance."""
+        return tuple(self.space_orders)
 
-    def time_order(self, symbol: FunctionSymbol, time: Variable | None) -> int:
-        """The derivative order of `symbol` along `time`; 0 without time."""
-        return self.orders.get(symbol, {}).get(time, 0) if time is not None else 0
+    def space_order(self, symbol: FunctionSymbol) -> int:
+        """The highest spatial derivative order of `symbol`; 0 if it does not occur."""
+        return self.space_orders.get(symbol, 0)
 
-    def top_space_order(self, time: Variable | None) -> int:
+    def time_order(self, symbol: FunctionSymbol) -> int:
+        """The highest time derivative order of `symbol`; 0 if it does not occur or
+        the problem has no time."""
+        return self.time_orders.get(symbol, 0)
+
+    @property
+    def top_space_order(self) -> int:
         """The highest spatial derivative order over the unknowns of the row."""
-        return max((self.space_order(s, time) for s in self.orders), default=0)
+        return max(self.space_orders.values(), default=0)
 
-    def top_time_order(self, time: Variable | None) -> int:
+    @property
+    def top_time_order(self) -> int:
         """The highest time derivative order over the unknowns of the row."""
-        return max((self.time_order(s, time) for s in self.orders), default=0)
+        return max(self.time_orders.values(), default=0)
 
 
 def build_rows(
@@ -140,15 +138,25 @@ def build_rows(
     unknowns = frozenset(unknowns)
     time = problem.time
     evolution = frozenset(
-        factor_along(c.on, time)
+        c.on.factor_along(time)
         for c in problem.constraints
-        if not all(_only_restricted(s, c.on, unknowns) for s in c.sides)  # type: ignore
-        and factor_along(c.on, time) is not None
+        if c.on is not None
+        and not all(_only_restricted(s, c.on, unknowns) for s in c.sides)
+        and c.on.factor_along(time) is not None
     )
     result = []
     for index, constraint in enumerate(problem.constraints):
-        orders = {s: o for s, o in constraint_orders(constraint).items() if s in unknowns}
-        count = prod(constraint_shape(constraint, shapes))
-        region = _region(constraint, time, unknowns, evolution)
-        result.append(Row(index, constraint, region, orders, count))
+        orders = {
+            s: o for s, o in constraint.derivative_orders().items() if s in unknowns
+        }
+        result.append(
+            Row(
+                index,
+                constraint,
+                _region(constraint, time, unknowns, evolution),
+                {s: o.spatial(time) for s, o in orders.items()},
+                {s: o.temporal(time) for s, o in orders.items()},
+                prod(constraint_shape(constraint, shapes)),
+            )
+        )
     return tuple(result)

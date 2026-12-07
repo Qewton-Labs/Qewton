@@ -6,7 +6,7 @@ import pytest
 
 import qewton.equations as eq
 from qewton.equations import fixtures
-from qewton.equations.model.task import TaskKind
+from qewton.equations.model import TaskKind
 from qewton.fingerprint import (
     AllOf,
     AnyOf,

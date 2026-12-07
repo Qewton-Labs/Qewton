@@ -1,26 +1,36 @@
 """layouts: how the samples of each function with data are laid out.
 
 Each function whose data is an array of samples, per instance of a batch or observed,
-gets a `SampleLayout`, read by `ShapeReader` (see `model/layout.py`): one value, a grid or
-points per sample, and whether its values sit at the points of a discrete geometry,
-that of its DataConfiguration, of the set its data lies on, or of the set the
-equations evaluate it on. Only the shapes and sizes of the data are read.
+gets a `SampleLayout`, read by a `SampleReader` (see `model/readers.py`): one value, a
+grid or points per sample, and whether its values sit at the points of a discrete
+geometry, that of its DataConfiguration, of the set its data lies on, or of the set
+the equations evaluate it on. Only the shapes and sizes of the data are read.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 
 from qewton.config.variables import Variable
 from qewton.equations.analysis.prepare.signatures import Signatures
 from qewton.equations.diagnostics import Diagnostic, error, info, warning
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.geometry.sets import SetNode
-from qewton.equations.model.axes import UnreadableShape
-from qewton.equations.model.batches import BatchMatcher, BatchMismatch, Instances
-from qewton.equations.model.layout import PointLayout, SampleLayout, ShapeReader
-from qewton.equations.model.task import Role, Task
+from qewton.equations.expr import FunctionSymbol
+from qewton.equations.geometry import SetNode, coordinates_text
+from qewton.equations.model import (
+    UnreadableShape,
+    BatchMatcher,
+    BatchMismatch,
+    Instances,
+    PointLayout,
+    SampleLayout,
+    SampleReader,
+    Role,
+    Task,
+)
+
+# How messages show an empty set of batch axes.
+NO_BATCH_AXES = "none"
 
 
 @dataclass(frozen=True)
@@ -101,6 +111,15 @@ class SampleSides:
         axes = tuple(sorted(lengths, key=lambda axis: str(axis.name)))
         return Instances(axes, tuple(lengths[axis] for axis in axes))
 
+    @property
+    def count(self) -> int:
+        """The number of samples: the instances the inputs and outputs pair up over
+        if they do, else the fewest of any sampled function; 0 without any."""
+        instances = self.instances
+        if instances is not None:
+            return len(instances)
+        return min((layout.count for layout in self.inputs + self.outputs), default=0)
+
     def _unknown(self) -> str | None:
         """Why the batch axes of the two sides cannot be compared: a side without
         samples or data whose batch axes are not known."""
@@ -120,7 +139,8 @@ class SampleSides:
         along = {frozenset(layout.batch) for layout in self.outputs}  # type: ignore[arg-type]
         if len(along) > 1:
             each = "; ".join(
-                f"{layout.name}: {_axes_text(layout.batch)}" for layout in self.outputs
+                f"{layout.name}: {coordinates_text(layout.batch or ()) or NO_BATCH_AXES}"
+                for layout in self.outputs
             )
             return f"the outputs vary along different batch axes ({each})"
         (axes,) = along
@@ -129,7 +149,8 @@ class SampleSides:
         apart = [layout for layout in self.inputs if not set(layout.batch) <= axes]  # type: ignore[arg-type]
         if apart:
             each = "; ".join(
-                f"{layout.name}: {_axes_text(layout.batch)}" for layout in apart
+                f"{layout.name}: {coordinates_text(layout.batch or ()) or NO_BATCH_AXES}"
+                for layout in apart
             )
             return f"some inputs vary along batch axes the outputs do not ({each})"
         return None
@@ -151,18 +172,27 @@ def build_sample_layouts(
     each layout are matched with the task's (`BatchMatcher`); an error says where
     that fails, and the layout's `batch` stays None.
     """
-    builder = _LayoutBuilder(task, table, inherited)
+    reader = SampleLayoutReader(task, table, inherited)
     layouts: dict[FunctionSymbol, SampleLayout] = {}
+    diagnostics: list[Diagnostic] = []
     for function in sorted(task.data, key=lambda f: f.name):
-        layout = builder.layout(function)
+        layout, found = reader.read(function)
+        diagnostics += found
         if layout is not None:
             layouts[function] = layout
-    return SampleLayouts(layouts, tuple(builder.diagnostics))
+    return SampleLayouts(layouts, tuple(diagnostics))
 
 
-class _LayoutBuilder:
-    """Reads the layout of the samples of one function of `task` after another,
-    collecting what it notices in `diagnostics`."""
+class SampleLayoutReader:
+    """Reads the layout of the samples of each function of `task` for the analysis,
+    with what it notices about them: data that reads as nothing, one value per
+    instance of a function with inputs, axes read in the order of the inputs, values
+    that do not sit at the points of the geometry of their set, and batch axes that
+    do not fit the task's.
+
+    `table` gives the output shape of each function and the sets it is evaluated
+    on, and `inherited` the batch axes each unknown depends on (None if not known).
+    """
 
     def __init__(
         self,
@@ -174,49 +204,97 @@ class _LayoutBuilder:
         self.table = table
         self.inherited = inherited
         self.matcher = BatchMatcher(task)
-        self.diagnostics: list[Diagnostic] = []
 
-    def layout(self, function: FunctionSymbol) -> SampleLayout | None:
-        """The layout of the samples of `function`, its batch axes matched; None if
-        its data is no array of instances or observations, or reads as nothing."""
+    def read(
+        self, function: FunctionSymbol
+    ) -> tuple[SampleLayout | None, tuple[Diagnostic, ...]]:
+        """The layout of the samples of `function`, its batch axes matched, and what
+        was noticed; None if its data is no array of instances or observations, or
+        reads as nothing."""
         task = self.task
         data = task.data[function]
         if data.samples is None or not (
             task.per_instance(function) or function in task.observed
         ):
-            return None
+            return None, ()
         on = data.on if data.on is not None else _placing_set(self.table, function, task)
         try:
-            reader = ShapeReader.of(
+            reader = SampleReader.of(
                 function,
                 self.table[function].shape,
                 on,
-                task.meshes,
+                task,
                 data.config,
                 task.batch_rule(function),
             )
+            layout = reader.layout(data.samples)
         except UnreadableShape as problem:
-            self.diagnostics.append(error(str(problem), function))
-            return None
-        layout, found = reader.layout(data.samples, on)
-        self.diagnostics += found
-        if layout is None:
-            return None
-        outside = reader.outside(layout, on)
-        if outside is not None:
-            report = warning if data.on is not None else info
-            self.diagnostics.append(report(outside, function))
-        return self._matched(function, layout)
+            return None, (error(str(problem), function),)
+        found = self._notes(layout)
+        unplaced = self._unplaced(layout, on, given=data.on is not None)
+        if unplaced is not None:
+            found.append(unplaced)
+        layout, mismatch = self._matched(function, layout)
+        return layout, (*found, *mismatch)
 
-    def _matched(self, function: FunctionSymbol, layout: SampleLayout) -> SampleLayout:
+    @staticmethod
+    def _notes(layout: SampleLayout) -> list[Diagnostic]:
+        """The notes on a layout: one value per instance of a function with inputs,
+        and the axes of several coordinates read in the order of the inputs."""
+        notes = []
+        function = layout.function
+        if not layout.field and function.coordinates() and layout.batch_shape:
+            notes.append(
+                info(
+                    f"Each sample of {layout.name} is one value: it is constant in "
+                    "each.",
+                    function,
+                )
+            )
+        if layout.field and layout.reading.assumes_input_order:
+            order = ", ".join(str(c.name) for c in function.coordinates())
+            notes.append(
+                info(
+                    f"The axes of the samples of {layout.name} are read in the order of "
+                    f"its inputs ({order}), the output components last; describe them "
+                    "with a DataConfiguration, FunctionData(..., config=...), if they "
+                    "are stored in another order.",
+                    function,
+                )
+            )
+        return notes
+
+    @staticmethod
+    def _unplaced(
+        layout: SampleLayout, on: SetNode | None, given: bool
+    ) -> Diagnostic | None:
+        """A note that the samples of `layout` do not sit at the points of the
+        discrete geometry of the set `on` they lie on, along some coordinate; a
+        warning if the data says it lies on the set (`given`). None if they do, or
+        it has none."""
+        unplaced = layout.reading.unplaced
+        if not layout.field or not unplaced:
+            return None
+        shapes = ", ".join(f"{c.name}: {shape}" for c, shape in unplaced)
+        report = warning if given else info
+        return report(
+            f"The samples of {layout.name} do not sit at the points of the geometry of "
+            f"{on} along {coordinates_text(c for c, _ in unplaced)}, which have shape "
+            f"({shapes}); "
+            "their positions there are not known.",
+            layout.function,
+        )
+
+    def _matched(
+        self, function: FunctionSymbol, layout: SampleLayout
+    ) -> tuple[SampleLayout, tuple[Diagnostic, ...]]:
         """`layout` with the batch axes of its data; unchanged, with an error, if
         they do not fit the task's."""
         depends = None if self.inherited is None else self.inherited.get(function, ())
         try:
-            return replace(layout, batch=self.matcher.resolve(function, depends))
+            return replace(layout, batch=self.matcher.resolve(function, depends)), ()
         except BatchMismatch as problem:
-            self.diagnostics.append(error(str(problem), function))
-            return layout
+            return layout, (error(str(problem), function),)
 
 
 def _placing_set(
@@ -224,12 +302,5 @@ def _placing_set(
 ) -> SetNode | None:
     """The one full-dimensional set the function is evaluated on that has a discrete
     geometry; None if there is not exactly one."""
-    found = [
-        s for s in table[function].bulk if PointLayout.of(s, task.meshes) is not None
-    ]
+    found = [s for s in table[function].bulk if PointLayout.of(s, task) is not None]
     return found[0] if len(found) == 1 else None
-
-
-def _axes_text(axes: Iterable[Variable] | None) -> str:
-    """Batch axes as text, "none" for none."""
-    return ", ".join(str(axis.name) for axis in axes or ()) or "none"

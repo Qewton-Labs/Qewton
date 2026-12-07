@@ -7,11 +7,11 @@ one display interface, which reports use:
 - `subject`: what it is about (a constraint, an unknown, a set, a label);
 - `value`: what was found, e.g. a `PdeType`;
 - `why`: a sentence saying how it was found;
-- `constraints`: the indices of the normalized constraints it was read from.
+- `constraint_indices`: the indices of the normalized constraints it was read from.
 
-A record defines `subject`, `value` and `constraints` as properties of its typed
-fields. Code that needs one kind of finding selects it by its type or its fields,
-e.g. `count.scope is CountScope.INITIAL`.
+A record defines `subject`, `value` and `constraint_indices` as typed fields or as
+properties of them. Code that needs one kind of finding selects it by its type or its
+fields, e.g. `count.scope is CountScope.INITIAL`.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ class Finding:
     subject: object
     value: object
     why: str
-    constraints: tuple[int, ...]
+    constraint_indices: tuple[int, ...]
 
     def __str__(self) -> str:
         value = self.value.value if isinstance(self.value, Enum) else self.value

@@ -31,7 +31,7 @@ coupling to FEM backends and the computation graph is planned in
 6. **Explicit over clever.** Evaluation on a lower-dimensional set is an explicit
    `Restrict` (trace or time slice). Normalisation rewrites conventions (e.g. "in Ω"
    for a transient problem) explicitly and reports what it changed.
-7. **Extension points are registered classes** (`registry.Registered`): defining a
+7. **Extension points are registered classes** (`qewton.config.Registered`): defining a
    subclass registers it; a subclass of a registered class replaces it.
 
 ---
@@ -45,34 +45,45 @@ Layers import only downwards: geometry → expr → model → analysis → compi
 ```
 qewton/equations/
     ├── geometry/
-    │   ├── coordinates.py       # check_coordinate: a coordinate is a config Variable with an integer dim
-    │   ├── markers.py           # cell and facet markers of a mesh, and whether they cover it
-    │   └── sets.py              # SetNode hierarchy, Partition, sets from geometries, all subset queries
+    │   ├── coordinates.py       # check_coordinate: a coordinate is a config Variable with an integer dim; TimeVariable, value_shape
+    │   ├── sets.py              # SetNode hierarchy; each set answers the structural queries about itself
+    │   ├── declarations.py      # Partition, Periodic
+    │   └── geometry_sets.py     # domain, boundary_parts, subdomains, marker_partitions
     ├── expr/
-    │   ├── base.py              # Expr: structure, shape, free_axes, linearity, transform
+    │   ├── base.py              # Expr: structure, shape, free_coordinates, linearity, signed_terms, transform, derivative orders
+    │   ├── derivatives.py       # Differentiation, DerivativeOrders: the derivative paths of each occurrence
     │   ├── leaves.py            # FunctionSymbol, Coord, Const, Normal, Tangent
     │   ├── wrappers.py          # Restrict, Integral, Shift, Index
     │   ├── apply.py             # Apply: an operator of the registry applied to its arguments
-    │   ├── ops.py               # Operator classes and the registry OPS; ShapeError, AxisError
+    │   ├── ops.py               # Operator classes and the registry OPS
+    │   ├── shapes.py            # ShapeError, AxisError, Solver
+    │   ├── linearity.py         # Linearity, OpLinearity
     │   ├── monomials.py         # expand: a sum of monomials, to compare terms however they are written
     │   └── api.py               # grad, div, curl, lap, d, dt, dot, inner, cross, sym, tangential, sin, ...
     ├── model/
     │   ├── constraints.py       # Relation, Constraint, Eq/Le/Ge/Complementary
     │   ├── problem.py           # Problem; checks the axes of each constraint
     │   ├── shapes.py            # infer_shapes: shapes of undeclared outputs
-    │   ├── task.py              # Task, Role, TaskKind, TaskBuilder, DataChecker, LearnedMapping
+    │   ├── roles.py             # Role, TaskKind, TaskError
+    │   ├── task.py              # Task, LearnedMapping; geometry_of: the discrete geometry of a set
+    │   ├── checks.py            # DataChecker: keys, geometries and data against the problem
+    │   ├── builder.py           # TaskBuilder: a task from roles and data
     │   ├── data.py              # FunctionData(value, on, noisy, config)
+    │   ├── values.py            # DataValue: the kinds of value of FunctionData, and their checks
     │   ├── ranges.py            # Range: where the values of a varying function lie
-    │   ├── samples.py           # Samples: data of any backend, read one sample at a time
+    │   ├── samples.py           # Samples (stacked, list, lazy, files): data of any backend, read one sample at a time
     │   ├── axes.py              # SampleAxes: which axis of a sample holds what, from a DataConfiguration
     │   ├── batches.py           # BatchMatcher, Instances: the batch axes of data, shared or as products
-    │   ├── layout.py            # ShapeReader: one value, a grid or points per sample
+    │   ├── points.py            # PointLayout: the points of the discrete geometry of a set
+    │   ├── readings.py          # SampleReading: configured, in input order, placed at a set's points
+    │   ├── readers.py           # SampleReader: sample shapes into a SampleLayout
+    │   ├── layout.py            # SampleLayout: one value, a grid or points per sample; positions, tensors
     │   └── learning.py          # learn: a task from inputs and outputs
     ├── analysis/
     │   ├── context.py           # AnalysisContext: wires the passes, each result computed once; report()
     │   ├── prepare/             # validation, normalization, signatures
-    │   ├── structure/           # orders, split, linearity, batch placement, batch axes, batching, coupling graph
-    │   ├── classification/      # rows, pairing, traces, equation/condition/space findings, Classification
+    │   ├── structure/           # split, linearity, decoupled axes, batch placement, batch axes, batching, coupling graph
+    │   ├── classification/      # rows, pairing, traces, spaces, condition kinds, needs and counts, Classification
     │   ├── layouts.py           # how the samples of each function are laid out
     │   ├── training.py          # TrainingMode per unknown
     │   └── problem_overview.py  # overview(problem): coordinates, sets, functions
@@ -83,7 +94,6 @@ qewton/equations/
     │   └── compiler.py          # weak_form(task)
     ├── printing/                # text.py (pretty), diagram.py (coupling diagram)
     ├── diagnostics.py           # Diagnostic, Severity
-    ├── registry.py              # Registered
     ├── scalars.py               # is_real, is_integer
     ├── fixtures.py              # canonical problems: Poisson, heat, delay, wave, advection, Stokes, obstacle, transmission, ...
     ├── tests/                   # golden tests per pass and catalogs of problems
@@ -102,13 +112,16 @@ is a plain `Variable`. The task creates parameter axes `p_<name>`; every other
 coordinate is spatial. `Coord(x, i)` is the coordinate
 function. Sets: `Domain`, `Boundary`, `Part`, `Product`, `Slice`, `Interface`;
 `Partition` and `Periodic` are declarations. A time slice is always a factor of a
-`Product` (Ω × {0}). All subset reasoning is in `geometry/sets.py`. ∂(Ω × I) stays a
+`Product` (Ω × {0}). Each set class answers the structural queries about itself
+(`is_subset_of`, `containing_boundary`, `factor_along`, `describe`, ...) in
+`geometry/sets.py`. ∂(Ω × I) stays a
 boundary of the product.
 
 **Sets from geometries.** `domain(geometry)` makes the `Domain` (a product geometry
 the product of its factors' domains) and keeps the geometry out of equality.
 `boundary_parts(Omega)` and `subdomains(Omega)` make `Part`s from mesh markers;
-`marker_of(part)` binds a part written by hand. A problem using marker parts gets
+`Part.resolved_marker_id()` binds a part written by hand. The markers themselves
+come from the mesh geometries in `qewton.geometries`. A problem using marker parts gets
 their `Partition` when the markers cover the whole; a declared partition comes first.
 
 **Expressions.** `FunctionSymbol(variable, inputs)` is compared by identity; every
@@ -126,11 +139,11 @@ time, which normalisation lifts.
 **Task.** `problem.task(unknown=..., fixed=..., varying=...)` or `learn(inputs,
 outputs, ...)`. Data of any function is one `FunctionData(value, on, noisy, config)` in
 `Task.data`, given with the task or later with `task.set_data`; its meaning follows
-the role (fixed: one value, varying: one per instance, unknown: observations). Set
-meshes are in `Task.meshes`. A varying function gets a batch axis; varying
+the role (fixed: one value, varying: one per instance, unknown: observations). The
+discrete geometries given to sets are in `Task.geometries` (`Task.geometry_of`). A varying function gets a batch axis; varying
 functions whose DataConfigurations start with the same `BatchAxes` object share
 one, and data of an unknown varies along every axis it depends on, one entry per
-combination (`model/batches.py`). A varying set (one mesh per instance) makes the
+combination (`model/batches.py`). A varying set (listed without a geometry) makes the
 sets derived from it vary too. `DataChecker` checks
 data when it is given and raises `TaskError`; mistakes in roles raise `TaskError` as
 well. `Task.kind` (`TaskKind`) names what is asked: forward solve, parameter sweep,
@@ -174,8 +187,9 @@ shape and the sets it is evaluated on. Undeclared shapes flow backwards through
 invertible operators; what stays open defaults to scalar with a warning.
 
 **Structure** (`structure/`):
-- derivative orders per function and constraint (orders add along the path; a shift
-  adds nothing);
+- derivative orders per function and constraint, from the expressions themselves
+  (`Expr.derivative_orders`): the order of an occurrence is the sum of the orders on
+  its path, ∂²u/∂x∂y of spatial order 2; a shift adds nothing;
 - the operator/source split and linearity of every term (`ctx.splits`, `ctx.nonlinear`);
 - batch placement: where each varying function enters and whether affinely (a symbol
   without spatial inputs can be pulled out of `div`, `grad`, `lap`);
@@ -194,15 +208,19 @@ invertible operators; what stays open defaults to scalar with a warning.
   missing from enough equations.
 - *Traces and the principal unknown*: a trace has an order and a kind (full, normal,
   tangential); a condition is about the unknown with the highest-order trace.
-- *Condition kinds* from the space of the principal unknown: for Hᵏ the traces of
-  order < k are essential, for H(div) the normal trace, for H(curl) the tangential
-  one. All essential is Dirichlet, all natural Neumann, both Robin. Where a condition
-  holds decides initial, interface, periodic or global.
-- *Counts* per unknown and boundary part, interface and time order; mismatches are
+- *Condition kinds* (`kinds.py`) from the space of the principal unknown: for Hᵏ the
+  traces of order < k are essential, for H(div) the normal trace, for H(curl) the
+  tangential one. A condition's `TraceCharacter` is essential, natural or mixed; with
+  the region it holds on it gives the kind: Dirichlet, Neumann, Robin, interface value
+  or flux, periodic, initial or global.
+- *Counts* (`needs.py`, `counts.py`) per unknown and boundary part, interface and time
+  order; mismatches are
   warnings, never errors. Transport only gets a note that inflow data is needed.
 - *Constants*: an unknown that is only differentiated and never fixed gets a note.
-- *Function spaces*: a first guess from the strong form (grad H¹, div H(div), curl
-  H(curl), none L², higher orders Hʲ, dual mixed form for first-order systems).
+- *Function spaces* (`FunctionSpace`: `Sobolev(k)`, `HDiv`, `HCurl`): a first guess
+  from the strong form (grad H¹, div H(div), curl H(curl), none L², higher orders Hʲ,
+  dual mixed form for first-order systems); H¹ for an unknown without a guess
+  (`Classification.space`).
 
 **Data** (`layouts.py`, `training.py`): the sample shape of each function read as one
 value, a grid or points per sample, in the order of its inputs or as its
@@ -223,16 +241,21 @@ are given. A `TrainingMode` per unknown (physics informed, data driven, hybrid).
 - *Integration by parts* (`by_parts.py`): one rule per operator (div, grad, d, curl),
   applied until every unknown is within the order of its space. Each rule says which
   trace of the test function its boundary integral needs.
-- *Boundary terms* (`boundary.py`), per region: periodic parts cancel; a piece is
-  dropped where essential conditions make the needed test trace vanish; the rest is
-  matched by monomials against natural and Robin conditions (coefficients inside or
-  outside the derivative, tangential parts on slip walls). Unmatched pieces stay with
-  a warning; inequalities are never used as equalities.
-- Essential, periodic, initial and global constraints stay next to the form; time is
+- *Boundary terms* (`boundary.py`), per part of the boundary (`PartTreatment`):
+  periodic parts cancel; a piece is dropped where essential conditions make the
+  needed test trace vanish; the rest is written as `TestedMonomial`s (`FullFlux`, or
+  `TangentialFlux` on slip walls) and matched (`ConditionMatch`, `MonomialRatio`)
+  against natural and Robin conditions, with coefficients inside or outside the
+  derivative. Unmatched pieces stay with a warning; a natural condition that states
+  no boundary term is reported; inequalities are never used as equalities.
+- What happens to each constraint is the table `Treatment` in `compiler.py`:
+  essential, periodic, initial and global constraints stay next to the form; time is
   semi-discrete (∂ₜu gives the mass term).
 - Not compiled yet, reported as errors: inequalities, interface conditions, equations
-  in time only. Not done: the energy functional, a symmetry check, mixed and DG
-  formulations.
+  in time only, equations on a product of separate spatial domains (X × Y with x and
+  y separate coordinates). Not done: the energy functional, a symmetry check, mixed
+  and DG formulations.
+- The forms are `Printable`; `printing/text.py` writes their text.
 
 ---
 

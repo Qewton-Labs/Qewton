@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 from .base import Backend, TensorType, DeepLearningBackend, ComputingBackend
 from .numpy.base import NumPyBackend
 
@@ -75,6 +77,15 @@ def resolve_backend(tensor) -> type[ComputingBackend]:
             "explicitly instead of inferring it from the tensor."
         )
     return matches[0]
+
+
+def common_backend(
+    backends: Iterable[type[ComputingBackend]] = (),
+) -> type[ComputingBackend]:
+    """The one backend all of `backends` are; NumPyBackend, the backend of plain
+    numbers and of data spread over several backends, if there are none or several."""
+    found = set(backends)
+    return found.pop() if len(found) == 1 else NumPyBackend
 
 
 # Optional FEM backends are imported on first use, so that importing

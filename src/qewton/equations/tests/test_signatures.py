@@ -17,7 +17,7 @@ from qewton.equations import (
     dt,
     integral,
 )
-from qewton.equations.analysis.context import AnalysisContext
+from qewton.equations.analysis import AnalysisContext
 from qewton.equations.fixtures import delay, heat, periodic_poisson, poisson
 
 x = Variable("x", dim=2)

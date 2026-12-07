@@ -120,7 +120,9 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
     def mesh(self) -> Mesh | None:
         if self._current_cells is None and self._current_product is not None:
             cells = self._current_product.mesh.cells
-            self._current_cells = self.backend.to_numpy(cells) if self._is_numpy else cells
+            self._current_cells = (
+                self.backend.to_numpy(cells) if self._is_numpy else cells
+            )
         if self._current_cells is None:
             return None
         return Mesh(self._current_points, self._current_cells, backend=self.backend)  # type: ignore

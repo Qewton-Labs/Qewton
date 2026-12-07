@@ -20,12 +20,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 
-from qewton.config.variables import Variable
 from qewton.equations.analysis.classification.findings import Finding
 from qewton.equations.analysis.classification.rows import Region, Row
 from qewton.equations.analysis.structure.coupling import CouplingBlock, CouplingGraph
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.model.constraints import Constraint, Relation
+from qewton.equations.expr import FunctionSymbol
+from qewton.equations.model import Constraint, Relation
 
 
 class PdeType(Enum):
@@ -60,8 +59,8 @@ class EquationType(Finding):
         return self.type
 
     @property
-    def constraints(self) -> tuple[int, ...]:
-        return (self.row.index,)
+    def constraint_indices(self) -> tuple[int, ...]:
+        return (self.row.constraint_index,)
 
 
 @dataclass(frozen=True)
@@ -81,17 +80,18 @@ class Inequality(Finding):
         return self.relation
 
     @property
-    def constraints(self) -> tuple[int, ...]:
-        return (self.row.index,)
+    def constraint_indices(self) -> tuple[int, ...]:
+        return (self.row.constraint_index,)
 
 
 @dataclass(frozen=True)
 class BlockType(Finding):
     """The type of a strongly coupled block: its `unknowns`, the indices of its
-    `equations`, and the `multiplier` that makes it a saddle point, if any."""
+    constraints `constraint_indices`, and the `multiplier` that makes it a saddle
+    point, if any."""
 
     unknowns: tuple[FunctionSymbol, ...]
-    equations: tuple[int, ...]
+    constraint_indices: tuple[int, ...]
     type: PdeType
     why: str
     multiplier: FunctionSymbol | None = None
@@ -103,10 +103,6 @@ class BlockType(Finding):
     @property
     def value(self) -> PdeType:
         return self.type
-
-    @property
-    def constraints(self) -> tuple[int, ...]:
-        return self.equations
 
 
 _BY_ORDERS = {
@@ -144,16 +140,13 @@ def pde_type(t: int, s: int) -> PdeType:
     return next((kind for applies, kind in rules if applies), PdeType.UNCLASSIFIED)
 
 
-def equation_types(
-    rows: tuple[Row, ...], time: Variable | None
-) -> tuple[EquationType, ...]:
-    """The PDE type of each bulk equation among `rows`; `time` is the time
-    coordinate or None."""
+def equation_types(rows: tuple[Row, ...]) -> tuple[EquationType, ...]:
+    """The PDE type of each bulk equation among `rows`."""
     found = []
     for row in rows:
         if row.region is not Region.BULK:
             continue
-        t, s = row.top_time_order(time), row.top_space_order(time)
+        t, s = row.top_time_order, row.top_space_order
         why = f"highest time order {t}, highest space order {s}"
         found.append(EquationType(row, pde_type(t, s), why))
     return tuple(found)
@@ -186,7 +179,9 @@ def _saddle_multiplier(
     if len(symbols) < 2:
         return None
     for q in symbols:
-        free = sum(1 for e in block.equations if q not in by_index[e.constraint].orders)
+        free = sum(
+            1 for e in block.equations if q not in by_index[e.constraint_index].unknowns
+        )
         others = sum(1 for u in block.unknowns if u.symbol != q)
         if 0 < free < others:
             return q
@@ -198,11 +193,11 @@ def block_types(
 ) -> tuple[BlockType, ...]:
     """The type of each coupled block with a bulk equation: SADDLE_POINT if it has a
     multiplier, else the dominant type among its `equations`."""
-    by_index = {row.index: row for row in rows}
-    kinds = {e.row.index: e.type for e in equations}
+    by_index = {row.constraint_index: row for row in rows}
+    kinds = {e.row.constraint_index: e.type for e in equations}
     result = []
     for block in graph.blocks:
-        indices = tuple(sorted({e.constraint for e in block.equations}))
+        indices = block.constraint_indices
         bulk = [kinds[i] for i in indices if i in kinds]
         if not bulk:
             continue

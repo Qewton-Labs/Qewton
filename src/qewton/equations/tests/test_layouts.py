@@ -20,6 +20,7 @@ from qewton.equations import (
     Eq,
     FunctionData,
     FunctionSymbol,
+    PointLayout,
     Problem,
     Range,
     Samples,
@@ -30,7 +31,7 @@ from qewton.equations import (
     learn,
 )
 from qewton.equations.diagnostics import Severity
-from qewton.equations.model.axes import CoordinateAxes, GridSpacing
+from qewton.equations.model import CoordinateAxes, GridSpacing
 from qewton.geometries.base import Geometry, Structure
 from qewton.geometries.continuous.domains_1d.interval import Interval
 from qewton.geometries.discrete.grid_geometry import GridGeometry
@@ -129,9 +130,9 @@ class TestReading:
             learn(inputs={f: np.zeros((5, 7, 3, 4))}, outputs=[u])
         assert "x: (n_x1, n_x2) or (n_x)" in str(found.value)
 
-    def test_samples_reading_both_as_values_and_as_points_are_errors(self):
-        ctx = context(inputs=[f], outputs={u: [np.zeros(2), np.zeros((9, 2))]})
-        assert any("read as" in m for m in messages(ctx, Severity.ERROR))
+    def test_samples_reading_both_as_values_and_as_points_are_refused(self):
+        with pytest.raises(TaskError, match="read as"):
+            learn(inputs=[f], outputs={u: [np.zeros(2), np.zeros((9, 2))]})
 
 
 class TestGeometries:
@@ -252,8 +253,8 @@ class TestConfiguration:
         assert found.sizes == {(4, 5, 10)}
         assert found.discretization is Discretization.GRID
         assert found.placed and found.structure is Structure.GRID
-        assert found.axes.order == (1, 2, 0)
-        assert np.allclose(found.axes[t].values(), np.linspace(0, 2, 10))
+        assert found.reading.axes.order == (1, 2, 0)
+        assert np.allclose(found.reading.axes[t].values(), np.linspace(0, 2, 10))
         assert found.where() == "a 4 × 5 grid of x × 10 grid points of t"
 
     def test_time_first_at_the_nodes_of_a_mesh(self):
@@ -273,7 +274,7 @@ class TestConfiguration:
         assert found.sizes == {(4, 10)}
         assert found.discretization is Discretization.POINTS
         assert found.structure is Structure.MESH
-        assert found.axes.order == (1, 0, 2)
+        assert found.reading.axes.order == (1, 0, 2)
         assert found.where() == "4 mesh nodes of x × 10 grid points of t"
 
     def test_components_may_stand_anywhere(self):
@@ -292,8 +293,8 @@ class TestConfiguration:
         )
         found = ctx.sample_layouts[g]
         assert found.sizes == {(12,)} and found.components == 2
-        assert found.axes.order == (1, 0)
-        assert np.array_equal(found.arrange(data[0], np), data[0].T)
+        assert found.reading.axes.order == (1, 0)
+        assert np.array_equal(found.reading.arrange(data[0], np), data[0].T)
 
     def test_a_product_geometry_covers_several_coordinates(self):
         product = ProductDiscreteGeometry([times(10), cloud(7)])
@@ -306,9 +307,9 @@ class TestConfiguration:
                 )
             },
         )
-        assert found.sizes == {(7, 10)} and found.axes.order == (1, 0)
-        assert found.axes[t].geometry.shape == (10,)
-        assert found.axes[x].structure is Structure.POINTS
+        assert found.sizes == {(7, 10)} and found.reading.axes.order == (1, 0)
+        assert found.reading.axes[t].geometry.shape == (10,)
+        assert found.reading.axes[x].structure is Structure.POINTS
 
     def test_a_continuous_geometry_names_the_coordinate_only(self):
         found = layout(
@@ -326,7 +327,7 @@ class TestConfiguration:
         assert found.sizes == {(6, 10)}
         assert found.discretization is Discretization.POINTS
         assert not found.placed and not found.positions_known
-        assert found.axes[t].values() is None
+        assert found.reading.axes[t].values() is None
 
     def test_the_set_places_what_the_configuration_leaves_open(self):
         Omega = domain(unit_square(name="Omega"))
@@ -341,7 +342,7 @@ class TestConfiguration:
             outputs={heat: FunctionData(np.zeros((3, 10, 4)), on=Omega, config=config)},
         )
         assert found.placed and found.on == Omega
-        assert found.axes[x].geometry is Omega.geometry
+        assert found.reading.axes[x].geometry is Omega.geometry
         ctx = context(
             inputs=[f],
             outputs={heat: FunctionData(np.zeros((3, 10, 9)), on=Omega, config=config)},
@@ -557,3 +558,25 @@ class TestGridSpacing:
         assert GridSpacing.worst([even, unknown]) is unknown
         assert GridSpacing.worst([unknown, uneven, even]) is uneven
         assert GridSpacing.worst([]) is None
+
+
+class TestPointLayout:
+    """The points of the discrete geometries of a set, and how they are connected."""
+
+    def test_a_mesh_times_a_grid_is_a_mesh(self):
+        Omega = domain(unit_square(name="Omega"))
+        found = PointLayout.of(Omega * domain(times(10)))
+        assert found is not None and found.shape == (4, 10)
+        assert found.structure is Structure.MESH
+        product = ProductDiscreteGeometry([unit_square(), times(10)])
+        assert found.structure is product.structure
+
+    def test_products_connect_like_their_factors(self):
+        grid_, points, mesh = Structure.GRID, Structure.POINTS, Structure.MESH
+        assert Structure.of_product([grid_, grid_]) is grid_
+        assert Structure.of_product([points, points]) is points
+        assert Structure.of_product([grid_, mesh]) is mesh
+        assert Structure.of_product([grid_, points]) is mesh
+
+    def test_a_set_without_a_discrete_geometry_has_none(self):
+        assert PointLayout.of(Domain("Omega", ambient=x)) is None

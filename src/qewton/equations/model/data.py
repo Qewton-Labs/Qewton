@@ -27,11 +27,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from qewton.config.data_configurations.base import DataConfiguration
-from qewton.equations.expr.base import Expr
-from qewton.equations.geometry.sets import SetNode
+from qewton.equations.geometry import SetNode
 from qewton.equations.model.axes import SampleAxes
-from qewton.equations.model.ranges import Range
 from qewton.equations.model.samples import Samples
+from qewton.equations.model.values import DataValue
 
 
 @dataclass(frozen=True)
@@ -40,12 +39,13 @@ class FunctionData:
 
     `value` is a number or an array (a tensor of any backend, a list of tensors, or
     a sequence that loads lazily, see `Samples.of`), an expression in the function's
-    inputs, a `Range` of a varying scalar, or None if the values come later. A task
-    stores arrays as `Samples`. `on` is the set the values lie on, None for
-    everywhere the function lives; a set with a discrete geometry also says at which
-    points they sit. `noisy` says whether they carry measurement noise. `config`
-    says which axis of an array holds what, and its geometries where the values sit
-    (see `model/axes.py`); None reads the axes in the order of the function's inputs.
+    inputs, a `Range` of a varying scalar, or None if the values come later; `kind`
+    says which (see `model/values.py`). A task stores arrays as `Samples`. `on` is
+    the set the values lie on, None for everywhere the function lives; a set with a
+    discrete geometry also says at which points they sit. `noisy` says whether they
+    carry measurement noise. `config` says which axis of an array holds what, and its
+    geometries where the values sit (see `model/axes.py`); None reads the axes in the
+    order of the function's inputs.
     """
 
     value: object = None
@@ -74,7 +74,7 @@ class FunctionData:
         return self.value is not None
 
     @property
-    def batch_tokens(self) -> tuple[object, ...]:
+    def batch_axes(self) -> tuple[object, ...]:
         """The BatchAxes its configuration starts with, one per batch axis its data
         varies along; the same object in the data of several functions is the same
         batch axis (see `model/batches.py`). () without a configuration."""
@@ -85,25 +85,17 @@ class FunctionData:
         """The values as `Samples`, if they are an array."""
         return self.value if isinstance(self.value, Samples) else None
 
+    @property
+    def kind(self) -> type[DataValue]:
+        """The kind of its value (see `model/values.py`)."""
+        return DataValue.of(self.value)
+
     def __str__(self) -> str:
-        samples = self.samples
-        if samples is not None and len(samples) == 1 and samples.complete:
-            (shape,) = samples.shapes
-            parts = [f"an array of shape {shape}" if shape else "a value"]
-        elif samples is not None:
-            parts = [str(samples)]
-        elif isinstance(self.value, Range):
-            parts = [f"range {self.value}"]
-        elif isinstance(self.value, Expr):
-            parts = [f"expression {self.value}"]
-        elif self.value is None:
-            parts = ["values to come"]
-        else:
-            parts = [f"value {self.value}"]
+        parts = [self.kind.describe(self.value)]
         if self.on is not None:
             parts.append(f"on {self.on}")
         if self.config is not None:
-            parts.append(f"axes ({', '.join(SampleAxes.labels_of(self.config))})")
+            parts.append(f"axes ({', '.join(a.label for a in self.config.axes)})")
         if self.noisy:
             parts.append("noisy")
         return ", ".join(parts)

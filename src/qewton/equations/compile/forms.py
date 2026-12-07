@@ -2,6 +2,7 @@
 
 The form is written in space only (method of lines): a time-dependent problem keeps
 its time derivatives inside the integrands, and the test functions depend on space.
+The classes are `Printable`: their text is written by `printing/text.py`.
 """
 
 from __future__ import annotations
@@ -11,62 +12,55 @@ from dataclasses import dataclass
 
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic
-from qewton.equations.analysis.classification.spaces import FunctionSpace
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.expr.ops import Linearity
-from qewton.equations.geometry.sets import Part, Periodic, SetNode, lies_on_boundary
-from qewton.equations.model.constraints import Constraint
+from qewton.equations.analysis import FunctionSpace
+from qewton.equations.expr import Expr, FunctionSymbol, Linearity
+from qewton.equations.geometry import Periodic, SetNode
+from qewton.equations.model import Constraint
+from qewton.equations.printable import Printable
 
 
 @dataclass(frozen=True)
-class Measure:
-    """Where an integral is taken: `dx` over a domain, `ds` over a boundary or a part."""
+class Measure(Printable):
+    """Where an integral is taken: `dx` over a domain, `ds` over a boundary; a part
+    of a set is named, e.g. `ds(Gamma_D)`."""
 
     on: SetNode
 
     @property
     def is_boundary(self) -> bool:
-        return lies_on_boundary(self.on)
+        """Whether the integral is over a boundary or a part of one (`ds`)."""
+        return self.on.on_boundary
 
-    def __str__(self) -> str:
-        symbol = "ds" if self.is_boundary else "dx"
-        if isinstance(self.on, Part):
-            return f"{symbol}({self.on.name})"
-        return symbol
+    @property
+    def is_part(self) -> bool:
+        """Whether the integral is over a part of a set, which the measure names."""
+        return self.on.whole != self.on
 
 
 @dataclass(frozen=True)
-class FormTerm:
+class FormTerm(Printable):
     """`sign * integral of integrand over measure`, with `sign` +1 or -1."""
 
     sign: int
     integrand: Expr
     measure: Measure
 
-    def __str__(self) -> str:
-        return f"{'+' if self.sign > 0 else '-'} ∫ {self.integrand} {self.measure}"
-
 
 @dataclass(frozen=True)
-class Residual:
+class Residual(Printable):
     """`F(u; v) = sum of terms`, required to vanish for every test function `v`.
 
-    `row` is the index of the normalized constraint that was tested.
+    `constraint_index` is the index of the normalized constraint that was tested.
     """
 
     unknown: FunctionSymbol
     test: FunctionSymbol
-    row: int
+    constraint_index: int
     terms: tuple[FormTerm, ...]
-
-    def __str__(self) -> str:
-        body = " ".join(str(term) for term in self.terms) or "0"
-        return f"F[{self.test.variable.name}] = {body} = 0"
 
 
 @dataclass(frozen=True)
-class WeakProblem:
+class WeakProblem(Printable):
     """A problem in weak form.
 
     `tests` gives the test function of every unknown and `spaces` the space it needs
@@ -111,15 +105,3 @@ class WeakProblem:
     def _has_unknown(self, term: FormTerm) -> bool:
         unknowns = frozenset(self.unknowns)
         return term.integrand.linearity(unknowns) is not Linearity.NONE
-
-    def __str__(self) -> str:
-        lines = [f"find {', '.join(str(u.variable.name) for u in self.unknowns)}:"]
-        lines += [f"  {residual}" for residual in self.residuals]
-        for constraint in self.essential:
-            lines.append(f"  essential: {constraint}")
-        for constraint in self.constraints:
-            lines.append(f"  also: {constraint}")
-        for unknown, space in self.spaces.items():
-            lines.append(f"  {unknown.variable.name} in {space.value}")
-        lines += [f"  {diagnostic}" for diagnostic in self.diagnostics]
-        return "\n".join(lines)

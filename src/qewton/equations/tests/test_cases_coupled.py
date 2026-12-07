@@ -56,10 +56,9 @@ from qewton.equations import (
     trace,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import CountScope
-from qewton.equations.analysis.context import AnalysisContext
+from qewton.equations.analysis import CountScope, AnalysisContext
 from qewton.equations.diagnostics import Severity
-from qewton.equations.expr.ops import Linearity
+from qewton.equations.expr import Linearity
 
 I2 = identity(2)
 
@@ -296,7 +295,8 @@ class TestBoussinesq:
     def test_pairing_and_spaces(self):
         _, weak = FlowHeat().analyse()
         paired = {
-            r.row: (r.unknown.variable.name, r.test.variable.name) for r in weak.residuals
+            r.constraint_index: (r.unknown.variable.name, r.test.variable.name)
+            for r in weak.residuals
         }
         assert paired == {0: ("u", "v_u"), 1: ("p", "v_p"), 2: ("T", "v_T")}
         assert spaces(weak) == {
@@ -808,7 +808,7 @@ def two_fluid(surface_tension=True, stress_balance=True, transient=False, initia
         Eq(jump(u, gamma), 0).on(gamma),
     ]
     if stress_balance:
-        constraints.append(Eq(flux(mu2, 1) - flux(mu1, 0), tension).on(gamma))
+        constraints.append(Eq(flux(mu2, air) - flux(mu1, liquid), tension).on(gamma))
     constraints.append(Eq(Restrict(u, Boundary(omega)), 0).on(Boundary(omega)))
     if transient:
         initial_set = Product((omega, Slice(t, 0.0)))
@@ -911,8 +911,8 @@ def two_phase_separate():
             Eq(div(u1, x), 0).on(liquid),
             Eq(-div(stress(u2, p2, "mu2"), x), 0).on(air),
             Eq(div(u2, x), 0).on(air),
-            Eq(trace(u2, gamma, 1) - trace(u1, gamma, 0), 0).on(gamma),
-            Eq(flux(u2, p2, "mu2", 1) - flux(u1, p1, "mu1", 0), 0).on(gamma),
+            Eq(trace(u2, gamma, air) - trace(u1, gamma, liquid), 0).on(gamma),
+            Eq(flux(u2, p2, "mu2", air) - flux(u1, p1, "mu1", liquid), 0).on(gamma),
         ),
         partitions=(Partition(omega, (liquid, air)),),
         interfaces=(gamma,),
@@ -935,19 +935,20 @@ def stokes_darcy():
     u, p, pd = fn("u", x, 2), fn("p", x), fn("p_D", x)
     perm, tangent = fn("K", None), fn("tau", x, 2)
     sigma = 2 * fn("mu", None) * sym(grad(u, x)) - p * I2
-    traction = dot(trace(sigma, gamma, 0), n)
+    traction = dot(trace(sigma, gamma, free), n)
     problem = Problem(
         (
             Eq(-div(sigma, x), 0).on(free),
             Eq(div(u, x), 0).on(free),
             Eq(-div(perm * grad(pd, x), x), 0).on(porous),
             Eq(
-                dot(trace(u, gamma, 0), n), -dot(trace(perm * grad(pd, x), gamma, 1), n)
+                dot(trace(u, gamma, free), n),
+                -dot(trace(perm * grad(pd, x), gamma, porous), n),
             ).on(gamma),
-            Eq(dot(traction, n), -trace(pd, gamma, 1)).on(gamma),
+            Eq(dot(traction, n), -trace(pd, gamma, porous)).on(gamma),
             Eq(
                 dot(traction, tangent),
-                -fn("alpha_BJ", None) * dot(trace(u, gamma, 0), tangent),
+                -fn("alpha_BJ", None) * dot(trace(u, gamma, free), tangent),
             ).on(gamma),
             Eq(Restrict(u, Boundary(omega)), 0).on(Boundary(omega)),
             Eq(Restrict(pd, Boundary(omega)), 0).on(Boundary(omega)),
@@ -969,7 +970,7 @@ class TestStokesDarcy:
 
     def test_weak_form(self):
         _, weak = stokes_darcy()
-        assert [(r.row, r.test.variable.name) for r in weak.residuals] == [
+        assert [(r.constraint_index, r.test.variable.name) for r in weak.residuals] == [
             (0, "v_u"),
             (1, "v_p"),
             (2, "v_p_D"),
@@ -1000,7 +1001,7 @@ def test_interface_conditions_couple_the_two_sides(case):
 
 def test_each_phase_tests_continuity_with_its_own_pressure():
     _, weak = two_phase_separate()
-    paired = {r.row: r.test.variable.name for r in weak.residuals}
+    paired = {r.constraint_index: r.test.variable.name for r in weak.residuals}
     assert paired == {0: "v_u1", 1: "v_p1", 2: "v_u2", 3: "v_p2"}
 
 

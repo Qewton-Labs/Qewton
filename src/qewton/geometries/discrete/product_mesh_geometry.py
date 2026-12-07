@@ -114,7 +114,9 @@ def product_points(factors: list) -> np.ndarray:
         shape = [1] * len(vertices) + [v.shape[-1]]
         shape[i] = sizes[i]
         columns.append(np.broadcast_to(v.reshape(shape), (*sizes, v.shape[-1])))
-    return np.concatenate(columns, axis=-1).reshape(-1, sum(v.shape[-1] for v in vertices))
+    return np.concatenate(columns, axis=-1).reshape(
+        -1, sum(v.shape[-1] for v in vertices)
+    )
 
 
 class ProductMeshGeometry(DiscreteGeometry[TensorType]):
@@ -176,9 +178,13 @@ class ProductMeshGeometry(DiscreteGeometry[TensorType]):
         # A meshed factor that is no discrete geometry itself (e.g. the
         # boundary of a mesh) is kept as the discrete geometry of its mesh.
         self._factors = [
-            f
-            if isinstance(f, DiscreteGeometry)
-            else MeshGeometry(f.variable, f.mesh, discretization_of=f, backend=f.backend)
+            (
+                f
+                if isinstance(f, DiscreteGeometry)
+                else MeshGeometry(
+                    f.variable, f.mesh, discretization_of=f, backend=f.backend
+                )
+            )
             for f in factors
         ]
         self.discretization_of = discretization_of
@@ -333,9 +339,7 @@ class ProductDiscreteGeometry(DiscreteGeometry[TensorType]):
             # Broadcast the factor's own axes into its place in the product.
             index = (None,) * offset + (slice(None),) * len(s)
             index += (None,) * (len(shape) - offset - len(s)) + (slice(None),)
-            points[..., columns] = np.broadcast_to(
-                p[index], (*shape, p.shape[-1])
-            )
+            points[..., columns] = np.broadcast_to(p[index], (*shape, p.shape[-1]))
             offset += len(s)
 
         super().__init__(
@@ -360,12 +364,7 @@ class ProductDiscreteGeometry(DiscreteGeometry[TensorType]):
 
     @property
     def structure(self) -> Structure:
-        structures = {f.structure for f in self.factors}
-        if structures == {Structure.GRID}:
-            return Structure.GRID
-        if structures == {Structure.POINTS}:
-            return Structure.POINTS
-        return Structure.MESH
+        return Structure.of_product(f.structure for f in self.factors)
 
     @property
     def topological_dim(self) -> int:

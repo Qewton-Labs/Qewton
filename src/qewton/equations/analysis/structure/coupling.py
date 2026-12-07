@@ -6,23 +6,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from math import prod
 
-from qewton.equations.model.shapes import constraint_shape
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.expr.ops import Shape
-from qewton.equations.geometry.sets import interface_of
-from qewton.equations.model.constraints import Constraint
-from qewton.equations.model.problem import Problem
+from qewton.equations.model import constraint_shape, Constraint, Problem
+from qewton.equations.expr import FunctionSymbol
+from qewton.equations.geometry import Shape
 
 
 @dataclass(frozen=True)
 class EquationNode:
     """One scalar component of a constraint, indexed from zero."""
 
-    constraint: int
+    constraint_index: int
     component: int
 
     def __str__(self) -> str:
-        return f"c{self.constraint + 1}[{self.component}]"
+        return f"c{self.constraint_index + 1}[{self.component}]"
 
 
 @dataclass(frozen=True)
@@ -42,6 +39,11 @@ class CouplingBlock:
 
     equations: tuple[EquationNode, ...]
     unknowns: tuple[UnknownNode, ...]
+
+    @property
+    def constraint_indices(self) -> tuple[int, ...]:
+        """The indices of the constraints whose components are in the block."""
+        return tuple(sorted({e.constraint_index for e in self.equations}))
 
     @property
     def symbols(self) -> tuple[FunctionSymbol, ...]:
@@ -93,7 +95,7 @@ def _strong_components(
                 sorted(
                     (equation_for[node] for node in group),
                     key=lambda equation: (
-                        equation.constraint,
+                        equation.constraint_index,
                         equation.component,
                     ),
                 )
@@ -224,7 +226,7 @@ def _incidence(
         symbols = _symbols(constraint, unknown_set)
         components = tuple(node for node in unknowns if node.symbol in symbols)
         for equation in (
-            node for node in equations if node.constraint == constraint_index
+            node for node in equations if node.constraint_index == constraint_index
         ):
             incidence[equation] = components
             edges.extend((equation, node) for node in components)
@@ -239,7 +241,7 @@ def _interface_links(
     """The unknown components related by each condition on an interface."""
     links = []
     for constraint in constraints:
-        if interface_of(constraint.on) is None:
+        if constraint.on is None or constraint.on.containing_interface is None:
             continue
         symbols = _symbols(constraint, unknown_set)
         if len(symbols) > 1:
@@ -271,7 +273,7 @@ def _maximum_matching(
             (equation, unknown)
             for unknown, equation in sorted(
                 matched.items(),
-                key=lambda item: (item[1].constraint, item[1].component),
+                key=lambda item: (item[1].constraint_index, item[1].component),
             )
         ),
         set(matched),

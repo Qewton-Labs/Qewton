@@ -9,18 +9,19 @@ from qewton.equations import (
     Problem,
     Restrict,
     Variable,
+    d,
     fixtures,
     lap,
 )
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.analysis.classification.conditions import ConditionKind
-from qewton.equations.analysis.classification.equations import (
+from qewton.equations.analysis import (
+    AnalysisContext,
+    ConditionKind,
     EquationType,
     Inequality,
     PdeType,
-    pde_type,
+    FunctionSpace,
 )
-from qewton.equations.analysis.classification.spaces import FunctionSpace
+from qewton.equations.analysis.classification.equations import pde_type
 
 UNKNOWNS = {
     "poisson": ("u",),
@@ -139,6 +140,28 @@ def test_function_spaces():
         assert set(spaces(run(name)).values()) == {FunctionSpace.H1}
 
 
+class TestSpatialOrderOfMixedDerivatives:
+    """The spatial order of an equation counts every spatial derivative on the path
+    to an unknown, along any coordinates: u_ab is second order on A × B."""
+
+    a, b = Variable("a", dim=1), Variable("b", dim=1)
+    domain = Domain("A", ambient=a) * Domain("B", ambient=b)
+    u = FunctionSymbol(Variable("u", dim=1), a * b)
+
+    def classify(self, lhs):
+        problem = Problem((Eq(lhs, 0).on(self.domain),))
+        return AnalysisContext(problem.task(unknown=[self.u])).classification
+
+    def test_a_mixed_derivative_is_second_order_without_transport(self):
+        result = self.classify(d(d(self.u, self.a), self.b))
+        assert result.space_order == 2
+        assert not any("Transport" in str(n) for n in result.diagnostics)
+
+    def test_separate_derivatives_do_not_add_up(self):
+        result = self.classify(d(d(self.u, self.a), self.a) + d(self.u, self.b))
+        assert result.space_order == 2
+
+
 def test_report_prints_every_section():
     text = str(run("stokes"))
     for title in ("equations:", "blocks:", "function spaces:"):
@@ -193,7 +216,9 @@ class TestTypedFindings:
         (block,) = result.blocks
         assert set(block.unknowns) == {u, p} and block.multiplier == p
         assert block.type is PdeType.SADDLE_POINT and block.subject == "p, u"
-        assert {e.row.index for e in result.equations} == set(block.equations)
+        assert {e.row.constraint_index for e in result.equations} == set(
+            block.constraint_indices
+        )
         assert {g.symbol: g.space for g in result.spaces} == result.space_of
         assert result.space_of[p] is FunctionSpace.L2
 
@@ -220,4 +245,4 @@ class TestTypedFindings:
         ]
         assert count.value == (2, 2) and count.missing == 1
         assert result.missing_conditions == 1
-        assert count.equations == (2, 3) and count.scope is CountScope.BOUNDARY
+        assert count.constraint_indices == (2, 3) and count.scope is CountScope.BOUNDARY

@@ -23,11 +23,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import Const, FunctionSymbol
-from qewton.equations.expr.ops import Shape, ShapeError
-from qewton.equations.expr.wrappers import Index
-from qewton.equations.model.constraints import Constraint
+from qewton.equations.expr import Expr, FunctionSymbol, ShapeError, Index
+from qewton.equations.geometry import Shape
+from qewton.equations.model.constraints import (
+    Constraint,
+    sides_shape,
+    stands_for_any_shape,
+)
 
 if TYPE_CHECKING:
     from qewton.equations.model.problem import Problem
@@ -96,11 +98,10 @@ def constraint_shape(
     """The shape of both sides of `constraint`, when the shape of every function is
     given; a scalar constant side fits any shape."""
     left, right = (_determined(side, shapes) for side in constraint.sides)
-    if left == right or _scalar_const(constraint.rhs, right):
-        return left
-    if _scalar_const(constraint.lhs, left):
-        return right
-    raise ShapeError(f"In {constraint}: the sides have shapes {left} and {right}.")
+    shape = sides_shape(constraint.lhs, left, constraint.rhs, right)
+    if shape is None:
+        raise ShapeError(f"In {constraint}: the sides have shapes {left} and {right}.")
+    return shape
 
 
 def _determined(expr: Expr, shapes: Mapping[FunctionSymbol, Shape]) -> Shape:
@@ -130,14 +131,10 @@ def _propagate(problem: Problem, solver: _Solver) -> None:
 def _constrain(lhs: Expr, rhs: Expr, solver: _Solver) -> None:
     """Equal sides have equal shapes, except that a scalar constant fits any shape."""
     left, right = solver.known(lhs), solver.known(rhs)
-    if left is None and right is not None and not _scalar_const(rhs, right):
+    if left is None and right is not None and not stands_for_any_shape(rhs, right):
         lhs.require_shape(right, solver)
-    elif right is None and left is not None and not _scalar_const(lhs, left):
+    elif right is None and left is not None and not stands_for_any_shape(lhs, left):
         rhs.require_shape(left, solver)
-
-
-def _scalar_const(expr: Expr, shape: Shape | None) -> bool:
-    return isinstance(expr, Const) and shape == ()
 
 
 @dataclass(frozen=True)

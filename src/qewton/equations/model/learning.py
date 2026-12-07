@@ -34,18 +34,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.geometry.sets import SetNode
+from qewton.equations.expr import FunctionSymbol
+from qewton.equations.geometry import SetNode
 from qewton.equations.model.data import FunctionData
 from qewton.equations.model.problem import Problem
-from qewton.equations.model.task import (
-    LearnedMapping,
-    Role,
-    Task,
-    TaskBuilder,
-    TaskError,
-    entries_of,
-)
+from qewton.equations.model.builder import TaskBuilder, entries_of
+from qewton.equations.model.roles import Role, TaskError
+from qewton.equations.model.task import LearnedMapping, Task
 
 
 def learn(

@@ -6,11 +6,16 @@
 - `leaves.py`: functions, coordinates, constants, normals and tangents.
 - `wrappers.py`: restriction, integral, shift and component of an expression.
 - `apply.py`: an operator applied to its arguments; `ops.py` has the operators,
-  one class per kind with its shape rules, order and linearity, and their registry.
+  one class per kind with its shape rules, order, linearity and algebraic
+  properties, and their registry.
+- `shapes.py`: `ShapeError`, `AxisError` and `Solver`, what shape inference offers;
+  `linearity.py`: `Linearity` and `OpLinearity`.
 - `api.py`: helpers that build expressions, such as `grad(u, x)`.
-- `monomials.py`: `expand(expr, keep)` writes an expression as a sum of
+- `derivatives.py`: `DerivativeOrders`, how often and along what each function in an
+  expression is differentiated (`Expr.derivative_orders`).
+- `monomials.py`: `expand(expr, keep)` writes an expression as a sum of `Monomial`s,
   coefficient · factors · core, so that terms can be compared however they are
-  written.
+  written; a `MonomialRatio` is the scalar factor between two of them.
 
 Building an operator node checks its shape and coordinates at once.
 """
@@ -41,6 +46,14 @@ from qewton.equations.expr.api import (
 )
 from qewton.equations.expr.apply import Apply
 from qewton.equations.expr.base import Expr
+from qewton.equations.expr.derivatives import DerivativeOrders, Differentiation
+from qewton.equations.expr.linearity import Linearity, OpLinearity
+from qewton.equations.expr.monomials import (
+    Monomial,
+    MonomialExpansion,
+    MonomialRatio,
+    expand,
+)
 from qewton.equations.expr.leaves import (
     Const,
     Coord,
@@ -52,13 +65,15 @@ from qewton.equations.expr.leaves import (
 )
 from qewton.equations.expr.ops import (
     OPS,
-    OperatorRegistry,
-    AxisError,
-    Linearity,
-    OpLinearity,
+    BinaryOperator,
+    Derivative,
+    Negation,
     Operator,
-    ShapeError,
+    OperatorRegistry,
+    ScalarFunction,
+    Sum,
 )
+from qewton.equations.expr.shapes import AxisError, ShapeError, Solver
 from qewton.equations.expr.wrappers import Index, Integral, Restrict, Shift
 
 __all__ = [
@@ -79,11 +94,26 @@ __all__ = [
     # operators
     "OPS",
     "OperatorRegistry",
+    "Operator",
+    "BinaryOperator",
+    "Derivative",
+    "Negation",
+    "ScalarFunction",
+    "Sum",
+    # derivatives
+    "DerivativeOrders",
+    "Differentiation",
+    # shapes and linearity
     "Linearity",
     "OpLinearity",
-    "Operator",
     "ShapeError",
     "AxisError",
+    "Solver",
+    # monomials
+    "Monomial",
+    "MonomialExpansion",
+    "MonomialRatio",
+    "expand",
     # building expressions
     "cos",
     "cross",

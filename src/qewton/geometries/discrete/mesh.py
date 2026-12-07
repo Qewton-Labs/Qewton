@@ -2,11 +2,14 @@ from __future__ import annotations
 from typing import Generic
 import math
 
+import numpy as np
+
 from qewton.backends.base import TensorType, ComputingBackend
 from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Int32, Float32
 from qewton.config.saving.saving import Serializable
+from qewton.geometries.markers import Marker
 
 
 class Mesh(Serializable, Generic[TensorType]):
@@ -110,6 +113,45 @@ class Mesh(Serializable, Generic[TensorType]):
             int: The number of vertices.
         """
         return len(self.vertices)
+
+    @property
+    def topological_dim(self) -> int:
+        """The dimension of the cells: a simplex of k vertices has dimension k - 1."""
+        return self.cells.shape[1] - 1
+
+    def named_markers(self) -> tuple[Marker, ...]:
+        """The markers `marker_labels` names, in the order they were declared."""
+        return tuple(
+            Marker(str(name), int(marker), int(dim))
+            for name, (marker, dim) in self.marker_labels.items()
+        )
+
+    def subdomain_markers(self) -> tuple[Marker, ...]:
+        """The named markers on the cells: they name subdomains."""
+        return tuple(m for m in self.named_markers() if m.dim == self.topological_dim)
+
+    def boundary_markers(self) -> tuple[Marker, ...]:
+        """The named markers on the facets: they name parts of the boundary."""
+        facet_dim = self.topological_dim - 1
+        return tuple(m for m in self.named_markers() if m.dim == facet_dim)
+
+    def covers_cells(self, ids: set[int]) -> bool:
+        """Whether every cell carries one of the marker `ids`."""
+        if self.cell_markers is None:
+            return False
+        marked = np.asarray(self.backend.to_numpy(self.cell_markers))
+        return bool(np.isin(marked, list(ids)).all())
+
+    def covers_boundary(self, ids: set[int]) -> bool:
+        """Whether every boundary facet is one of the `faces` marked with one of
+        the marker `ids`."""
+        if self.faces is None or self.face_markers is None:
+            return False
+        faces = np.asarray(self.backend.to_numpy(self.faces))
+        marks = np.asarray(self.backend.to_numpy(self.face_markers))
+        boundary = np.asarray(self.backend.to_numpy(self.boundary_faces))
+        marked = {tuple(sorted(face)) for face, mark in zip(faces, marks) if mark in ids}
+        return all(tuple(sorted(face)) in marked for face in boundary)
 
     def _find_boundary_facets(self, device: Device | str = cpu):
         if len(self.cells.shape) <= 1:

@@ -1,20 +1,18 @@
 import pytest
 
 from qewton.config.variables import Variable
-from qewton.equations.model.constraints import Eq
+from qewton.equations.model import Eq, Problem
 from qewton.equations.expr import api
-from qewton.equations.expr.leaves import FunctionSymbol, Normal
-from qewton.equations.expr.wrappers import Restrict
-from qewton.equations.geometry.sets import (
+from qewton.equations.expr import FunctionSymbol, Normal, Restrict
+from qewton.equations.geometry import (
     Boundary,
     Domain,
     Part,
     Partition,
     Product,
     Slice,
+    TimeVariable,
 )
-from qewton.equations.model.problem import Problem
-from qewton.equations.geometry.coordinates import TimeVariable
 
 x = Variable("x", dim=2)
 t = TimeVariable()
@@ -140,9 +138,9 @@ class TestConstraintQueries:
 
 
 def test_global_constraint_and_integral_sets():
-    from qewton.equations.model.constraints import Eq
+    from qewton.equations.model import Eq
 
-    from qewton.equations.expr.api import mean
+    from qewton.equations.expr import mean
 
     omega = Domain("Omega", ambient=Variable("x", dim=2))
     p = FunctionSymbol(Variable("p", dim=1), Variable("x", dim=2))

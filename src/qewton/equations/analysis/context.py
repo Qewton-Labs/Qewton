@@ -32,7 +32,7 @@ from qewton.equations.analysis.classification.classify import (
 from qewton.equations.analysis.classification.pairing import pair
 from qewton.equations.analysis.classification.rows import Region, Row, build_rows
 from qewton.equations.analysis.classification.spaces import (
-    FunctionSpace,
+    SpaceGuesses,
     function_spaces,
 )
 from qewton.equations.analysis.classification.traces import (
@@ -40,29 +40,39 @@ from qewton.equations.analysis.classification.traces import (
     conditions_traces,
 )
 from qewton.equations.analysis.layouts import SampleLayouts, build_sample_layouts
-from qewton.equations.model.shapes import Inference, infer_shapes
+from qewton.equations.model import (
+    Inference,
+    infer_shapes,
+    Constraint,
+    Relation,
+    Problem,
+    Role,
+    Task,
+)
 from qewton.equations.analysis.prepare.normalization import Normalized, normalize
 from qewton.equations.analysis.prepare.signatures import Signatures, build_signatures
 from qewton.equations.analysis.prepare.validation import validate
-from qewton.equations.analysis.structure.batch_axes import build_inherited_batch_axes
-from qewton.equations.analysis.structure.batching import Batching, build_batching
+from qewton.equations.analysis.structure.batch_axes import (
+    VaryingAxes,
+    build_inherited_batch_axes,
+)
+from qewton.equations.analysis.structure.batching import (
+    BatchPlacement,
+    Batching,
+    build_batch_placement,
+    build_batching,
+)
 from qewton.equations.analysis.structure.coupling import (
     CouplingGraph,
     build_coupling_graph,
 )
 from qewton.equations.analysis.structure.structure import (
-    BatchPlacement,
     Split,
-    build_batch_placement,
     build_decoupled_axes,
     split_constraint,
 )
 from qewton.equations.analysis.training import TrainingMode, build_training_modes
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.expr.ops import Linearity
-from qewton.equations.model.constraints import Constraint, Relation
-from qewton.equations.model.problem import Problem
-from qewton.equations.model.task import Role, Task
+from qewton.equations.expr import FunctionSymbol, Linearity
 
 
 class Section(str, Enum):
@@ -193,8 +203,8 @@ class AnalysisContext:  # pylint: disable=too-many-public-methods
         return build_inherited_batch_axes(
             self.problem,
             self.task.unknowns,
-            self.task.batch_axes,
-            self.owners,
+            VaryingAxes.of(self.task),
+            self.constraint_unknowns,
             self.task.mapping,
         )
 
@@ -231,35 +241,55 @@ class AnalysisContext:  # pylint: disable=too-many-public-methods
         """One row per normalized constraint: region, unknown orders, components."""
         return build_rows(self.problem, self.task.unknowns, self.inference.shapes)
 
+    @property
+    def bulk_rows(self) -> tuple[Row, ...]:
+        """The rows of the bulk equations."""
+        return tuple(r for r in self.rows if r.region is Region.BULK)
+
     @cached_property
-    def _sizes(self) -> dict[FunctionSymbol, int]:
+    def nonlocal_equations(self) -> tuple[int, ...]:
+        """The indices of the bulk equations that couple values of an unknown at
+        distant points, through an integral or a shift."""
+        unknowns = frozenset(self.task.unknowns)
+        return tuple(
+            r.constraint_index
+            for r in self.bulk_rows
+            if r.constraint.nonlocal_coordinates(unknowns)
+        )
+
+    @cached_property
+    def _components(self) -> dict[FunctionSymbol, int]:
         """The number of scalar components of each unknown, in task order."""
         shapes = self.inference.shapes
         return {u: prod(shapes[u]) for u in self.task.unknowns}
 
     @cached_property
-    def pairing(self) -> dict[int, FunctionSymbol]:
-        """The unknown each bulk equation determines, by constraint index."""
-        bulk = [r for r in self.rows if r.region is Region.BULK]
-        return pair(bulk, self.task.unknowns, self._sizes, self.problem.time)
+    def partners(self) -> dict[int, FunctionSymbol]:
+        """The unknown each bulk equation is paired with (see `pairing.py`), by
+        constraint index."""
+        return pair(
+            self.bulk_rows, self.task.unknowns, self._components, self.problem.time
+        )
+
+    @cached_property
+    def function_spaces(self) -> SpaceGuesses:
+        """The first-guess function space of each unknown (see `spaces.py`)."""
+        return function_spaces(self.rows, self.problem.time)
 
     @cached_property
     def condition_traces(self) -> dict[int, ConditionTraces]:
         """The traces and principal unknown of every constraint that is not a bulk
         equation, by index; see `conditions_traces`."""
-        spaces = {
-            f.subject: f.value for f in function_spaces(self.rows, self.problem.time)
-        }
-        rank = {u: spaces.get(u, FunctionSpace.H1).rank for u in self.task.unknowns}
+        rank = {u: self.function_spaces.of(u).rank for u in self.task.unknowns}
         unknowns = frozenset(self.task.unknowns)
         return conditions_traces(self.rows, unknowns, self.problem.time, rank)
 
     @cached_property
-    def owners(self) -> dict[int, FunctionSymbol]:
-        """The unknown each constraint is about, by index: the partner of a bulk
-        equation (see `pairing`), the principal unknown of any other constraint (see
-        `condition_traces`)."""
-        found = dict(self.pairing)
+    def constraint_unknowns(self) -> dict[int, FunctionSymbol]:
+        """The unknown each constraint determines, by index: the partner of a bulk
+        equation (see `partners`), the principal unknown of any other constraint
+        (see `condition_traces`)."""
+        found = dict(self.partners)
         for index, traces in self.condition_traces.items():
             if traces.unknown is not None:
                 found[index] = traces.unknown
@@ -272,8 +302,9 @@ class AnalysisContext:  # pylint: disable=too-many-public-methods
             self.problem,
             self.rows,
             self.coupling,
-            self._sizes,
-            self.pairing,
+            self.function_spaces,
+            self._components,
+            self.partners,
             self.condition_traces,
         )
 

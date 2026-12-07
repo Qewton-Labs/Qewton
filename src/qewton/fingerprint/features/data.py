@@ -5,9 +5,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 
-from qewton.equations.analysis.layouts import SampleLayouts, SampleSides
-from qewton.equations.model.axes import GridSpacing
-from qewton.equations.model.layout import SampleLayout
+from qewton.equations.analysis import SampleLayouts, SampleSides
+from qewton.equations.model import GridSpacing, SampleLayout
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
 from qewton.fingerprint.features.names import DataFeature
@@ -51,15 +50,10 @@ class DataLayoutFeatures(FeatureExtractor):
         """The number of samples: the instances inputs and outputs pair up over, else
         the fewest of any sampled function."""
         each = _named(every, lambda l: str(l.count))
-        instances = sides.instances
-        if instances is None:
-            return self.feature(
-                DataFeature.SAMPLES, min(layout.count for layout in every), each
-            )
+        if sides.instances is None:
+            return self.feature(DataFeature.SAMPLES, sides.count, each)
         return self.feature(
-            DataFeature.SAMPLES,
-            len(instances),
-            f"{each}; {len(instances)} paired instances",
+            DataFeature.SAMPLES, sides.count, f"{each}; {sides.count} paired instances"
         )
 
     def _storage(self, layouts: SampleLayouts) -> Iterator[Feature]:
@@ -127,15 +121,9 @@ class DataLayoutFeatures(FeatureExtractor):
 
     def _spacing(self, fields: Sequence[SampleLayout]) -> Iterator[Feature]:
         """How the grids of the fields are spaced, the worst of them."""
-        found = {}
-        for layout in fields:
-            spacing = GridSpacing.worst(
-                axes.spacing  # type: ignore[misc]
-                for axes in layout.coordinate_axes() or ()
-                if axes.spacing is not None
-            )
-            if spacing is not None:
-                found[layout] = spacing
+        found = {
+            layout: layout.spacing for layout in fields if layout.spacing is not None
+        }
         worst = GridSpacing.worst(found.values())
         if worst is not None:
             yield self.feature(

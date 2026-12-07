@@ -1,4 +1,4 @@
-from qewton.equations.expr.ops import OPS
+from qewton.equations.expr import OPS
 from qewton.equations import (
     TimeVariable,
     Boundary,
@@ -22,7 +22,7 @@ from qewton.equations import (
     integral,
     lap,
 )
-from qewton.equations.analysis.prepare.normalization import normalize
+from qewton.equations.analysis import normalize
 from qewton.equations.diagnostics import errors
 from qewton.equations.fixtures import (
     delay,

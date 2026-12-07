@@ -12,17 +12,18 @@ from qewton.equations import (
     lap,
     shift,
 )
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.analysis.structure.structure import (
-    constraint_orders,
-    derivative_orders,
-)
+from qewton.equations.analysis import AnalysisContext
 from qewton.equations.fixtures import delay, heat, poisson
 
 x = Variable("x", dim=2)
 t = TimeVariable()
 u = FunctionSymbol(Variable("u", dim=1), x * t)
 v = FunctionSymbol(Variable("v", dim=1), x * t)
+
+
+def derivative_orders(expr):
+    """The highest order along each coordinate, per function."""
+    return {s: o.by_coordinate for s, o in expr.derivative_orders().items()}
 
 
 def test_a_function_without_derivatives_has_no_orders():
@@ -63,9 +64,37 @@ def test_a_shift_is_not_a_derivative():
 
 def test_constraint_orders_merge_both_sides():
     p = heat()
-    first = constraint_orders(p.constraints[0])
+    first = p.constraints[0].derivative_orders()
     w = next(s for s in first if s.variable.name == "w")
-    assert first[w] == {Variable("t", dim=1): 1, Variable("x", dim=2): 2}
+    assert first[w].by_coordinate == {Variable("t", dim=1): 1, Variable("x", dim=2): 2}
+
+
+class TestSpatialOrder:
+    """The spatial order of an occurrence sums the derivatives on its path over the
+    coordinates other than time; a function's order is the highest over its
+    occurrences."""
+
+    a = Variable("a", dim=1)
+    b = Variable("b", dim=1)
+    w = FunctionSymbol(Variable("w", dim=1), a * b * t)
+
+    def test_a_mixed_derivative_is_second_order(self):
+        (orders,) = d(d(self.w, self.a), self.b).derivative_orders().values()
+        assert orders.spatial(t) == 2
+        assert orders.by_coordinate == {self.a: 1, self.b: 1}
+
+    def test_separate_occurrences_do_not_add_up(self):
+        expr = d(d(self.w, self.a), self.a) + d(self.w, self.b)
+        (orders,) = expr.derivative_orders().values()
+        assert orders.spatial(t) == 2
+
+    def test_a_gradient_over_space_and_time_is_first_order_in_each(self):
+        (orders,) = grad(u, x * t).derivative_orders().values()
+        assert (orders.spatial(t), orders.temporal(t)) == (1, 1)
+
+    def test_without_time_every_coordinate_is_spatial(self):
+        (orders,) = dt(lap(u, x), t).derivative_orders().values()
+        assert (orders.spatial(None), orders.temporal(None)) == (3, 0)
 
 
 U = frozenset({u})
@@ -235,7 +264,7 @@ def test_varying_sets_have_no_expression_batch_placement():
     task = p.task(
         unknown=[by_name["u"]],
         fixed={s: 1.0 for s in p.symbols() if s is not by_name["u"]},
-        varying={omega: object()},
+        varying=[omega],
     )
     assert AnalysisContext(task).batch_placement == ()
 

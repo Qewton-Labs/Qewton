@@ -4,10 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from qewton.equations.analysis.classification.rows import Region
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.model.constraints import Relation
-from qewton.equations.analysis.structure.structure import nonlocal_axes
+from qewton.equations.analysis import AnalysisContext
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
 from qewton.fingerprint.features.names import EquationFeature
@@ -38,25 +35,17 @@ class EquationFeatures(FeatureExtractor):
     def _structure(self, ctx: AnalysisContext) -> Iterator[Feature]:
         """PDE types, coupled blocks, linearity, orders and nonlocal terms."""
         classification = ctx.classification
-        time = ctx.problem.time
-        bulk = [row for row in ctx.rows if row.region is Region.BULK]
-        indices = {row.index for row in bulk}
         yield self.feature(
             EquationFeature.PDE_TYPES,
             classification.pde_types,
             "; ".join(f"{b.subject}: {b.type.value}" for b in classification.blocks),
         )
-        blocks = [
-            b
-            for b in ctx.coupling.blocks
-            if any(e.constraint in indices for e in b.equations)
-        ]
         yield self.feature(
             EquationFeature.BLOCKS,
-            len(blocks),
+            len(classification.blocks),
             "strongly coupled blocks of bulk equations",
         )
-        coupled = any(len(b.symbols) > 1 for b in blocks)
+        coupled = classification.coupled
         yield self.feature(
             EquationFeature.COUPLED,
             coupled,
@@ -75,20 +64,17 @@ class EquationFeatures(FeatureExtractor):
                 else "the unknowns enter linearly"
             ),
         )
-        space = max((r.top_space_order(time) for r in bulk), default=0)
         yield self.feature(
-            EquationFeature.SPACE_ORDER, space, "highest space derivative of an unknown"
+            EquationFeature.SPACE_ORDER,
+            classification.space_order,
+            "highest space derivative of an unknown",
         )
-        temporal = max((r.top_time_order(time) for r in bulk), default=0)
         yield self.feature(
-            EquationFeature.TIME_ORDER, temporal, "highest time derivative of an unknown"
+            EquationFeature.TIME_ORDER,
+            classification.time_order,
+            "highest time derivative of an unknown",
         )
-        unknowns = frozenset(ctx.task.unknowns)
-        nonlocal_rows = [
-            r.index + 1
-            for r in bulk
-            if any(nonlocal_axes(side, unknowns) for side in r.constraint.sides)
-        ]
+        nonlocal_rows = [index + 1 for index in ctx.nonlocal_equations]
         yield self.feature(
             EquationFeature.NONLOCAL,
             bool(nonlocal_rows),
@@ -107,14 +93,11 @@ class EquationFeatures(FeatureExtractor):
             bool(classification.relations),
             f"{len(classification.relations)} inequalities or complementarities",
         )
-        complementarity = [
-            r for r in classification.relations if r.relation is Relation.COMPLEMENTARITY
-        ]
-        contact = [c for c in classification.conditions if c.contact]
+        complementarities = classification.complementarities
         yield self.feature(
             EquationFeature.COMPLEMENTARITY,
-            bool(complementarity or contact),
-            f"{len(complementarity) + len(contact)} complementarities",
+            bool(complementarities),
+            f"{len(complementarities)} complementarities",
         )
         kinds = [c.kind for c in classification.conditions]
         yield self.feature(

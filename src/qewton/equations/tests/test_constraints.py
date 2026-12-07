@@ -1,7 +1,7 @@
 import pytest
 
 from qewton.config.variables import Variable
-from qewton.equations.model.constraints import (
+from qewton.equations.model import (
     Complementary,
     Constraint,
     Eq,
@@ -10,8 +10,8 @@ from qewton.equations.model.constraints import (
     PendingConstraint,
     Relation,
 )
-from qewton.equations.expr.leaves import Const, FunctionSymbol
-from qewton.equations.geometry.sets import Boundary, Domain, Part
+from qewton.equations.expr import Const, FunctionSymbol
+from qewton.equations.geometry import Boundary, Domain, Part
 
 x = Variable("x", dim=2)
 Omega = Domain("Omega", ambient=x)
@@ -74,7 +74,7 @@ class TestConstraintValidation:
 
 class TestGlobalConstraint:
     def test_none_means_global(self):
-        from qewton.equations.expr.api import mean
+        from qewton.equations.expr import mean
 
         c = Eq(mean(u, Omega), 0).on(None)
         assert c.on is None

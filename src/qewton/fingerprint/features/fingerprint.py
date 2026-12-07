@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.model.task import Task
+from qewton.equations.analysis import AnalysisContext
+from qewton.equations.model import Task
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature, FeatureError
 from qewton.fingerprint.features.source import FingerprintSource

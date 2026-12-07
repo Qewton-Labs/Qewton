@@ -41,7 +41,7 @@ where semantics differ (neg, add, sub, tangential). Give expressions a structura
 
 **Problem.** `infer_shapes` raises on conflicts, so `validate` re-runs it to catch the
 error and `overview` crashes. `ctx.ok` depends on the signatures, which depend on the
-inherited batch axes, the owners, the pairing and the rows: the checks that guard the
+inherited batch axes, the unknowns of each constraint, the partners and the rows: the checks that guard the
 structural passes depend on them.
 
 **Design.** `Inference(shapes, defaulted, diagnostics)` that never raises (a

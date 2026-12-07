@@ -6,7 +6,11 @@ each function is. The shapes of the functions come from `model/shapes.py`.
 """
 
 from qewton.equations.analysis.prepare.normalization import Normalized, normalize
-from qewton.equations.analysis.prepare.signatures import Signature, Signatures
+from qewton.equations.analysis.prepare.signatures import (
+    Signature,
+    Signatures,
+    evaluation_sets,
+)
 from qewton.equations.analysis.prepare.validation import validate
 
 __all__ = [
@@ -14,5 +18,6 @@ __all__ = [
     "normalize",
     "Signature",
     "Signatures",
+    "evaluation_sets",
     "validate",
 ]

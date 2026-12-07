@@ -6,8 +6,9 @@ Three rewrites, in this order:
 Dirichlet condition `w = g on Gamma_D` for a function w(x, t), means "at every time".
 Lifting makes that explicit by moving it to `Gamma_D x I`. Initial conditions are not
 lifted: restricting to a time slice already removed t from their sides.
-2. `lap(u, axes)` becomes `div(grad(u, axes), axes)`, so that -div(nu grad u) and
-   -nu lap u are analysed the same way. Both give the same shape.
+2. Operators are written with more basic ones (`Expr.expanded`): `lap(u, axes)`
+   becomes `div(grad(u, axes), axes)`, so that -div(nu grad u) and -nu lap u are
+   analysed the same way. Both give the same shape.
 3. Residual form: `lhs REL rhs` becomes `lhs - rhs REL 0`. A right side that is already
    zero stays as it is, and a complementarity `lhs ⊥ rhs` is left alone, since its two
    sides are not a difference.
@@ -20,21 +21,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from qewton.equations.expr.apply import Apply
-from qewton.equations.expr.base import Expr
-from qewton.equations.expr.leaves import Const
+from qewton.equations.expr import Apply, Expr, Const, OPS
 from qewton.equations.diagnostics import Diagnostic, info, warning
-from qewton.equations.expr.ops import OPS
-from qewton.equations.geometry.sets import (
-    Domain,
-    Product,
-    SetNode,
-    set_free_axes,
-    sliced_axes,
-    with_factors,
-)
-from qewton.equations.model.constraints import Constraint, Relation
-from qewton.equations.model.problem import Problem
+from qewton.equations.geometry import Product, SetNode
+from qewton.equations.model import Constraint, Relation, Problem
 
 
 @dataclass(frozen=True)
@@ -46,29 +36,23 @@ class Normalized:
     diagnostics: tuple[Diagnostic, ...]
 
 
-def _time_domains(problem: Problem) -> list[Domain]:
+def _time_domains(problem: Problem) -> list[SetNode]:
     """The domains that live on the time coordinate alone, such as the interval I."""
     if problem.time is None:
         return []
-    time = problem.time.whole
-    found = (
-        node
-        for node in with_factors(problem.sets())
-        if isinstance(node, Domain) and node.axes == {time}
-    )
-    return sorted(found, key=lambda d: d.name)
+    time = problem.time
+    found = (node for node in problem.sets_with_factors() if node.is_domain_of(time))
+    return sorted(found, key=lambda d: d.label)
 
 
 def _needs_lift(constraint: Constraint, time) -> bool:
-    held_on = frozenset()
-    if constraint.on is not None:
-        # A slice fixes the time, so the constraint already holds at one time only.
-        held_on = set_free_axes(constraint.on) | sliced_axes(constraint.on)
-    used = constraint.lhs.free_axes | constraint.rhs.free_axes
+    # A slice fixes the time, so the constraint already holds at one time only.
+    held_on = frozenset() if constraint.on is None else constraint.on.coordinates
+    used = constraint.lhs.free_coordinates | constraint.rhs.free_coordinates
     return time in used and time not in held_on
 
 
-def _lifted_set(on: SetNode | None, interval: Domain) -> SetNode:
+def _lifted_set(on: SetNode | None, interval: SetNode) -> SetNode:
     return interval if on is None else Product((on, interval))
 
 
@@ -77,7 +61,7 @@ def _lift(problem: Problem) -> Normalized:
     if problem.time is None:
         return Normalized(problem, problem.constraints, ())
 
-    time = problem.time.whole
+    time = problem.time
     todo = [c for c in problem.constraints if _needs_lift(c, time)]
     if not todo:
         return Normalized(problem, problem.constraints, ())
@@ -115,19 +99,11 @@ def _lift(problem: Problem) -> Normalized:
     return Normalized(rewritten, problem.constraints, tuple(diagnostics))
 
 
-def _expand_lap(expr: Expr) -> Expr:
-    if isinstance(expr, Apply) and expr.op is OPS.lap:
-        argument, axes = expr.args
-        return Apply(OPS.div, (Apply(OPS.grad, (argument, axes)), axes))
-    return expr
-
-
-def _is_zero(expr: Expr) -> bool:
-    return isinstance(expr, Const) and expr.value == 0 and expr.shape == ()
-
-
 def _residual(constraint: Constraint) -> Constraint:
-    if constraint.rel is Relation.COMPLEMENTARITY or _is_zero(constraint.rhs):
+    rhs = constraint.rhs
+    if constraint.rel is Relation.COMPLEMENTARITY or (
+        isinstance(rhs, Const) and rhs.is_zero
+    ):
         return constraint
     return replace(
         constraint,
@@ -136,17 +112,23 @@ def _residual(constraint: Constraint) -> Constraint:
     )
 
 
+def _expanded(expr: Expr) -> Expr:
+    """The node `expr` written with more basic operators (see `Expr.expanded`)."""
+    return expr.expanded()
+
+
 def _canonical(constraint: Constraint) -> Constraint:
     expanded = replace(
         constraint,
-        lhs=constraint.lhs.transform(_expand_lap),
-        rhs=constraint.rhs.transform(_expand_lap),
+        lhs=constraint.lhs.transform(_expanded),
+        rhs=constraint.rhs.transform(_expanded),
     )
     return _residual(expanded)
 
 
 def normalize(problem: Problem) -> Normalized:
-    """Lift constraints in time, expand the Laplacian and write residuals."""
+    """Lift constraints in time, expand operators such as the Laplacian and write
+    residuals."""
     lifted = _lift(problem)
     constraints = tuple(_canonical(c) for c in lifted.problem.constraints)
     if constraints == lifted.problem.constraints:

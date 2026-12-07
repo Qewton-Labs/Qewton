@@ -4,11 +4,9 @@
 import pytest
 
 from qewton.config.variables import Variable
-from qewton.equations.geometry.coordinates import TimeVariable, check_coordinate
-from qewton.geometries.base import Geometry
-from qewton.geometries.continuous.domains_1d.interval import Interval as IntervalGeometry
-from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
-from qewton.equations.geometry.sets import (
+from qewton.equations.geometry import (
+    TimeVariable,
+    check_coordinate,
     Boundary,
     Domain,
     Interface,
@@ -16,17 +14,12 @@ from qewton.equations.geometry.sets import (
     Partition,
     Product,
     Slice,
-    boundary_of,
-    depends_on,
-    factors,
-    is_subset,
-    lies_on_boundary,
     domain,
-    set_free_axes,
-    sliced_axes,
-    spatial_domain,
     with_factors,
 )
+from qewton.geometries.base import Geometry
+from qewton.geometries.continuous.domains_1d.interval import Interval as IntervalGeometry
+from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
 
 x = Variable("x", dim=2)
 t = TimeVariable()
@@ -57,25 +50,25 @@ class TestCoordinates:
 
 class TestSetStructure:
     def test_domain_lives_in_its_ambient_coordinate(self):
-        assert Omega.axes == frozenset({x})
+        assert Omega.coordinates == frozenset({x})
         assert Omega.codim == 0
 
-    def test_boundary_keeps_axes_and_adds_one_to_codim(self):
-        assert dO.axes == frozenset({x})
+    def test_boundary_keeps_coordinates_and_adds_one_to_codim(self):
+        assert dO.coordinates == frozenset({x})
         assert dO.codim == 1
 
-    def test_part_takes_axes_and_codim_of_its_set(self):
-        assert Gamma_D.axes == dO.axes
+    def test_part_takes_coordinates_and_codim_of_its_set(self):
+        assert Gamma_D.coordinates == dO.coordinates
         assert Gamma_D.codim == 1
 
-    def test_product_unions_axes_and_adds_codim(self):
+    def test_product_unions_coordinates_and_adds_codim(self):
         space_time = Product((Omega, Interval))
-        assert space_time.axes == frozenset({x, t})
+        assert space_time.coordinates == frozenset({x, t})
         assert space_time.codim == 0
 
     def test_slice_drops_one_dimension(self):
         initial = Product((Omega, Slice(t, 0.0)))
-        assert initial.axes == frozenset({x, t})
+        assert initial.coordinates == frozenset({x, t})
         assert initial.codim == 1
 
     def test_product_rejects_shared_coordinates(self):
@@ -108,40 +101,40 @@ class TestEquality:
 
 class TestIsSubset:
     def test_a_set_is_a_subset_of_itself(self):
-        assert is_subset(dO, dO)
+        assert dO.is_subset_of(dO)
 
     def test_part_is_a_subset_of_the_boundary_it_belongs_to(self):
-        assert is_subset(Gamma_D, dO)
+        assert Gamma_D.is_subset_of(dO)
 
     def test_nested_part_is_a_subset_of_the_outer_set(self):
-        assert is_subset(Part("inner", Gamma_D), dO)
+        assert Part("inner", Gamma_D).is_subset_of(dO)
 
     def test_boundary_is_not_inside_the_open_domain(self):
-        assert not is_subset(dO, Omega)
-        assert not is_subset(Gamma_D, Omega)
+        assert not dO.is_subset_of(Omega)
+        assert not Gamma_D.is_subset_of(Omega)
 
     def test_different_parts_are_not_subsets_of_each_other(self):
-        assert not is_subset(Gamma_D, Gamma_N)
+        assert not Gamma_D.is_subset_of(Gamma_N)
 
     def test_slice_lies_in_its_coordinate_domain(self):
-        assert is_subset(Slice(t, 0.0), Interval)
-        assert not is_subset(Slice(t, 0.0), Omega)
+        assert Slice(t, 0.0).is_subset_of(Interval)
+        assert not Slice(t, 0.0).is_subset_of(Omega)
 
     def test_product_is_a_subset_factorwise_in_any_order(self):
-        assert is_subset(Product((Interval, Omega)), Product((Omega, Interval)))
+        assert Product((Interval, Omega)).is_subset_of(Product((Omega, Interval)))
 
     def test_initial_slice_is_a_subset_of_space_time(self):
         initial = Product((Omega, Slice(t, 0.0)))
         space_time = Product((Omega, Interval))
-        assert is_subset(initial, space_time)
-        assert not is_subset(space_time, initial)
+        assert initial.is_subset_of(space_time)
+        assert not space_time.is_subset_of(initial)
 
 
 class TestDomainGeometry:
     def test_coordinate_comes_from_the_geometry(self):
         with_geometry = Domain("Omega", geometry=unit_square)
         assert with_geometry.ambient == x
-        assert with_geometry.axes == frozenset({x})
+        assert with_geometry.coordinates == frozenset({x})
 
     def test_geometry_is_not_part_of_equality_or_hash(self):
         other = Rectangle(Variable("x", dim=2), origin=(0.0, 0.0), width=2.0, height=1.0)
@@ -180,7 +173,7 @@ class TestDomainOfAGeometry:
         time = IntervalGeometry(t, 0.0, 1.0, name="I")
         space_time = domain(square * time)
         assert space_time == Product((Omega, Interval))
-        assert space_time.axes == frozenset({x, t})
+        assert space_time.coordinates == frozenset({x, t})
 
     def test_product_rejects_a_name(self):
         with pytest.raises(ValueError, match="no name of its own"):
@@ -224,27 +217,30 @@ class TestSetQueries:
 
     def test_a_lifted_condition_knows_its_boundary_and_its_spatial_part(self):
         lifted = Product(Gamma_D, Interval)
-        assert factors(lifted) == (Gamma_D, Interval)
-        assert factors(Omega) == (Omega,) and factors(None) == ()
+        assert lifted.factors == (Gamma_D, Interval)
+        assert Omega.factors == (Omega,)
         assert with_factors([lifted, Omega]) == (lifted, Gamma_D, Interval, Omega)
-        assert boundary_of(lifted) == dO and boundary_of(Omega) is None
-        assert spatial_domain(lifted, t) == Gamma_D
-        assert lies_on_boundary(Gamma_D) and not lies_on_boundary(Part("S", Omega))
+        assert lifted.containing_boundary == dO and Omega.containing_boundary is None
+        assert lifted.spatial_factor(t) == Gamma_D
+        assert lifted.factor_along(t) == Interval
+        assert Gamma_D.on_boundary and not Part("S", Omega).on_boundary
+        assert Part("S", Gamma_D).whole == dO and Omega.whole == Omega
 
     def test_a_slice_fixes_its_coordinate(self):
         initial = Product(Omega, Slice(t, 0.0))
-        assert sliced_axes(initial) == {t}
-        assert set_free_axes(initial) == {x}
-        assert sliced_axes(Gamma_D) == frozenset()
+        assert initial.sliced_coordinates == {t}
+        assert initial.free_coordinates == {x}
+        assert Gamma_D.sliced_coordinates == frozenset()
+        assert initial.ordered_coordinates == (x, t)
 
     def test_a_set_moves_with_what_it_is_built_from_and_with_its_siblings(self):
         partitions = (Partition(dO, (Gamma_D, Gamma_N)),)
-        assert depends_on(Product(Gamma_D, Interval), Omega)
-        assert depends_on(Gamma_N, Gamma_D, partitions)
-        assert not depends_on(Gamma_N, Gamma_D)
-        assert not depends_on(dO, Gamma_D, partitions)
+        assert Product(Gamma_D, Interval).depends_on(Omega)
+        assert Gamma_N.depends_on(Gamma_D, partitions)
+        assert not Gamma_N.depends_on(Gamma_D)
+        assert not dO.depends_on(Gamma_D, partitions)
 
     def test_an_interface_moves_with_its_subdomains(self):
         left, right = Part("L", Omega), Part("R", Omega)
-        assert depends_on(Interface(left, right), Omega)
-        assert depends_on(Interface(left, right), right)
+        assert Interface(left, right).depends_on(Omega)
+        assert Interface(left, right).depends_on(right)

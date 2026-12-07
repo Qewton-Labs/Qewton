@@ -37,10 +37,9 @@ from qewton.equations import (
     shift,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import ConditionKind, CountScope
-from qewton.equations.analysis.classification.equations import PdeType
+from qewton.equations.analysis import ConditionKind, CountScope, PdeType
 from qewton.equations.diagnostics import Severity
-from qewton.equations.expr.ops import Linearity
+from qewton.equations.expr import Linearity
 
 DIRICHLET, NEUMANN, ROBIN = (
     ConditionKind.DIRICHLET,

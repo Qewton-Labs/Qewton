@@ -47,8 +47,7 @@ from qewton.equations import (
     tr,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import ConditionKind
-from qewton.equations.analysis.classification.equations import PdeType
+from qewton.equations.analysis import ConditionKind, PdeType
 from qewton.equations.diagnostics import Severity
 
 NOT_COMPILED = "Inequalities are not compiled yet."
@@ -562,7 +561,7 @@ class TestAmericanOption:
         ctx, _ = analyse(problem, w)
         assert counts(ctx)["w, order 0"] == expected
         have, need = expected
-        assert f"On w, order 0: {have} given, {need} needed." in messages(
+        assert f"On w, order 0: {have} given, {need} needed for w." in messages(
             ctx.classification.diagnostics, Severity.WARNING
         )
 

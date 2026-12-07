@@ -15,7 +15,7 @@ fact:
             yield self.feature(GridFeature.CELLS, 64, "a 8 × 8 grid")
 
 Defining the class registers it in `FeatureExtractor.registry` under its class name
-(see `qewton.equations.registry.Registered`): re-running the definition replaces it,
+(see `qewton.config.Registered`): re-running the definition replaces it,
 and a subclass of a registered extractor replaces that one, so a built-in extractor
 is extended by subclassing it and adding names to `produces`. `register=False` keeps
 a class out of the registry. Extractors run in the order they were registered.
@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from typing import ClassVar
 
-from qewton.equations.registry import Registered
+from qewton.config import Registered
 from qewton.fingerprint.features.feature import Feature, FeatureError, FeatureKind
 from qewton.fingerprint.features.names import FeatureName
 from qewton.fingerprint.features.source import FingerprintSource, Needs

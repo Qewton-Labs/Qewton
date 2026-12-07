@@ -17,8 +17,7 @@ from qewton.equations import (
     lap,
     learn,
 )
-from qewton.equations.analysis.structure.batching import BatchMode
-from qewton.equations.analysis.training import TrainingMode
+from qewton.equations.analysis import BatchMode, TrainingMode
 
 x = Variable("x", dim=2)
 Omega = Domain("Omega", ambient=x)

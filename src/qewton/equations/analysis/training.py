@@ -14,9 +14,8 @@ from __future__ import annotations
 from enum import Enum
 
 from qewton.equations.analysis.prepare.signatures import Signatures
-from qewton.equations.expr.leaves import FunctionSymbol
-from qewton.equations.geometry.sets import is_subset
-from qewton.equations.model.task import Task
+from qewton.equations.expr import FunctionSymbol
+from qewton.equations.model import Task
 
 
 class TrainingMode(Enum):
@@ -30,7 +29,7 @@ def _covered(task: Task, table: Signatures, symbol: FunctionSymbol) -> bool:
     if data.on is None:
         return True
     # Without equations the function is evaluated nowhere: the data covers it.
-    return all(is_subset(s, data.on) for s in table[symbol].bulk)
+    return all(s.is_subset_of(data.on) for s in table[symbol].bulk)
 
 
 def build_training_modes(

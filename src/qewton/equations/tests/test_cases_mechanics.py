@@ -22,6 +22,7 @@ from functools import cached_property
 import numpy as np
 import pytest
 
+from qewton.geometries.discrete.point_cloud import PointCloud
 from qewton.config.variables import Variable
 from qewton.equations import (
     TimeVariable,
@@ -51,11 +52,9 @@ from qewton.equations import (
     transpose,
     weak_form,
 )
-from qewton.equations.analysis.classification.conditions import ConditionKind, CountScope
-from qewton.equations.analysis.classification.equations import PdeType
-from qewton.equations.analysis.structure.batching import BatchMode
+from qewton.equations.analysis import ConditionKind, CountScope, PdeType, BatchMode
 from qewton.equations.diagnostics import Severity
-from qewton.equations.expr.ops import Linearity
+from qewton.equations.expr import Linearity
 
 DIRICHLET, NEUMANN, ROBIN, INITIAL = (
     ConditionKind.DIRICHLET,
@@ -613,7 +612,12 @@ def test_lame_parameters_as_a_batch(dim):
     problem = body.problem(body.balance(), body.clamp(body.boundary))
     roles = {
         "varying": {body.mu: np.ones(4), body.lam: np.ones(4)},
-        "fixed": {body.f: 1.0, body.omega: object()},
+        "fixed": {
+            body.f: 1.0,
+            body.omega: PointCloud(
+                body.omega.ambient, np.random.rand(4, body.omega.ambient.dim)
+            ),
+        },
     }
     task = problem.task(unknown=[body.u], **roles)
     batching = AnalysisContext(task).batching
@@ -622,7 +626,7 @@ def test_lame_parameters_as_a_batch(dim):
     for entry in modes.values():
         assert entry.mode is BatchMode.OPERATOR_AFFINE
         assert entry.reaches == (body.u,)
-        assert entry.constraints == (0,)
+        assert entry.constraint_indices == (0,)
     weak = weak_form(task)
     body.v = weak.tests[body.u]
     assert form(weak) == Counter(body.bulk_terms())
@@ -649,7 +653,13 @@ def test_engineering_constants_as_a_batch(varying, mode):
     task = problem.task(
         unknown=[body.u],
         varying={symbol: value},
-        fixed={other: other_value, body.f: 1.0, body.omega: object()},
+        fixed={
+            other: other_value,
+            body.f: 1.0,
+            body.omega: PointCloud(
+                body.omega.ambient, np.random.rand(4, body.omega.ambient.dim)
+            ),
+        },
     )
     (entry,) = AnalysisContext(task).batching.entries
     assert entry.owner == symbol

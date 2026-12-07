@@ -12,10 +12,10 @@ from qewton.equations import (
     grad,
     lap,
 )
-from qewton.equations.model.shapes import infer_shapes
-from qewton.equations.analysis.context import AnalysisContext
-from qewton.equations.expr.ops import ShapeError
-from qewton.equations.printing.text import pretty
+from qewton.equations.model import infer_shapes
+from qewton.equations.analysis import AnalysisContext
+from qewton.equations.expr import ShapeError
+from qewton.equations.printing import pretty
 
 x = Variable("x", dim=2)
 t = TimeVariable()
@@ -87,7 +87,7 @@ class TestShape:
 
 class TestAxes:
     def test_axes_of_the_operand(self):
-        assert v[0].free_axes == frozenset({x})
+        assert v[0].free_coordinates == frozenset({x})
 
 
 class TestPrinting:

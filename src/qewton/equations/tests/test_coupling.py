@@ -1,5 +1,5 @@
 from qewton.equations import Domain, Eq, FunctionSymbol, Problem, Variable
-from qewton.equations.analysis.context import AnalysisContext
+from qewton.equations.analysis import AnalysisContext
 from qewton.equations.fixtures import poisson, stokes
 
 
@@ -26,7 +26,7 @@ def test_vector_equations_connect_conservatively_to_unknown_components():
     problem = stokes()
     task = problem.task(unknown=[_named(problem, "u"), _named(problem, "p")])
     graph = AnalysisContext(task).coupling
-    momentum_edges = [edge for edge in graph.edges if edge[0].constraint == 0]
+    momentum_edges = [edge for edge in graph.edges if edge[0].constraint_index == 0]
 
     assert len(momentum_edges) == 6
     assert {equation.component for equation, _ in momentum_edges} == {0, 1}

@@ -100,7 +100,11 @@ def _merge_middles(xs: list, ys: list, equation: tuple) -> None:
             f"[{', '.join(map(str, xs))}] and [{', '.join(map(str, ys))}] do not match."
         )
     candidates = _alignments(xs, ys)
-    alignments = None if candidates is None else _preferred([a for a in candidates if _consistent(a)])
+    alignments = (
+        None
+        if candidates is None
+        else _preferred([a for a in candidates if _consistent(a)])
+    )
     if alignments == []:
         raise DataConfigMismatchError(
             f"[{', '.join(map(str, xs))}] and [{', '.join(map(str, ys))}] can not be aligned."

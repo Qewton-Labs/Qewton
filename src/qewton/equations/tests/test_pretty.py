@@ -1,21 +1,19 @@
 import pytest
 
 from qewton.config.variables import Variable
-from qewton.equations.model.constraints import Eq
+from qewton.equations.model import Eq, Problem
 from qewton.equations.expr import api
-from qewton.equations.expr.leaves import Const, Coord, FunctionSymbol, Normal
-from qewton.equations.expr.wrappers import Restrict
-from qewton.equations.geometry.sets import (
+from qewton.equations.expr import Const, Coord, FunctionSymbol, Normal, Restrict
+from qewton.equations.geometry import (
     Boundary,
     Domain,
     Part,
     Partition,
     Product,
     Slice,
+    TimeVariable,
 )
-from qewton.equations.model.problem import Problem
-from qewton.equations.printing.text import pretty
-from qewton.equations.geometry.coordinates import TimeVariable
+from qewton.equations.printing import pretty
 
 x = Variable("x", dim=2)
 t = TimeVariable()
