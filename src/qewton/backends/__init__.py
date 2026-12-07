@@ -12,6 +12,7 @@ from .selection import (
     registered_backends,
     set_backend,
     set_float32_precision,
+    set_seed,
     use_backend,
 )
 

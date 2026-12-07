@@ -72,6 +72,9 @@ def backend_or_in_use(backend: type[Backend] | None) -> type[Backend]:
 
 _registered: list[type[ComputingBackend]] = []
 _float32_precision = Float32Precision.FULL
+#: The seed of `set_seed` (None until set) and whether it is portable.
+_seed: int | None = None
+_portable = False
 
 
 def register_backend(backend: type[ComputingBackend]) -> None:
@@ -80,6 +83,31 @@ def register_backend(backend: type[ComputingBackend]) -> None:
     if backend not in _registered:
         _registered.append(backend)
     backend.apply_float32_precision(_float32_precision)
+    if _seed is not None:
+        _seed_backend(backend)
+
+
+def set_seed(seed: int, portable: bool = False) -> None:
+    """Seeds the random numbers of every backend (also of those imported
+    later).
+
+    Args:
+        seed: The seed of each backend's global generator.
+        portable: Whether every backend draws the same numbers for the same
+            seed (`PortableRandom`): slower, meant for comparing backends.
+            False (default) leaves each backend its own generator.
+    """
+    global _seed, _portable
+    _seed, _portable = seed, portable
+    for backend in _registered:
+        _seed_backend(backend)
+
+
+def _seed_backend(backend: type[ComputingBackend]) -> None:
+    from qewton.backends.portable_random import PortableRandom
+
+    backend.random.portable = PortableRandom(backend, _seed) if _portable else None
+    backend.random.set_seed(_seed)
 
 
 #: Every backend of Qewton by name, as `module:Class`.

@@ -1,11 +1,14 @@
 import contextlib
 from abc import abstractmethod
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import numpy as np
 
 from qewton.backends.base import Backend, TensorType
 from qewton.config.devices import Device, cpu
+
+if TYPE_CHECKING:
+    from qewton.backends.portable_random import PortableRandom
 
 
 class RandomBackend(Backend[TensorType], protocol=True):
@@ -16,182 +19,260 @@ class RandomBackend(Backend[TensorType], protocol=True):
     Draws come from the backend's global generator (`set_seed`), or inside
     `keyed(key)` from `key`: the same key gives the same draws, whatever
     was drawn before (keys of the backend: `key`, `split`, `fold_in`). The
-    same key gives different numbers in different backends.
+    same key gives different numbers in different backends, except in
+    portable mode (`qewton.backends.set_seed(seed, portable=True)`), where
+    every method draws from a `PortableRandom` instead of the backend's
+    own implementation (the methods starting with `_`).
     """
 
-    @staticmethod
-    @abstractmethod
-    def set_seed(seed: int):
-        """Sets the seed for the random number generator."""
+    #: The generator of portable mode while it is on, else None.
+    portable: ClassVar["PortableRandom | None"] = None
+
+    @classmethod
+    def set_seed(cls, seed: int) -> None:
+        """Sets the seed of the global generator (and of the portable one
+        in portable mode)."""
+        cls._set_seed(seed)
+        if cls.portable is not None:
+            cls.portable.set_seed(seed)
 
     @staticmethod
     @abstractmethod
-    def key(seed: int | None = None) -> Any:
+    def _set_seed(seed: int) -> None:
+        """Sets the seed of the backend's own global generator."""
+
+    @classmethod
+    def key(cls, seed: int | None = None) -> Any:
         """A key from `seed`; None draws the key from the global generator
         (so `set_seed` determines it)."""
+        if cls.portable is not None:
+            return cls.portable.key(seed)
+        return cls._key(seed)
 
     @staticmethod
     @abstractmethod
-    def split(key: Any, n: int = 2) -> tuple:
+    def _key(seed: int | None = None) -> Any:
+        """`key` of the backend."""
+
+    @classmethod
+    def split(cls, key: Any, n: int = 2) -> tuple:
         """`n` new keys from `key`, independent of each other and of it."""
+        if cls.portable is not None:
+            return cls.portable.split(key, n)
+        return cls._split(key, n)
 
     @staticmethod
     @abstractmethod
-    def fold_in(key: Any, data: int) -> Any:
+    def _split(key: Any, n: int = 2) -> tuple:
+        """`split` of the backend."""
+
+    @classmethod
+    def fold_in(cls, key: Any, data: int) -> Any:
         """A new key from `key` and an integer of 32 bits (e.g. a step or
         the number of a node)."""
+        if cls.portable is not None:
+            return cls.portable.fold_in(key, data)
+        return cls._fold_in(key, data)
 
     @staticmethod
     @abstractmethod
-    def keyed(key: Any) -> contextlib.AbstractContextManager:
+    def _fold_in(key: Any, data: int) -> Any:
+        """`fold_in` of the backend."""
+
+    @classmethod
+    def keyed(cls, key: Any) -> contextlib.AbstractContextManager:
         """The context in which the draws of this backend come from `key`,
         one after the other, instead of the global generator, which stays
         as it is. Usable inside compiled functions where the key is a
         value of the backend (JAX, TF)."""
+        if cls.portable is not None:
+            return cls.portable.keyed(key)
+        return cls._keyed(key)
 
     @staticmethod
     @abstractmethod
-    def normal(
-        shape: Any,
-        mean: float = 0.0,
-        std: float = 1.0,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _keyed(key: Any) -> contextlib.AbstractContextManager:
+        """`keyed` of the backend."""
+
+    @classmethod
+    def normal(cls, shape: Any, mean: float = 0.0, std: float = 1.0, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a normal (Gaussian) distribution."""
+        if cls.portable is not None:
+            return cls.portable.normal(shape, mean, std, dtype, device)
+        return cls._normal(shape, mean, std, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def standard_normal(
-        shape: Any, dtype: Any = None, device: Device | str = cpu
-    ) -> TensorType:
+    def _normal(shape: Any, mean: float = 0.0, std: float = 1.0, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`normal` of the backend."""
+
+    @classmethod
+    def standard_normal(cls, shape: Any, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a standard normal distribution (mean=0, std=1)."""
+        if cls.portable is not None:
+            return cls.portable.standard_normal(shape, dtype, device)
+        return cls._standard_normal(shape, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def uniform(
-        shape: Any,
-        low: float = 0.0,
-        high: float = 1.0,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _standard_normal(shape: Any, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`standard_normal` of the backend."""
+
+    @classmethod
+    def uniform(cls, shape: Any, low: float = 0.0, high: float = 1.0, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a uniform distribution over [low, high)."""
+        if cls.portable is not None:
+            return cls.portable.uniform(shape, low, high, dtype, device)
+        return cls._uniform(shape, low, high, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def randint(
-        low: int,
-        high: Optional[int] = None,
-        shape: Any = None,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _uniform(shape: Any, low: float = 0.0, high: float = 1.0, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`uniform` of the backend."""
+
+    @classmethod
+    def randint(cls, low: int, high: Optional[int] = None, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a discrete uniform distribution over [low, high)."""
+        if cls.portable is not None:
+            return cls.portable.randint(low, high, shape, dtype, device)
+        return cls._randint(low, high, shape, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def choice(
-        a: Any,
-        shape: Any = None,
-        replace: bool = True,
-        p: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _randint(low: int, high: Optional[int] = None, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`randint` of the backend."""
+
+    @classmethod
+    def choice(cls, a: Any, shape: Any = None, replace: bool = True, p: Any = None, device: Device | str = cpu) -> TensorType:
         """Generates a random sample from a given 1-D array or integer."""
+        if cls.portable is not None:
+            return cls.portable.choice(a, shape, replace, p, device)
+        return cls._choice(a, shape, replace, p, device)
 
     @staticmethod
     @abstractmethod
-    def permutation(x: Any, device: Device | str = cpu) -> TensorType:
+    def _choice(a: Any, shape: Any = None, replace: bool = True, p: Any = None, device: Device | str = cpu) -> TensorType:
+        """`choice` of the backend."""
+
+    @classmethod
+    def permutation(cls, x: Any, device: Device | str = cpu) -> TensorType:
         """Randomly permute a sequence, or return a permuted range."""
+        if cls.portable is not None:
+            return cls.portable.permutation(x, device)
+        return cls._permutation(x, device)
 
     @staticmethod
     @abstractmethod
-    def exponential(
-        shape: Any, scale: float = 1.0, dtype: Any = None, device: Device | str = cpu
-    ) -> TensorType:
+    def _permutation(x: Any, device: Device | str = cpu) -> TensorType:
+        """`permutation` of the backend."""
+
+    @classmethod
+    def exponential(cls, shape: Any, scale: float = 1.0, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from an exponential distribution."""
+        if cls.portable is not None:
+            return cls.portable.exponential(shape, scale, dtype, device)
+        return cls._exponential(shape, scale, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def multivariate_normal(
-        mean: Any,
-        cov: Any,
-        shape: Any = None,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _exponential(shape: Any, scale: float = 1.0, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`exponential` of the backend."""
+
+    @classmethod
+    def multivariate_normal(cls, mean: Any, cov: Any, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a multivariate normal distribution."""
+        if cls.portable is not None:
+            return cls.portable.multivariate_normal(mean, cov, shape, dtype, device)
+        return cls._multivariate_normal(mean, cov, shape, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def shuffle(x: Any, axis: int = 0) -> TensorType:
-        """Modify a sequence in-place by shuffling its contents."""
+    def _multivariate_normal(mean: Any, cov: Any, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`multivariate_normal` of the backend."""
+
+    @classmethod
+    def shuffle(cls, x: Any, axis: int = 0) -> TensorType:
+        """`x` with its entries along `axis` in random order."""
+        if cls.portable is not None:
+            return cls.portable.shuffle(x, axis)
+        return cls._shuffle(x, axis)
 
     @staticmethod
     @abstractmethod
-    def binomial(
-        n: int | Any,
-        p: float | Any,
-        shape: Any = None,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _shuffle(x: Any, axis: int = 0) -> TensorType:
+        """`shuffle` of the backend."""
+
+    @classmethod
+    def binomial(cls, n: int | Any, p: float | Any, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a binomial distribution."""
+        if cls.portable is not None:
+            return cls.portable.binomial(n, p, shape, dtype, device)
+        return cls._binomial(n, p, shape, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def poisson(
-        lam: float | Any,
-        shape: Any = None,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _binomial(n: int | Any, p: float | Any, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`binomial` of the backend."""
+
+    @classmethod
+    def poisson(cls, lam: float | Any, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a Poisson distribution."""
+        if cls.portable is not None:
+            return cls.portable.poisson(lam, shape, dtype, device)
+        return cls._poisson(lam, shape, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def gamma(
-        shape_param: float | Any,
-        scale: float | Any = 1.0,
-        shape: Any = None,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _poisson(lam: float | Any, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`poisson` of the backend."""
+
+    @classmethod
+    def gamma(cls, shape_param: float | Any, scale: float | Any = 1.0, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a Gamma distribution."""
+        if cls.portable is not None:
+            return cls.portable.gamma(shape_param, scale, shape, dtype, device)
+        return cls._gamma(shape_param, scale, shape, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def beta(
-        a: float | Any,
-        b: float | Any,
-        shape: Any = None,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _gamma(shape_param: float | Any, scale: float | Any = 1.0, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`gamma` of the backend."""
+
+    @classmethod
+    def beta(cls, a: float | Any, b: float | Any, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a Beta distribution."""
+        if cls.portable is not None:
+            return cls.portable.beta(a, b, shape, dtype, device)
+        return cls._beta(a, b, shape, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def lognormal(
-        mean: float = 0.0,
-        sigma: float = 1.0,
-        shape: Any = None,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _beta(a: float | Any, b: float | Any, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`beta` of the backend."""
+
+    @classmethod
+    def lognormal(cls, mean: float = 0.0, sigma: float = 1.0, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a log-normal distribution."""
+        if cls.portable is not None:
+            return cls.portable.lognormal(mean, sigma, shape, dtype, device)
+        return cls._lognormal(mean, sigma, shape, dtype, device)
 
     @staticmethod
     @abstractmethod
-    def gumbel(
-        loc: float = 0.0,
-        scale: float = 1.0,
-        shape: Any = None,
-        dtype: Any = None,
-        device: Device | str = cpu,
-    ) -> TensorType:
+    def _lognormal(mean: float = 0.0, sigma: float = 1.0, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`lognormal` of the backend."""
+
+    @classmethod
+    def gumbel(cls, loc: float = 0.0, scale: float = 1.0, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a Gumbel distribution."""
+        if cls.portable is not None:
+            return cls.portable.gumbel(loc, scale, shape, dtype, device)
+        return cls._gumbel(loc, scale, shape, dtype, device)
+
+    @staticmethod
+    @abstractmethod
+    def _gumbel(loc: float = 0.0, scale: float = 1.0, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+        """`gumbel` of the backend."""
 
 
 class HostKeys:

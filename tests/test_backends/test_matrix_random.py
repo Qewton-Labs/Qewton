@@ -1,11 +1,12 @@
-"""Test matrix of random numbers: distribution × check × backend.
+"""Test matrix of random numbers: distribution × check × mode × backend.
 
 Samples are drawn after `set_seed(0)`, so every check is deterministic.
 Checks: shape, default dtype (Float32 for real values, Int64 for integers),
 device, the requested dtype, the support of the distribution, its mean
 and variance within a statistical tolerance, and reproducibility after
-`set_seed`. Portable mode (the same numbers in every backend) is planned
-(PLAN D11) and a strict xfail until then.
+`set_seed`. Modes: each backend's own generator, and portable mode, in
+which every backend draws the same numbers (PLAN D11) and distributions
+sampled by rejection are not available.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import pytest
 import torch
 from backend_registry import BACKEND_PARAMS
 
+from qewton.backends import set_seed
 from qewton.config import dtypes as qd
 from qewton.config.devices import cpu, cuda
 
@@ -78,6 +80,17 @@ DISTRIBUTIONS = {
 
 CHECKS = ["shape", "default_dtype", "dtype", "device", "support", "moments", "seed"]
 
+#: Distributions portable mode does not draw (sampled by rejection).
+NOT_PORTABLE = {"binomial", "poisson", "gamma", "beta"}
+
+
+@pytest.fixture(params=["native", "portable"])
+def mode(request):
+    """The mode of every backend's random numbers during a test."""
+    set_seed(0, portable=request.param == "portable")
+    yield request.param
+    set_seed(0, portable=False)
+
 
 def _sample(backend, name, **options):
     backend.random.set_seed(0)
@@ -94,7 +107,9 @@ KNOWN_DEFECTS_OTHER: dict[tuple[str, str], str] = {}
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
 @pytest.mark.parametrize("check", CHECKS)
 @pytest.mark.parametrize("name", list(DISTRIBUTIONS))
-def test_distribution(backend, name, check, request):
+def test_distribution(backend, name, check, mode, request):
+    if mode == "portable" and name in NOT_PORTABLE:
+        pytest.skip("not drawn in portable mode (test_portable_mode_refuses_rejection_sampling)")
     reason = KNOWN_DEFECTS.get((backend.__name__, name, check))
     if reason is not None:
         request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
@@ -129,7 +144,7 @@ def test_distribution(backend, name, check, request):
 
 
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
-def test_permutation(backend, request):
+def test_permutation(backend, mode, request):
     reason = KNOWN_DEFECTS_OTHER.get((backend.__name__, "permutation"))
     if reason is not None:
         request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
@@ -142,7 +157,7 @@ def test_permutation(backend, request):
 
 
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
-def test_shuffle_returns_the_shuffled_tensor(backend, request):
+def test_shuffle_returns_the_shuffled_tensor(backend, mode, request):
     """Tensors of JAX and TF cannot change, so shuffle returns its result."""
     reason = KNOWN_DEFECTS_OTHER.get((backend.__name__, "shuffle"))
     if reason is not None:
@@ -153,15 +168,34 @@ def test_shuffle_returns_the_shuffled_tensor(backend, request):
     assert sorted(map(tuple, shuffled)) == sorted(map(tuple, np.arange(12.0).reshape(6, 2)))
 
 
-@pytest.mark.parametrize("name", list(DISTRIBUTIONS))
+def _installed():
+    return [b.values[0] for b in BACKEND_PARAMS if b.values[0] is not None]
+
+
+@pytest.mark.parametrize("name", sorted(set(DISTRIBUTIONS) - NOT_PORTABLE))
 def test_portable_mode_draws_the_same_numbers_in_every_backend(name):
-    installed = [b.values[0] for b in BACKEND_PARAMS if b.values[0] is not None]
-    samples = []
-    for backend in installed:
-        try:
-            backend.random.set_seed(0, portable=True)
-        except TypeError:
-            pytest.xfail("portable mode not implemented yet (PLAN D11)")
-        samples.append(np.asarray(backend.to_numpy(DISTRIBUTIONS[name].draw(backend.random, 1000))))
+    set_seed(0, portable=True)
+    try:
+        samples = [np.asarray(b.to_numpy(DISTRIBUTIONS[name].draw(b.random, 1000))) for b in _installed()]
+        with_key = []
+        for backend in _installed():
+            random = backend.random
+            with random.keyed(random.fold_in(random.key(5), 3)):
+                with_key.append(np.asarray(backend.to_numpy(DISTRIBUTIONS[name].draw(random, 100))))
+    finally:
+        set_seed(0, portable=False)
     for other in samples[1:]:
         np.testing.assert_array_equal(other, samples[0])
+    for other in with_key[1:]:
+        np.testing.assert_array_equal(other, with_key[0])
+
+
+@pytest.mark.parametrize("name", sorted(NOT_PORTABLE))
+def test_portable_mode_refuses_rejection_sampling(name):
+    set_seed(0, portable=True)
+    try:
+        for backend in _installed():
+            with pytest.raises(ValueError, match="Portable mode"):
+                DISTRIBUTIONS[name].draw(backend.random, 10)
+    finally:
+        set_seed(0, portable=False)

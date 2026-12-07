@@ -69,45 +69,45 @@ class JaxRandomBackend(RandomBackend[jax.Array]):
     """Random numbers from `jax.random`, drawn with the keys of `KEYS`."""
 
     @staticmethod
-    def set_seed(seed: int):
+    def _set_seed(seed: int):
         KEYS.seed(seed)
 
     @staticmethod
-    def key(seed: int | None = None) -> jax.Array:
+    def _key(seed: int | None = None) -> jax.Array:
         return KEYS.next() if seed is None else jax.random.key(seed)
 
     @staticmethod
-    def split(key: jax.Array, n: int = 2) -> tuple:
+    def _split(key: jax.Array, n: int = 2) -> tuple:
         return tuple(jax.random.split(key, n))
 
     @staticmethod
-    def fold_in(key: jax.Array, data: int) -> jax.Array:
+    def _fold_in(key: jax.Array, data: int) -> jax.Array:
         return jax.random.fold_in(key, data)
 
     @staticmethod
-    def keyed(key: jax.Array):
+    def _keyed(key: jax.Array):
         return KEYS.starting_at(key)
 
     @staticmethod
-    def normal(shape: Any, mean: float = 0.0, std: float = 1.0, dtype: Any = None,
+    def _normal(shape: Any, mean: float = 0.0, std: float = 1.0, dtype: Any = None,
                device: Device | str = cpu) -> jax.Array:
         with _on(device):
             dtype = _float(dtype)
             return (mean + std * jax.random.normal(_key(), _shape(shape), dtype)).astype(dtype)
 
     @staticmethod
-    def standard_normal(shape: Any, dtype: Any = None, device: Device | str = cpu) -> jax.Array:
+    def _standard_normal(shape: Any, dtype: Any = None, device: Device | str = cpu) -> jax.Array:
         with _on(device):
             return jax.random.normal(_key(), _shape(shape), _float(dtype))
 
     @staticmethod
-    def uniform(shape: Any, low: float = 0.0, high: float = 1.0, dtype: Any = None,
+    def _uniform(shape: Any, low: float = 0.0, high: float = 1.0, dtype: Any = None,
                 device: Device | str = cpu) -> jax.Array:
         with _on(device):
             return jax.random.uniform(_key(), _shape(shape), _float(dtype), low, high)
 
     @staticmethod
-    def randint(low: int, high: Optional[int] = None, shape: Any = None, dtype: Any = None,
+    def _randint(low: int, high: Optional[int] = None, shape: Any = None, dtype: Any = None,
                 device: Device | str = cpu) -> jax.Array:
         if high is None:
             low, high = 0, low
@@ -117,7 +117,7 @@ class JaxRandomBackend(RandomBackend[jax.Array]):
                                       jnp.int64 if native is None else native)
 
     @staticmethod
-    def choice(a: Any, shape: Any = None, replace: bool = True, p: Any = None,
+    def _choice(a: Any, shape: Any = None, replace: bool = True, p: Any = None,
                device: Device | str = cpu) -> jax.Array:
         target = get_jax_device(device)
         with _on(device):
@@ -127,19 +127,19 @@ class JaxRandomBackend(RandomBackend[jax.Array]):
             return jax.random.choice(_key(), a, _shape(shape), replace=replace, p=p)
 
     @staticmethod
-    def permutation(x: Any, device: Device | str = cpu) -> jax.Array:
+    def _permutation(x: Any, device: Device | str = cpu) -> jax.Array:
         with _on(device):
             return jax.random.permutation(_key(), x if isinstance(x, int) else jnp.asarray(x))
 
     @staticmethod
-    def exponential(shape: Any, scale: float = 1.0, dtype: Any = None,
+    def _exponential(shape: Any, scale: float = 1.0, dtype: Any = None,
                     device: Device | str = cpu) -> jax.Array:
         with _on(device):
             dtype = _float(dtype)
             return (scale * jax.random.exponential(_key(), _shape(shape), dtype)).astype(dtype)
 
     @staticmethod
-    def multivariate_normal(mean: Any, cov: Any, shape: Any = None, dtype: Any = None,
+    def _multivariate_normal(mean: Any, cov: Any, shape: Any = None, dtype: Any = None,
                             device: Device | str = cpu) -> jax.Array:
         with _on(device):
             dtype = _float(dtype)
@@ -147,12 +147,12 @@ class JaxRandomBackend(RandomBackend[jax.Array]):
             return jax.random.multivariate_normal(_key(), mean, cov, _shape(shape) or None, dtype)
 
     @staticmethod
-    def shuffle(x: Any, axis: int = 0) -> jax.Array:
+    def _shuffle(x: Any, axis: int = 0) -> jax.Array:
         with jax.default_device(*x.devices()):
             return jnp.take(x, jax.random.permutation(_key(), x.shape[axis]), axis=axis)
 
     @staticmethod
-    def binomial(n: int | Any, p: float | Any, shape: Any = None, dtype: Any = None,
+    def _binomial(n: int | Any, p: float | Any, shape: Any = None, dtype: Any = None,
                  device: Device | str = cpu) -> jax.Array:
         native = DTYPES.native(dtype)
         with _on(device):
@@ -160,7 +160,7 @@ class JaxRandomBackend(RandomBackend[jax.Array]):
             return samples.astype(jnp.int64 if native is None else native)
 
     @staticmethod
-    def poisson(lam: float | Any, shape: Any = None, dtype: Any = None,
+    def _poisson(lam: float | Any, shape: Any = None, dtype: Any = None,
                 device: Device | str = cpu) -> jax.Array:
         native = DTYPES.native(dtype)
         with _on(device):
@@ -168,7 +168,7 @@ class JaxRandomBackend(RandomBackend[jax.Array]):
             return samples.astype(jnp.int64 if native is None else native)
 
     @staticmethod
-    def gamma(shape_param: float | Any, scale: float | Any = 1.0, shape: Any = None,
+    def _gamma(shape_param: float | Any, scale: float | Any = 1.0, shape: Any = None,
               dtype: Any = None, device: Device | str = cpu) -> jax.Array:
         with _on(device):
             dtype = _float(dtype)
@@ -176,20 +176,20 @@ class JaxRandomBackend(RandomBackend[jax.Array]):
             return (scale * samples).astype(dtype)
 
     @staticmethod
-    def beta(a: float | Any, b: float | Any, shape: Any = None, dtype: Any = None,
+    def _beta(a: float | Any, b: float | Any, shape: Any = None, dtype: Any = None,
              device: Device | str = cpu) -> jax.Array:
         with _on(device):
             return jax.random.beta(_key(), a, b, _shape(shape) or None, _float(dtype))
 
     @staticmethod
-    def lognormal(mean: float = 0.0, sigma: float = 1.0, shape: Any = None, dtype: Any = None,
+    def _lognormal(mean: float = 0.0, sigma: float = 1.0, shape: Any = None, dtype: Any = None,
                   device: Device | str = cpu) -> jax.Array:
         with _on(device):
             dtype = _float(dtype)
             return jnp.exp(mean + sigma * jax.random.normal(_key(), _shape(shape), dtype)).astype(dtype)
 
     @staticmethod
-    def gumbel(loc: float = 0.0, scale: float = 1.0, shape: Any = None, dtype: Any = None,
+    def _gumbel(loc: float = 0.0, scale: float = 1.0, shape: Any = None, dtype: Any = None,
                device: Device | str = cpu) -> jax.Array:
         with _on(device):
             dtype = _float(dtype)

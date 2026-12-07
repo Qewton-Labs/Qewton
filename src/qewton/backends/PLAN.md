@@ -281,17 +281,30 @@ explicitly (`fold_in(key, rank)`).
   its seed is drawn from the backend's generator.
 - Tests: `tests/test_graphs/test_matrix_random_keys.py` (same seed, runs,
   compiled, independent nodes, replay, sampler, saving, `keyed`).
-- Open: evaluations within one optimization step (L-BFGS) run with keys
-  of their own, as with the global generator before; a key per step, and
-  distributed keys per rank, come with distributed training.
+- Open (W11d): evaluations within one optimization step (L-BFGS) run
+  with keys of their own and take the next batch, and validation runs
+  shift the keys of training runs; keys, data positions and counters are
+  to advance per step and phase. To be checked with each feature that
+  evaluates again: checkpointing (no state updated twice), loops (a key
+  per iteration), `vmap` (same or different numbers per element),
+  distributed training (keys per rank).
 - The same key gives different numbers per backend. Portable mode
-  (`set_seed(seed, portable=True)`) makes them equal: keys are
-  Threefry-2x32 keys in every backend (JAX's bits; torch, TF and NumPy
-  compute them in integer ops, verified bit-equal to JAX) and the
-  transforms to distributions are shared. Native generation stays the
-  default; portable mode is for comparing backends (measured on an A6000,
-  1e6×3 points: JAX native 0.13 ms; Threefry in TF integer ops 5.3 ms in
-  `tf.function`, 14 ms eager; NumPy on the host plus transfer 17–36 ms).
+  (`qewton.backends.set_seed(seed, portable=True)`, for every registered
+  backend and those imported later) makes them equal: every public method
+  of `RandomBackend` draws from a `PortableRandom` instead of the
+  backend's own implementation (`_uniform`, ...; template methods, as in
+  geometries). `PortableRandom` is one implementation on the `math`
+  protocol: Threefry-2x32 on 32-bit words in int64 values (keys too);
+  uniform numbers, integers, permutations and choices are bit-equal;
+  normal, exponential, log-normal and Gumbel numbers transform in float64
+  (Box–Muller) and are rounded to the dtype; the factor of a
+  multivariate normal is computed on the host. Binomial, Poisson, gamma
+  and beta numbers (rejection samplers) raise. Native generation stays
+  the default; portable mode is for comparing backends (measured on an
+  A6000, 1e6×3 points: JAX native 0.13 ms; Threefry in TF integer ops
+  5.3 ms in `tf.function`, 14 ms eager; NumPy on the host plus transfer
+  17–36 ms). Tests: the random matrix in both modes; graphs of one seed
+  draw equally in every backend.
 - Initialization of parameters by keys per parameter path (independent
   of the order of construction) builds on this; a task of its own.
 

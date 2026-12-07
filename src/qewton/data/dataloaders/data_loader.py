@@ -93,7 +93,9 @@ class DataLoader(DataNode[TensorType]):
         self.test_permutation = []
         self._permutation_splits = {}
         self._phase_data_sets = {}
-        self._next_batch: _StartedBatch | None = None
+        # per phase: the position in its split and the batch started ahead
+        self._progress: dict[EvaluationPhase, int] = {}
+        self._next_batches: dict[EvaluationPhase, _StartedBatch] = {}
         self._placed_splits: dict[EvaluationPhase, Any] = {}
         if self.data_set.data_set_loaded:
             self._setup_iteration()
@@ -167,7 +169,8 @@ class DataLoader(DataNode[TensorType]):
         """Calculates index splits for different evaluation phases
         (Train, Val, Test).
         """
-        self._batch_progress = 0
+        self._progress = {}
+        self._next_batches = {}
         self._placed_splits = {}
         self._set_permutation()
         n_samples = len(self.permutation)
@@ -215,11 +218,6 @@ class DataLoader(DataNode[TensorType]):
     def hyperparameters(self) -> list[HyperParameter]:
         return [*super().hyperparameters, self.shuffle_data]
 
-    def set_mode(self, new_mode):
-        if new_mode != self.mode:
-            self._batch_progress = 0  # reset batch
-        self.mode = new_mode
-
     def build(self) -> None:
         if not self.data_set.data_set_loaded:
             self.data_set.setup()
@@ -228,25 +226,27 @@ class DataLoader(DataNode[TensorType]):
     def forward(self):
         """Executes the data loading for one batch.
 
-        Returns the batch at the current position of the split on the
-        device, advances the position (reshuffling the split once it is
-        exhausted) and starts the next batch.
+        Returns the batch at the current position of the split of the
+        current phase on the device, advances the position (reshuffling the
+        split once it is exhausted) and starts the next batch. Each phase
+        keeps its own position: a validation run in between does not move
+        the training data.
         """
         split_indices = self._permutation_splits[self.mode]
         if len(split_indices) == 0:
             return
-        if self._batch_progress >= len(split_indices):
+        if self._progress.get(self.mode, 0) >= len(split_indices):
             self._restart_split(split_indices)
-        started = self._start_batch(self._batch_progress)
+        started = self._start_batch(self._progress.get(self.mode, 0))
         batch = started.result()
-        self._batch_progress += len(started.indices)
-        if self._batch_progress >= len(split_indices):
+        self._progress[self.mode] = self._progress.get(self.mode, 0) + len(started.indices)
+        if self._progress[self.mode] >= len(split_indices):
             self._restart_split(split_indices)
-        self._next_batch = self._start_batch(self._batch_progress)
+        self._next_batches[self.mode] = self._start_batch(self._progress[self.mode])
         return tuple(batch) if len(batch) > 1 else batch[0]
 
     def _restart_split(self, split_indices: np.ndarray) -> None:
-        self._batch_progress = 0
+        self._progress[self.mode] = 0
         if self.shuffle_data.value:
             self._rng.shuffle(split_indices)
             # splits are views of one permutation: every order changed
@@ -254,13 +254,12 @@ class DataLoader(DataNode[TensorType]):
 
     def _start_batch(self, start: int) -> "_StartedBatch":
         """The batch of the current split from position `start`: the one
-        started before if it has the same data set and indices, else a new
-        one."""
+        the phase started before if it has the same data set and indices,
+        else a new one."""
         stop = start + self.current_batch_size
         indices = self._permutation_splits[self.mode][start:stop].copy()
         data_set = self._phase_data_sets[self.mode]
-        started = self._next_batch
-        self._next_batch = None
+        started = self._next_batches.pop(self.mode, None)
         if (
             started is not None
             and started.data_set is data_set
@@ -287,9 +286,17 @@ class DataLoader(DataNode[TensorType]):
         # a started batch is bound to its device stream and is started anew;
         # placed orders are placed anew
         state = self.__dict__.copy()
-        state["_next_batch"] = None
+        state["_next_batches"] = {}
         state["_placed_splits"] = {}
         return state
+
+    def __setstate__(self, state):
+        # loaders saved before positions per phase
+        state.pop("_batch_progress", None)
+        state.pop("_next_batch", None)
+        state.setdefault("_progress", {})
+        state.setdefault("_next_batches", {})
+        self.__dict__.update(state)
 
     def cache(self, n_batches=-1):
         return

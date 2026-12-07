@@ -15,6 +15,9 @@ data node). In a graph they draw from keys of the graph's seed:
 - `save-load`: a loaded graph continues with the numbers of the next run;
 - `keyed`: outside a graph, `random.keyed(key)` gives the same draws for
   the same key.
+
+In portable mode, graphs of the same seed draw the same numbers in every
+backend (`test_portable_graphs_draw_the_same_in_every_backend`).
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ import numpy as np
 import pytest
 from backend_registry import BACKEND_PARAMS
 
-from qewton.backends import TensorType, resolve_backend, use_backend
+from qewton.backends import TensorType, resolve_backend, set_seed, use_backend
 from qewton.config import dtypes as qd
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.saving.callables import load, save
@@ -172,3 +175,21 @@ def test_random_keys(backend, case, tmp_path):
         check(backend, tmp_path)
     else:
         check(backend)
+
+
+def test_portable_graphs_draw_the_same_in_every_backend():
+    set_seed(0, portable=True)
+    try:
+        draws = []
+        for param in BACKEND_PARAMS:
+            backend = param.values[0]
+            if backend is None:
+                continue
+            graph, nodes = _graph(backend, seed=4, names=("b", "a"))
+            first = _draw(backend, graph, nodes["a"])
+            draws.append(np.concatenate([first, _draw(backend, graph, nodes["a"], compiled=True)]))
+    finally:
+        set_seed(0, portable=False)
+    assert len(draws) > 1
+    for other in draws[1:]:
+        np.testing.assert_allclose(other, draws[0], rtol=1e-6)

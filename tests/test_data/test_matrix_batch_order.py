@@ -3,9 +3,9 @@
 Every row of the data holds its own index, so a batch shows which samples
 it took. Each scenario runs a sequence of steps (phase changes, batch size
 changes, copies) and checks the batches against the splits: a phase goes
-through its split in batches of its size, each sample once per epoch, and a
-batch started ahead (see `TransferBackend`) never changes what a run
-takes.
+through its split in batches of its size, each sample once per epoch,
+keeping its position while other phases run, and a batch started ahead
+(see `TransferBackend`) never changes what a run takes.
 """
 
 from __future__ import annotations
@@ -90,12 +90,24 @@ def check_epochs_are_shuffled_anew(loader):
 
 
 def check_a_phase_change_takes_the_new_phase(loader):
-    _take(loader)
+    first = _take(loader)
     validation = _take(loader, VALIDATION)
     assert len(validation) == 4 and set(validation) <= _split(loader, VALIDATION)
-    # coming back restarts the training split
-    epoch = [i for _ in range(3) for i in _take(loader)]
-    assert sorted(epoch) == sorted(_split(loader, TRAIN))
+    # coming back continues the training split where it was
+    rest = [i for _ in range(2) for i in _take(loader)]
+    assert sorted(first + rest) == sorted(_split(loader, TRAIN))
+
+
+def check_each_phase_keeps_its_position(loader):
+    # a validation run after every training step, as the trainer does
+    taken = {TRAIN: [], VALIDATION: []}
+    for _ in range(3):
+        for phase in (TRAIN, VALIDATION):
+            taken[phase].append(_take(loader, phase))
+    assert sorted(i for batch in taken[TRAIN] for i in batch) == sorted(_split(loader, TRAIN))
+    # validation: 5 samples in batches of 4, then the rest, then a new epoch
+    assert [len(batch) for batch in taken[VALIDATION]] == [4, 1, 4]
+    assert sorted(taken[VALIDATION][0] + taken[VALIDATION][1]) == sorted(_split(loader, VALIDATION))
 
 
 def check_a_batch_size_change_takes_effect_at_once(loader):

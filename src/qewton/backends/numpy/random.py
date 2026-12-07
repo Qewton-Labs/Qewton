@@ -11,24 +11,24 @@ from qewton.backends.numpy.dtypes import DTYPES
 class NumpyRandomBackend(RandomBackend[np.ndarray]):
 
     @staticmethod
-    def set_seed(seed: int):
+    def _set_seed(seed: int):
         np.random.seed(seed)
 
     @staticmethod
-    def key(seed: int | None = None) -> np.ndarray:
+    def _key(seed: int | None = None) -> np.ndarray:
         return HostKeys.key(int(np.random.randint(0, 2**63, dtype=np.int64)) if seed is None else seed)
 
     @staticmethod
-    def split(key: np.ndarray, n: int = 2) -> tuple:
+    def _split(key: np.ndarray, n: int = 2) -> tuple:
         return HostKeys.split(key, n)
 
     @staticmethod
-    def fold_in(key: np.ndarray, data: int) -> np.ndarray:
+    def _fold_in(key: np.ndarray, data: int) -> np.ndarray:
         return HostKeys.fold_in(key, data)
 
     @staticmethod
     @contextlib.contextmanager
-    def keyed(key: np.ndarray):
+    def _keyed(key: np.ndarray):
         """The global generator seeded from `key`, restored afterwards."""
         state = np.random.get_state()
         np.random.seed(HostKeys.seed_words(key))
@@ -38,7 +38,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
             np.random.set_state(state)
 
     @staticmethod
-    def normal(
+    def _normal(
         shape: Any,
         mean: float = 0.0,
         std: float = 1.0,
@@ -51,7 +51,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.float32 if dtype is None else dtype)
 
     @staticmethod
-    def standard_normal(
+    def _standard_normal(
         shape: Any, dtype: Any = None, device: Device | str = cpu
     ) -> np.ndarray:
         """Samples from a standard normal distribution (mean=0, std=1)."""
@@ -60,7 +60,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.float32 if dtype is None else dtype)
 
     @staticmethod
-    def uniform(
+    def _uniform(
         shape: Any,
         low: float = 0.0,
         high: float = 1.0,
@@ -73,7 +73,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.float32 if dtype is None else dtype)
 
     @staticmethod
-    def randint(
+    def _randint(
         low: int,
         high: Optional[int] = None,
         shape: Any = None,
@@ -87,7 +87,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result
 
     @staticmethod
-    def choice(
+    def _choice(
         a: Any,
         shape: Any = None,
         replace: bool = True,
@@ -98,12 +98,12 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result
 
     @staticmethod
-    def permutation(x: Any, device: Device | str = cpu) -> np.ndarray:
+    def _permutation(x: Any, device: Device | str = cpu) -> np.ndarray:
         """Randomly permute a sequence, or return a permuted range."""
         return np.random.permutation(x)
 
     @staticmethod
-    def exponential(
+    def _exponential(
         shape: Any, scale: float = 1.0, dtype: Any = None, device: Device | str = cpu
     ) -> np.ndarray:
         """Samples from an exponential distribution."""
@@ -112,7 +112,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.float32 if dtype is None else dtype)
 
     @staticmethod
-    def multivariate_normal(
+    def _multivariate_normal(
         mean: Any,
         cov: Any,
         shape: Any = None,
@@ -125,11 +125,11 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.float32 if dtype is None else dtype)
 
     @staticmethod
-    def shuffle(x: Any, axis: int = 0) -> np.ndarray:
+    def _shuffle(x: Any, axis: int = 0) -> np.ndarray:
         """`x` with its entries along `axis` in random order."""
         return np.take(x, np.random.permutation(x.shape[axis]), axis=axis)
     @staticmethod
-    def binomial(
+    def _binomial(
         n: int | Any,
         p: float | Any,
         shape: Any = None,
@@ -142,7 +142,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.int64 if dtype is None else dtype)
 
     @staticmethod
-    def poisson(
+    def _poisson(
         lam: float | Any,
         shape: Any = None,
         dtype: Any = None,
@@ -154,7 +154,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.int64 if dtype is None else dtype)
 
     @staticmethod
-    def gamma(
+    def _gamma(
         shape_param: float | Any,
         scale: float | Any = 1.0,
         shape: Any = None,
@@ -168,7 +168,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.float32 if dtype is None else dtype)
 
     @staticmethod
-    def beta(
+    def _beta(
         a: float | Any,
         b: float | Any,
         shape: Any = None,
@@ -181,7 +181,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.float32 if dtype is None else dtype)
 
     @staticmethod
-    def lognormal(
+    def _lognormal(
         mean: float = 0.0,
         sigma: float = 1.0,
         shape: Any = None,
@@ -194,7 +194,7 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         return result.astype(np.float32 if dtype is None else dtype)
 
     @staticmethod
-    def gumbel(
+    def _gumbel(
         loc: float = 0.0,
         scale: float = 1.0,
         shape: Any = None,

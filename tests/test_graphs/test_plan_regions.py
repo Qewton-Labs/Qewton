@@ -133,6 +133,7 @@ def test_every_region_of_a_large_graph_is_compiled():
     and all regions (here all different) run the plan's one function."""
     from torch._dynamo.utils import counters
 
+    torch._dynamo.reset()  # counts and caches of torch.compile from earlier tests
     with use_backend(TorchBackend):
         doublings = [FunctionWrappingNode(lambda x: 2.0 * x) for _ in range(11)]
 

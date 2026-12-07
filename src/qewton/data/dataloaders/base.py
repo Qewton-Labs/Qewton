@@ -119,7 +119,6 @@ class DataNode(Node[TensorType]):
             else HyperParameter.from_value(test_batch_size, name="test_batch_size")
         )
         self._phase_batch_size = PhaseBatchSize(self)
-        self._batch_progress = 0
         self._is_cached = False
         self._device = cpu
         if backend is None:

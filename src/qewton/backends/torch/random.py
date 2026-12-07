@@ -14,28 +14,28 @@ from qewton.backends.torch.dtypes import DTYPES
 class TorchRandomBackend(RandomBackend[torch.Tensor]):
 
     @staticmethod
-    def set_seed(seed: int):
+    def _set_seed(seed: int):
         """Sets the seed for the random number generator."""
         torch.random.manual_seed(seed)
 
     @staticmethod
-    def key(seed: int | None = None) -> torch.Tensor:
+    def _key(seed: int | None = None) -> torch.Tensor:
         """Keys are two integers on the CPU (`HostKeys`)."""
         if seed is None:
             seed = int(torch.randint(0, 2**62, ()).item())
         return _tensor(HostKeys.key(seed))
 
     @staticmethod
-    def split(key: torch.Tensor, n: int = 2) -> tuple:
+    def _split(key: torch.Tensor, n: int = 2) -> tuple:
         return tuple(_tensor(k) for k in HostKeys.split(_words(key), n))
 
     @staticmethod
-    def fold_in(key: torch.Tensor, data: int) -> torch.Tensor:
+    def _fold_in(key: torch.Tensor, data: int) -> torch.Tensor:
         return _tensor(HostKeys.fold_in(_words(key), data))
 
     @staticmethod
     @contextlib.contextmanager
-    def keyed(key: torch.Tensor):
+    def _keyed(key: torch.Tensor):
         """The global generators (CPU and every GPU) seeded from `key`,
         restored afterwards; torch has no draws from keys."""
         devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
@@ -44,7 +44,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
             yield
 
     @staticmethod
-    def normal(
+    def _normal(
         shape: Any,
         mean: float = 0.0,
         std: float = 1.0,
@@ -62,7 +62,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         )
 
     @staticmethod
-    def standard_normal(
+    def _standard_normal(
         shape: Any, dtype: Any = None, device: Device | str = cpu
     ) -> torch.Tensor:
         """Samples from a standard normal distribution (mean=0, std=1)."""
@@ -70,7 +70,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         return torch.randn(shape, device=get_torch_device(device), dtype=dtype)
 
     @staticmethod
-    def uniform(
+    def _uniform(
         shape: Any,
         low: float = 0.0,
         high: float = 1.0,
@@ -84,7 +84,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         )
 
     @staticmethod
-    def randint(
+    def _randint(
         low: int,
         high: Optional[int] = None,
         shape: Any = None,
@@ -103,7 +103,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         )
 
     @staticmethod
-    def choice(
+    def _choice(
         a: Any,
         shape: Any = None,
         replace: bool = True,
@@ -139,7 +139,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         return samples
 
     @staticmethod
-    def permutation(x: Any, device: Device | str = cpu) -> torch.Tensor:
+    def _permutation(x: Any, device: Device | str = cpu) -> torch.Tensor:
         """Randomly permute a sequence, or return a permuted range."""
         torch_device = get_torch_device(device)
         if isinstance(x, int):
@@ -149,7 +149,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         return x_tensor[torch.randperm(x_tensor.size(0), device=torch_device)]
 
     @staticmethod
-    def exponential(
+    def _exponential(
         shape: Any, scale: float = 1.0, dtype: Any = None, device: Device | str = cpu
     ) -> torch.Tensor:
         """Samples from an exponential distribution."""
@@ -159,7 +159,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         ).exponential_(1.0 / scale)
 
     @staticmethod
-    def multivariate_normal(
+    def _multivariate_normal(
         mean: Any,
         cov: Any,
         shape: Any = None,
@@ -180,13 +180,13 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         return dist.sample(torch.Size(shape))
 
     @staticmethod
-    def shuffle(x: Any, axis: int = 0) -> torch.Tensor:
+    def _shuffle(x: Any, axis: int = 0) -> torch.Tensor:
         """`x` with its entries along `axis` in random order."""
         indices = torch.randperm(x.size(axis), device=x.device)
         return x.index_select(axis, indices)
 
     @staticmethod
-    def binomial(
+    def _binomial(
         n: int | Any,
         p: float | Any,
         shape: Any = None,
@@ -203,7 +203,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         return res.to(torch.int64 if dtype is None else dtype)
 
     @staticmethod
-    def poisson(
+    def _poisson(
         lam: float | Any,
         shape: Any = None,
         dtype: Any = None,
@@ -217,7 +217,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         return res.to(torch.int64 if dtype is None else dtype)
 
     @staticmethod
-    def gamma(
+    def _gamma(
         shape_param: float | Any,
         scale: float | Any = 1.0,
         shape: Any = None,
@@ -237,7 +237,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         return res
 
     @staticmethod
-    def beta(
+    def _beta(
         a: float | Any,
         b: float | Any,
         shape: Any = None,
@@ -257,7 +257,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         return res
 
     @staticmethod
-    def lognormal(
+    def _lognormal(
         mean: float = 0.0,
         sigma: float = 1.0,
         shape: Any = None,
@@ -272,7 +272,7 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         ).log_normal_(mean, sigma)
 
     @staticmethod
-    def gumbel(
+    def _gumbel(
         loc: float = 0.0,
         scale: float = 1.0,
         shape: Any = None,
