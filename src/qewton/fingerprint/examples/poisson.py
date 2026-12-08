@@ -30,11 +30,13 @@ import numpy as np
 
 import qewton.equations as eq
 from qewton.backends import NumPyBackend
-from qewton.equations.model import Task
-from qewton.geometries.base import DiscreteGeometry
-from qewton.geometries.continuous.domains_2d.circle import Circle
-from qewton.geometries.discrete.grid_geometry import GridGeometry
-from qewton.geometries.discrete.point_cloud import PointCloud
+from qewton.geometries import (
+    Circle,
+    DiscreteGeometry,
+    GridGeometry,
+    PointCloud,
+    Structure,
+)
 
 
 class DirichletPoissonSolver:
@@ -82,7 +84,7 @@ class PoissonExample:
     source), at the points of `geometry`; and, for an inverse problem, the
     `observations` of u at the points `sensors`."""
 
-    task: Task
+    task: eq.Task
     geometry: DiscreteGeometry
     f: np.ndarray
     u: np.ndarray
@@ -103,9 +105,8 @@ class PoissonExample:
         `cells` of a mesh (vertex indices of each triangle); and `sensors` and
         `observations` if u is observed."""
         arrays = {"points": self.points, "f": self.f, "u": self.u}
-        mesh = getattr(self.geometry, "mesh", None)
-        if mesh is not None:
-            arrays["cells"] = np.asarray(mesh.cells)
+        if self.geometry.structure is Structure.MESH:
+            arrays["cells"] = np.asarray(self.geometry.cells)
         if self.sensors is not None and self.observations is not None:
             arrays["sensors"] = self.sensors
             arrays["observations"] = self.observations

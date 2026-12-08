@@ -1,16 +1,90 @@
-"""PodSpectrum: the principal components of the fields across the drawn samples."""
+"""PodSpectrum: the principal components of the fields across the drawn samples.
+
+`PodShares` holds the share of the variance of each principal component of the
+samples of a function.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from math import prod
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from qewton.fingerprint.features.feature import Feature
-from qewton.fingerprint.features.names import PodFeature
+import numpy as np
+
+from qewton.fingerprint.features import Feature, FeatureKind, FeatureName
+from qewton.fingerprint.measures.compute import Calculator, Spectrum
 from qewton.fingerprint.measures.methods.sided import SidedMeasure
+from qewton.fingerprint.measures.requirement import SampleNeed
 from qewton.fingerprint.measures.values import SampledFunction, SampledValues, Side
+
+
+@dataclass(frozen=True, eq=False)
+class PodShares(Spectrum):
+    """The variance of each principal component of the samples of a function,
+    largest first, as shares of the total; empty if the samples do not vary."""
+
+    @classmethod
+    def of(cls, calc: Calculator, samples: Any) -> PodShares:
+        """The shares of the samples `samples` (along the first axis), from the
+        singular values of the Gram matrix of the centered samples, which has one row
+        per sample."""
+        rows = calc.centered(calc.rows(samples))
+        _, values, _ = calc.backend.linalg.svd(calc.gram(rows, rows))
+        shares = np.clip(calc.array(values), 0.0, None)
+        total = shares.sum()
+        return cls(shares / total if total > 0 else np.zeros(0))
+
+
+class PodFeature(FeatureName):
+    """The POD spectrum of the sampled fields (`PodSpectrum`): how many principal
+    components across the drawn samples hold `LEVEL` of the variance of a field
+    (`SidedMeasure.LEVEL`). Few modes favour PCA-Net and other linear reductions.
+    The rank share compares them with the most there could be, so it reads the same
+    in any dimension and at any resolution. Only fields with the same points in
+    every sample count; absent for a side without one."""
+
+    INPUTS_MODES = (
+        "pod.inputs.modes",
+        FeatureKind.INT,
+        "The most POD modes any input field needs for {extractor.LEVEL:.0%} of its "
+        "variance.",
+    )
+    INPUTS_RANK_SHARE = (
+        "pod.inputs.rank_share",
+        FeatureKind.FLOAT,
+        "The largest share of its possible rank that an input field needs for "
+        "{extractor.LEVEL:.0%} of its variance: its modes over min(drawn samples - 1, "
+        "values per sample). Near 0 for a field of low rank, 1 if no low rank shows.",
+    )
+    INPUTS_RESOLVED = (
+        "pod.inputs.resolved",
+        FeatureKind.BOOL,
+        "Whether the drawn samples resolve the input modes: at least "
+        "{extractor.SAMPLES_PER_MODE} times as many samples as modes for every input "
+        "field. If not, the count is a lower bound and more samples are needed to "
+        "tell.",
+    )
+    OUTPUTS_MODES = (
+        "pod.outputs.modes",
+        FeatureKind.INT,
+        "The most POD modes any output field needs for {extractor.LEVEL:.0%} of its "
+        "variance.",
+    )
+    OUTPUTS_RANK_SHARE = (
+        "pod.outputs.rank_share",
+        FeatureKind.FLOAT,
+        "The largest share of its possible rank that an output field needs for "
+        "{extractor.LEVEL:.0%} of its variance (see `pod.inputs.rank_share`).",
+    )
+    OUTPUTS_RESOLVED = (
+        "pod.outputs.resolved",
+        FeatureKind.BOOL,
+        "Whether the drawn samples resolve the output modes: at least "
+        "{extractor.SAMPLES_PER_MODE} times as many samples as modes for every output "
+        "field.",
+    )
 
 
 @dataclass(frozen=True)
@@ -43,28 +117,20 @@ class PodSpectrum(SidedMeasure[PodNames]):
         ),
     }
 
+    NEEDS = (SampleNeed.FIELD, SampleNeed.FIXED)
     LEAST = 2
     # The fewest drawn samples per mode that resolve the modes.
     SAMPLES_PER_MODE: ClassVar[int] = 2
 
-    def requirement(self) -> str:
-        return (
-            "needs a field with the same points in every sample and "
-            f"{self.LEAST} or more drawn samples"
-        )
-
-    def fields(
-        self, values: SampledValues, side: Side | None = None
-    ) -> tuple[SampledFunction, ...]:
-        return values.select(side, fields=True, stacked=True, least=self.LEAST)
-
     def measure_side(
         self,
         values: SampledValues,
-        fields: tuple[SampledFunction, ...],
+        functions: tuple[SampledFunction, ...],
         names: PodNames,
     ) -> Iterator[Feature]:
-        counts = {f: self.pod_modes(values.calc, f) for f in fields}
+        counts = {
+            f: PodShares.of(values.calc, f.stacked).modes(self.LEVEL) for f in functions
+        }
         yield self.summarized(
             names.modes,
             counts,

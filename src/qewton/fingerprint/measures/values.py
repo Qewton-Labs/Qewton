@@ -20,11 +20,16 @@ from typing import Any, ClassVar
 import numpy as np
 
 from qewton.backends import ComputingBackend, common_backend
-from qewton.config.variables import Variable
-from qewton.equations.analysis import AnalysisContext, SampleSides
-from qewton.equations.expr import FunctionSymbol
-from qewton.equations.model import Discretization, SampleLayout
+from qewton.config import Variable
+from qewton.equations import (
+    AnalysisContext,
+    Discretization,
+    FunctionSymbol,
+    SampleLayout,
+    SampleSides,
+)
 from qewton.fingerprint.measures.compute import Calculator
+from qewton.fingerprint.measures.requirement import Requirement
 
 Entry = tuple[int, ...]
 
@@ -90,16 +95,24 @@ class SampledFunction:
         return self.layout.field
 
     @property
+    def fixed(self) -> bool:
+        """Whether the drawn samples have the same points, so `stacked` holds them."""
+        return self.stacked is not None
+
+    @property
     def grid(self) -> bool:
         """Whether the samples are on one grid: grid axes, the same in each."""
-        return (
-            self.layout.discretization is Discretization.GRID and self.stacked is not None
-        )
+        return self.layout.discretization is Discretization.GRID and self.fixed
 
     @property
     def grid_axes(self) -> tuple[int, ...]:
         """The axes of `stacked` along the grid: all but the first and the last."""
         return tuple(range(1, len(self.stacked.shape) - 1)) if self.grid else ()
+
+    @property
+    def grid_shape(self) -> tuple[int, ...]:
+        """The number of points along each grid axis; () off a grid."""
+        return tuple(int(self.stacked.shape[axis]) for axis in self.grid_axes)
 
     @property
     def components(self) -> int:
@@ -119,7 +132,7 @@ class SampledFunction:
         the values, scaled so that their longest side spans `EXTENT`; a grid without
         a geometry stands at its array indices. None if the positions are not known
         or the samples differ in their points."""
-        if self.stacked is None:
+        if not self.fixed:
             return None
         positions = self.layout.positions()
         if positions is None:
@@ -127,7 +140,7 @@ class SampledFunction:
         return tuple(self._scaled(points) for points in positions)
 
     @property
-    def placed(self) -> bool:
+    def positions_known(self) -> bool:
         """Whether the positions of the points are known (see `coordinates`)."""
         return self.coordinates is not None
 
@@ -273,29 +286,11 @@ class SampledValues:
         return tuple(f for f in self.functions if f.side is side)
 
     def select(
-        self,
-        side: Side | None = None,
-        *,
-        fields: bool = False,
-        stacked: bool = False,
-        grid: bool = False,
-        placed: bool = False,
-        least: int = 1,
+        self, requirement: Requirement = Requirement(), side: Side | None = None
     ) -> tuple[SampledFunction, ...]:
-        """The sampled functions with finite values and at least `least` drawn
-        samples, on `side` (both if None); only fields, only those with the same
-        points in every sample (`stacked`), only those on a grid, or only those
-        whose positions are known (`placed`), if asked."""
+        """The sampled functions on `side` (both if None) that meet `requirement`; by
+        default those with finite values."""
         chosen: Iterable[SampledFunction] = (
             self.functions if side is None else self.side(side)
         )
-        return tuple(
-            f
-            for f in chosen
-            if f.finite
-            and f.count >= least
-            and (f.field or not fields)
-            and (f.stacked is not None or not stacked)
-            and (f.grid or not grid)
-            and (f.placed or not placed)
-        )
+        return tuple(f for f in chosen if requirement.met_by(f))

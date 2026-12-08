@@ -310,3 +310,43 @@ class Serializable(Protocol):
 
         for k, v in data_config[SavingKeys.KEY_SELF_ARGS].items():
             setattr(self, k, serializer.id_to_obj[v])
+
+
+class JsonSerializable(Serializable):
+    """A Serializable saved as its plain JSON data: `to_dict` gives the data, and the
+    class method `from_dict` makes the object from it again. For immutable value
+    objects, which are made whole when loaded and hold no other saved objects."""
+
+    def to_dict(self) -> dict[str, Any]:
+        """The object as plain JSON data."""
+        raise NotImplementedError
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Any:
+        """The object stored by `to_dict`."""
+        raise NotImplementedError
+
+    def save(self, serializer: Serializer) -> None:
+        """Adds the object to `serializer` with its JSON data (see `to_dict`)."""
+        serializer.add_objects(self, [])
+        serializer.set_serialization_data(
+            id(self),
+            {
+                SavingKeys.KEY_TYPE: SavingKeys.KEY_SERIALIZABLE,
+                SavingKeys.KEY_CLASS: self.__class__.__name__,
+                SavingKeys.KEY_MODULE: self.__class__.__module__,
+                SavingKeys.KEY_VALUES: self.to_dict(),
+            },
+        )
+
+    @classmethod
+    def construct_new_object(cls, serializer: Deserializer, data_config: dict) -> Any:
+        """The object made whole from its JSON data (see `from_dict`)."""
+        return cls.from_dict(data_config[SavingKeys.KEY_VALUES])
+
+    def ready_to_load(self, serializer: Deserializer, data_config: dict) -> bool:
+        """Always ready: the object depends on no other saved object."""
+        return True
+
+    def load(self, serializer: Deserializer, data_config: dict) -> None:
+        """Does nothing: `construct_new_object` made the object whole."""

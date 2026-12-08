@@ -4,59 +4,74 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Any, ClassVar
+from typing import ClassVar
 
-from qewton.fingerprint.features.feature import Feature
-from qewton.fingerprint.features.names import MappingFeature
-from qewton.fingerprint.measures.compute import (
+from qewton.fingerprint.features import Feature, FeatureKind, FeatureName
+from qewton.fingerprint.measures.measure import Measure
+from qewton.fingerprint.measures.methods.regression import (
     GaussianKernel,
     Kernel,
     KernelRidge,
     LinearKernel,
 )
-from qewton.fingerprint.measures.measure import Measure
+from qewton.fingerprint.measures.requirement import SampleNeed
 from qewton.fingerprint.measures.values import SampledValues, Side
+
+
+class MappingFeature(FeatureName):
+    """How well the outputs follow from the inputs on held-out samples (`Linearity`,
+    `LearningCurve`); only if the samples of inputs and outputs pair up: every
+    output varies along the same batch axes, and every input along one of them
+    (see `Pairing`)."""
+
+    LINEAR_SCORE = (
+        "mapping.linear_score",
+        FeatureKind.FLOAT,
+        "The share of the variance of the outputs that a linear map from the inputs "
+        "explains on held-out samples (R² of a cross-validated ridge regression; 0 "
+        "if no better than the mean); near 1 for a linear operator.",
+    )
+    KERNEL_SCORE = (
+        "mapping.kernel_score",
+        FeatureKind.FLOAT,
+        "The same share for a nonlinear fit (ridge regression with a Gaussian "
+        "kernel); well above the linear score for a nonlinear mapping.",
+    )
+    GAIN = (
+        "mapping.gain",
+        FeatureKind.FLOAT,
+        "How much the held-out score of the better fit (linear or Gaussian kernel) "
+        "rises from {extractor.PART:.0%} of its training samples to all of them; "
+        "clearly above 0 (say 0.01) means more samples would still help.",
+    )
 
 
 class PairedMeasure(Measure, register=False):  # pylint: disable=abstract-method
     """A measure of how the outputs follow from the inputs: it runs only if their
-    samples pair up (`SampledValues.pairing`), every function has the same points in
-    every sample, and there are `LEAST` drawn instances or more. Each instance is
-    one row: the drawn samples of the inputs at it, side by side, and those of the
-    outputs."""
+    samples pair up (`SampledValues.pairing`) and every function meets the
+    `requirement` on the drawn instances: the same points in every sample, and
+    `LEAST` drawn instances or more. Each instance is one row: the drawn samples of
+    the inputs at it, side by side, and those of the outputs."""
 
+    NEEDS = (SampleNeed.FIXED,)
     LEAST = 10
 
     def skip(self, values: SampledValues) -> str | None:
         if values.pairing is None:
             return values.unpaired
-        if len(values.select()) < len(values.functions):
-            return "some drawn values are not finite"
-        changing = [f for f in values.functions if f.stacked is None]
-        if changing:
-            return f"the points change between samples: {self.named(changing)}"
-        count = values.pairing.count
-        if count < self.LEAST:
-            return f"needs {self.LEAST} or more drawn samples, has {count}"
-        return None
+        return self.requirement.reason(values.functions, values.count)
 
     @staticmethod
     def regression(values: SampledValues, kernel: Kernel) -> KernelRidge:
         """Kernel ridge regression from all inputs to all outputs, one row per
         drawn instance, each function scaled to unit variance."""
-        calc, pairing = values.calc, values.pairing
+        pairing = values.pairing
         assert pairing is not None, "a paired measure runs on paired samples only"
-
-        def rows(side: Side) -> Any:
-            return calc.scaled_rows(
-                [calc.take(f.stacked, pairing.rows_of(f)) for f in values.side(side)]
-            )
-
-        inputs, outputs = rows(Side.INPUTS), rows(Side.OUTPUTS)
-        matrix = kernel.of(calc, calc.gram(inputs, inputs))
-        return KernelRidge(
-            calc, matrix, outputs, KernelRidge.split(pairing.count, values.seed)
+        inputs, outputs = (
+            [values.calc.take(f.stacked, pairing.rows_of(f)) for f in values.side(side)]
+            for side in (Side.INPUTS, Side.OUTPUTS)
         )
+        return KernelRidge.between(values.calc, inputs, outputs, kernel, values.seed)
 
 
 class Linearity(PairedMeasure):

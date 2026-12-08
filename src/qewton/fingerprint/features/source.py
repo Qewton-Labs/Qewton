@@ -2,38 +2,45 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 from typing import TYPE_CHECKING
 
-from qewton.equations.analysis import AnalysisContext
-from qewton.equations.geometry import SetNode
-from qewton.equations.model import Task
+from qewton.equations import AnalysisContext, Task
 
 if TYPE_CHECKING:
-    from qewton.fingerprint.measures.analysis import DataAnalysis
-    from qewton.fingerprint.measures.values import SampledValues
+    from qewton.fingerprint.measures import DataAnalysis, SampledValues
 
 
 class Needs(Enum):
     """An input an extractor needs; an extractor whose needs are not met is skipped.
+    Each member holds the test of whether a `FingerprintSource` provides it.
 
-    EQUATIONS: equations that can be classified (see `AnalysisContext.classifiable`).
+    CLASSIFIABLE: equations that can be classified (see
+    `AnalysisContext.classifiable`).
     SAMPLES: samples whose layouts could be read.
     VALUES: such samples, and a data analysis that draws from them.
-
-    `FingerprintSource.has` says whether an input is there; a new need is a new
-    member and an entry there.
     """
 
-    EQUATIONS = "equations"
-    SAMPLES = "samples"
-    VALUES = "values"
+    provided: Callable[[FingerprintSource], bool]
+
+    CLASSIFIABLE = "classifiable", lambda source: source.ctx.classifiable
+    SAMPLES = "samples", lambda source: bool(source.ctx.sample_layouts)
+    VALUES = "values", lambda source: (
+        source.analysis is not None and Needs.SAMPLES.met_by(source)
+    )
+
+    def __new__(cls, value: str, provided: Callable[[FingerprintSource], bool]):
+        member = object.__new__(cls)
+        member._value_ = value
+        member.provided = provided
+        return member
 
     def met_by(self, source: FingerprintSource) -> bool:
         """Whether `source` provides this input."""
-        return source.has(self)
+        return self.provided(source)
 
 
 @dataclass(frozen=True, eq=False)
@@ -60,16 +67,6 @@ class FingerprintSource:
     def task(self) -> Task:
         return self.ctx.task
 
-    def has(self, need: Needs) -> bool:
-        """Whether the input `need` is available."""
-        available = {
-            Needs.EQUATIONS: lambda: self.ctx.classifiable,
-            Needs.SAMPLES: lambda: bool(self.ctx.sample_layouts),
-            Needs.VALUES: lambda: self.analysis is not None
-            and bool(self.ctx.sample_layouts),
-        }
-        return available[need]()
-
     @cached_property
     def values(self) -> SampledValues:
         """The samples `analysis` draws, as tensors of its backend. Raises
@@ -77,13 +74,3 @@ class FingerprintSource:
         if self.analysis is None:
             raise ValueError("No data analysis was asked for; pass `analysis=`.")
         return self.analysis.draw(self.ctx)
-
-    @property
-    def sets(self) -> tuple[SetNode, ...]:
-        """The sets of the problem and of the samples, with the factors of products
-        (see `Task.sets`)."""
-        return self.task.sets
-
-    def provides(self, needs: tuple[Needs, ...]) -> bool:
-        """Whether every input in `needs` is available."""
-        return all(need.met_by(self) for need in needs)

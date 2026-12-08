@@ -3,10 +3,9 @@ shapes and sizes only (see `qewton.equations.analysis.layouts`)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 
-from qewton.equations.analysis import SampleLayouts, SampleSides
-from qewton.equations.model import GridSpacing, SampleLayout
+from qewton.equations import GridSpacing, SampleLayout, SampleLayouts, SampleSides
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
 from qewton.fingerprint.features.names import DataFeature
@@ -49,7 +48,7 @@ class DataLayoutFeatures(FeatureExtractor):
     def _samples(self, every: Sequence[SampleLayout], sides: SampleSides) -> Feature:
         """The number of samples: the instances inputs and outputs pair up over, else
         the fewest of any sampled function."""
-        each = _named(every, lambda l: str(l.count))
+        each = self.each({layout: layout.count for layout in every})
         if sides.instances is None:
             return self.feature(DataFeature.SAMPLES, sides.count, each)
         return self.feature(
@@ -69,13 +68,17 @@ class DataLayoutFeatures(FeatureExtractor):
         yield self.feature(
             DataFeature.IN_MEMORY,
             not stored,
-            f"read on access: {_named(list(stored))}" if stored else "all in memory",
+            f"read on access: {self.named(stored)}" if stored else "all in memory",
         )
         partial = [layout for layout in layouts if not layout.samples.complete]
         yield self.feature(
             DataFeature.SHAPES_COMPLETE,
             not partial,
-            f"shapes probed for {_named(partial)}" if partial else "every shape known",
+            (
+                f"shapes probed for {self.named(partial)}"
+                if partial
+                else "every shape known"
+            ),
         )
 
     def _side(
@@ -88,10 +91,12 @@ class DataLayoutFeatures(FeatureExtractor):
         yield self.feature(
             discretizations,
             {layout.discretization for layout in layouts},
-            _named(layouts, lambda l: l.discretization.value),
+            self.each({layout: layout.discretization.value for layout in layouts}),
         )
         fields = [layout for layout in layouts if layout.field]
-        yield self.feature(field, bool(fields), _named(fields, SampleLayout.where))
+        yield self.feature(
+            field, bool(fields), self.each({layout: layout.where() for layout in fields})
+        )
 
     def _points(self, fields: Sequence[SampleLayout]) -> Iterator[Feature]:
         """Whether the points of the fields stay the same and are known, and how many."""
@@ -99,14 +104,15 @@ class DataLayoutFeatures(FeatureExtractor):
         yield self.feature(
             DataFeature.POINTS_FIXED,
             not changing,
-            _named(changing, SampleLayout.where) or "same layout in every sample",
+            self.each({layout: layout.where() for layout in changing})
+            or "same layout in every sample",
         )
         unknown = [layout for layout in fields if not layout.positions_known]
         yield self.feature(
             DataFeature.POINTS_PLACED,
             not unknown,
             (
-                f"positions unknown: {_named(unknown)}"
+                f"positions unknown: {self.named(unknown)}"
                 if unknown
                 else "positions known from a geometry or a grid"
             ),
@@ -129,14 +135,5 @@ class DataLayoutFeatures(FeatureExtractor):
             yield self.feature(
                 DataFeature.GRIDS_SPACING,
                 worst,
-                _named(list(found), lambda l: found[l].value),
+                self.each({layout: spacing.value for layout, spacing in found.items()}),
             )
-
-
-def _named(
-    layouts: Sequence[SampleLayout], describe: Callable[[SampleLayout], str] | None = None
-) -> str:
-    """The layouts' function names, each followed by `describe(layout)` if given."""
-    if describe is None:
-        return ", ".join(layout.name for layout in layouts)
-    return "; ".join(f"{layout.name}: {describe(layout)}" for layout in layouts)

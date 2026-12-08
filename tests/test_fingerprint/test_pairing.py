@@ -148,7 +148,12 @@ class TestDrawing:
 class TestMeasures:
     def test_every_measure_runs_on_a_product(self, product):
         found = Fingerprint.of(learned(product), analysis=DataAnalysis(samples=20))
-        assert found[AnalysisFeature.SKIPPED] == ()
+        assert "IntrinsicDimension" in found[AnalysisFeature.MEASURES]
+        assert found[AnalysisFeature.SKIPPED] == ("IntrinsicDimension",)
+        assert found.feature(AnalysisFeature.SKIPPED).why == (
+            "IntrinsicDimension: a: needs 10 or more drawn samples (6 drawn); "
+            "f: needs 10 or more drawn samples (5 drawn)"
+        )
         assert found[DataFeature.SAMPLES] == 30
         assert found[AnalysisFeature.SAMPLES] == 20
         assert found[MappingFeature.LINEAR_SCORE] > 0.99
@@ -201,9 +206,8 @@ class TestMeasures:
         )
         found = Fingerprint.of(task, analysis=DataAnalysis(measures=[Linearity]))
         assert found[DataFeature.SAMPLES] == 12
-        assert (
-            "the points change between samples"
-            in found.feature(AnalysisFeature.SKIPPED).why
+        assert found.feature(AnalysisFeature.SKIPPED).why == (
+            "Linearity: g, w: needs the same points in every sample"
         )
 
 

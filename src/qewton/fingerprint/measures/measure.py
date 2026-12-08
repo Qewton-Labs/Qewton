@@ -2,19 +2,26 @@
 
 A measure is a `FeatureExtractor` that runs only in a data analysis
 (`DataAnalysis`), on the samples it drew (`SampledValues`). A subclass lists what it
-`produces`, says in `skip` why it cannot run on the drawn values (a grid-only measure
-on a mesh), and implements `measure`:
+`produces`, declares what it needs of a function it reads (`NEEDS` and `LEAST`, see
+`Requirement`), and implements `measure`:
 
     class Extremes(Measure):
         produces = (ExtremeFeature.LARGEST,)
+        NEEDS = (SampleNeed.FIELD,)
 
         def skip(self, values):
-            return None if values.select() else "no finite values"
+            return None if values.select(self.requirement) else "no field"
 
         def measure(self, values):
             calc = values.calc
-            largest = max(calc.number(calc.math.amax(f.flat)) for f in values.select())
+            read = values.select(self.requirement)
+            self.skipped += self.requirement.shortfalls(values.functions)
+            largest = max(calc.number(calc.math.amax(f.flat)) for f in read)
             yield self.feature(ExtremeFeature.LARGEST, largest)
+
+`skip` says why the measure cannot run on the drawn values at all (a grid-only
+measure on a mesh); a function it runs without, or reads without a result, is listed
+in `skipped` with the reason. Both end up in `analysis.skipped`.
 
 Defining a measure registers it in `Measure.registry`, apart from the extractors,
 so a fingerprint reads values only when a data analysis is asked for. Measures run in
@@ -27,17 +34,24 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import ClassVar
 
-from qewton.fingerprint.features.extractor import FeatureExtractor
-from qewton.fingerprint.features.feature import Feature
-from qewton.fingerprint.features.names import FeatureName
-from qewton.fingerprint.features.source import FingerprintSource, Needs
+from qewton.fingerprint.features import (
+    Feature,
+    FeatureExtractor,
+    FeatureName,
+    FingerprintSource,
+    Needs,
+)
+from qewton.fingerprint.measures.requirement import Requirement, SampleNeed, Skipped
 from qewton.fingerprint.measures.values import SampledFunction, SampledValues
 
 Found = Mapping[SampledFunction, float]
 
 
 class Measure(FeatureExtractor):
-    """Reads features from the drawn values of the samples of a task."""
+    """Reads features from the drawn values of the samples of a task.
+
+    `skipped` lists the functions this measure did not read in its run, and why.
+    """
 
     registry: ClassVar[dict[str, type[FeatureExtractor]]] = {}
 
@@ -45,8 +59,13 @@ class Measure(FeatureExtractor):
 
     # The significant digits of a measured value, and the decimals of a share.
     DIGITS: ClassVar[int] = 4
+    # What the measure needs of a function it reads, beyond finite values.
+    NEEDS: ClassVar[tuple[SampleNeed, ...]] = ()
     # The fewest drawn samples of a function the measure reads.
     LEAST: ClassVar[int] = 1
+
+    def __init__(self) -> None:
+        self.skipped: list[Skipped] = []
 
     @classmethod
     def _validate(cls, others: dict[str, type]) -> None:
@@ -55,6 +74,11 @@ class Measure(FeatureExtractor):
             for name, other in FeatureExtractor.registry.items()
         }
         super()._validate({**extractors, **others})
+
+    @property
+    def requirement(self) -> Requirement:
+        """What a function needs for this measure to read it: `NEEDS` and `LEAST`."""
+        return Requirement(self.NEEDS, self.LEAST)
 
     def skip(
         self, values: SampledValues  # pylint: disable=unused-argument
@@ -78,16 +102,6 @@ class Measure(FeatureExtractor):
     def share(cls, value: float) -> float:
         """A share or score, to `DIGITS` decimals."""
         return round(float(value), cls.DIGITS) + 0.0
-
-    @staticmethod
-    def named(functions: Iterable[SampledFunction]) -> str:
-        """The names of `functions`."""
-        return ", ".join(f.name for f in functions)
-
-    @staticmethod
-    def each(found: Mapping[SampledFunction, object]) -> str:
-        """Each function's name with its value."""
-        return "; ".join(f"{f.name}: {value}" for f, value in found.items())
 
     def summarized(
         self,

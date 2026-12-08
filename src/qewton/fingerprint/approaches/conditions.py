@@ -26,10 +26,10 @@ number, `Includes` and `Excludes` a set of categories, `Is` and `OneOf` a single
 value, and a category must be one of the feature's choices. A mistake raises a
 TypeError or ValueError at once.
 
-A new kind of condition is a subclass of `Condition` that implements `check`, or of
-`FeatureCondition` that implements `test` on the value of one feature (and sets
-`kinds` and `values` to have it checked the same way); a graded one subclasses
-`Graded`.
+A new kind of condition is a subclass of `Condition` that implements `check`, of
+`Combination` that combines the checks of its parts, or of `FeatureCondition` that
+implements `test` on the value of one feature (and sets `kinds` and `values` to have
+it checked the same way); a graded one subclasses `Graded`.
 """
 
 from __future__ import annotations
@@ -37,34 +37,68 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from enum import Enum
 from numbers import Real
 from typing import ClassVar
 
-from qewton.fingerprint.features.feature import Feature, FeatureKind
-from qewton.fingerprint.features.fingerprint import Fingerprint
-from qewton.fingerprint.features.names import FeatureName
+from qewton.fingerprint.features import Feature, FeatureKind, FeatureName, Fingerprint
+
+
+class Outcome(Enum):
+    """Whether a condition holds for a fingerprint: it holds, it fails, or it is not
+    known because the fingerprint lacks a feature the condition reads. `evidence` is
+    the evidence of a condition that holds or fails outright."""
+
+    evidence: float
+
+    HOLDS = "holds", 1.0
+    FAILS = "fails", -1.0
+    UNKNOWN = "unknown", 0.0
+
+    def __new__(cls, value: str, evidence: float):
+        member = object.__new__(cls)
+        member._value_ = value
+        member.evidence = evidence
+        return member
+
+    @classmethod
+    def of(cls, holds: bool) -> Outcome:
+        """HOLDS or FAILS."""
+        return cls.HOLDS if holds else cls.FAILS
 
 
 @dataclass(frozen=True)
 class Check:
-    """Whether a condition holds for a fingerprint, how strongly, and why.
+    """The `outcome` of a condition on a fingerprint, how strongly, and why.
 
-    `evidence` runs from -1 (fails clearly) to +1 (holds clearly); by default +1 if
-    it holds and -1 if not. `known` is False if the fingerprint lacks a feature the
-    condition reads: then it does not hold and its evidence is 0.
+    `evidence` runs from -1 (fails clearly) to +1 (holds clearly); it is 0 for an
+    outcome that is not known. Made by `of` or `unknown`.
     """
 
-    holds: bool
+    outcome: Outcome
     reason: str
-    evidence: float | None = None
-    known: bool = True
+    evidence: float
 
-    def __post_init__(self):
-        if not self.known:
-            object.__setattr__(self, "holds", False)
-            object.__setattr__(self, "evidence", 0.0)
-        elif self.evidence is None:
-            object.__setattr__(self, "evidence", 1.0 if self.holds else -1.0)
+    @classmethod
+    def of(cls, holds: bool, reason: str, evidence: float | None = None) -> Check:
+        """The check of a condition that holds or not, with `evidence`; by default
+        that of the outcome, +1 or -1."""
+        outcome = Outcome.of(holds)
+        return cls(outcome, reason, outcome.evidence if evidence is None else evidence)
+
+    @classmethod
+    def unknown(cls, reason: str) -> Check:
+        """The check of a condition that reads a feature the fingerprint lacks."""
+        return cls(Outcome.UNKNOWN, reason, Outcome.UNKNOWN.evidence)
+
+    @property
+    def holds(self) -> bool:
+        return self.outcome is Outcome.HOLDS
+
+    @property
+    def known(self) -> bool:
+        """Whether the fingerprint has every feature the condition reads."""
+        return self.outcome is not Outcome.UNKNOWN
 
     def __bool__(self) -> bool:
         return self.holds
@@ -90,11 +124,6 @@ class Condition(ABC):
     @abstractmethod
     def check(self, fingerprint: Fingerprint) -> Check:
         """Whether this condition holds for `fingerprint`, with the reason."""
-
-    def known(self, fingerprint: Fingerprint) -> bool:
-        """Whether `fingerprint` has every feature this condition reads."""
-        del fingerprint
-        return True
 
     @property
     def graded(self) -> bool:
@@ -143,27 +172,26 @@ class FeatureCondition(Condition):
                 f"{type(self).__name__} applies to {allowed} features; {name} is "
                 f"{name.kind.value}."
             )
-        unknown = [v for v in self.values() if name.choices and v not in name.choices]
-        if unknown:
-            raise ValueError(
-                f"{name} cannot be {', '.join(map(repr, unknown))}; its values are "
-                f"{', '.join(map(repr, name.choices))}."
-            )
+        name.check_values(self.values())
 
     def values(self) -> tuple[object, ...]:
         """The values the condition compares with, as features store them."""
         return ()
 
-    def known(self, fingerprint: Fingerprint) -> bool:
-        return self.feature in fingerprint
-
     def check(self, fingerprint: Fingerprint) -> Check:
-        if not self.known(fingerprint):
-            return Check(False, f"{self.feature} is not known for this task", known=False)
-        value = fingerprint[self.feature]
+        if self.feature not in fingerprint:
+            return Check.unknown(f"{self.feature} is not known for this task")
+        return self.check_value(fingerprint[self.feature])
+
+    def check_value(self, value: object) -> Check:
+        """The check of the stored `value` of the feature."""
         holds = self.test(value)
-        reason = f"{self.feature} is {_shown(value, fingerprint.feature(self.feature))}"
-        return Check(holds, reason if holds else f"{reason}, needs {self.describe()}")
+        reason = f"{self.feature} is {self.shown(value)}"
+        return Check.of(holds, reason if holds else f"{reason}, needs {self.describe()}")
+
+    def shown(self, value: object) -> str:
+        """The stored `value` of the feature as text."""
+        return self.feature.kind.shown(value)
 
     @abstractmethod
     def test(self, value: object) -> bool:
@@ -174,17 +202,6 @@ class FeatureCondition(Condition):
         """What the condition asks of the value, e.g. "at least 100"."""
 
 
-def _stored(value: object) -> object:
-    """A value in the form features store it (enums as their values)."""
-    return Feature.normalize(value)
-
-
-def _shown(value: object, feature: Feature) -> str:
-    if feature.kind is FeatureKind.CATEGORIES:
-        return "{" + ", ".join(value) + "}" if value else "{}"  # type: ignore[arg-type]
-    return str(value)
-
-
 @dataclass(frozen=True)
 class Is(FeatureCondition):
     """The feature equals `value` (an enum, a number, a bool or a category)."""
@@ -193,13 +210,13 @@ class Is(FeatureCondition):
     kinds: ClassVar[frozenset[FeatureKind]] = SINGLE
 
     def values(self) -> tuple[object, ...]:
-        return (_stored(self.value),)
+        return (Feature.normalize(self.value),)
 
     def test(self, value: object) -> bool:
-        return value == _stored(self.value)
+        return value == Feature.normalize(self.value)
 
     def describe(self) -> str:
-        return f"{_stored(self.value)}"
+        return f"{Feature.normalize(self.value)}"
 
 
 @dataclass(frozen=True)
@@ -249,13 +266,13 @@ class OneOf(FeatureCondition):
     kinds: ClassVar[frozenset[FeatureKind]] = SINGLE
 
     def values(self) -> tuple[object, ...]:
-        return tuple(_stored(o) for o in self.options)
+        return tuple(Feature.normalize(o) for o in self.options)
 
     def test(self, value: object) -> bool:
-        return value in {_stored(o) for o in self.options}
+        return value in {Feature.normalize(o) for o in self.options}
 
     def describe(self) -> str:
-        return "one of " + ", ".join(str(_stored(o)) for o in self.options)
+        return "one of " + ", ".join(str(Feature.normalize(o)) for o in self.options)
 
 
 @dataclass(frozen=True)
@@ -266,13 +283,13 @@ class Includes(FeatureCondition):
     kinds: ClassVar[frozenset[FeatureKind]] = SETS
 
     def values(self) -> tuple[object, ...]:
-        return (_stored(self.category),)
+        return (Feature.normalize(self.category),)
 
     def test(self, value: object) -> bool:
-        return _stored(self.category) in value  # type: ignore[operator]
+        return Feature.normalize(self.category) in value  # type: ignore[operator]
 
     def describe(self) -> str:
-        return f"including {_stored(self.category)}"
+        return f"including {Feature.normalize(self.category)}"
 
 
 @dataclass(frozen=True)
@@ -283,13 +300,13 @@ class Excludes(FeatureCondition):
     kinds: ClassVar[frozenset[FeatureKind]] = SETS
 
     def values(self) -> tuple[object, ...]:
-        return (_stored(self.category),)
+        return (Feature.normalize(self.category),)
 
     def test(self, value: object) -> bool:
-        return _stored(self.category) not in value  # type: ignore[operator]
+        return Feature.normalize(self.category) not in value  # type: ignore[operator]
 
     def describe(self) -> str:
-        return f"without {_stored(self.category)}"
+        return f"without {Feature.normalize(self.category)}"
 
 
 @dataclass(frozen=True)
@@ -348,13 +365,10 @@ class Graded(FeatureCondition):
     def test(self, value: object) -> bool:
         return self.grade(value) > 0  # type: ignore[arg-type]
 
-    def check(self, fingerprint: Fingerprint) -> Check:
-        if not self.known(fingerprint):
-            return super().check(fingerprint)
-        value = fingerprint[self.feature]
-        evidence = self.grade(value)
-        reason = f"{self.feature} is {value} ({self.describe()})"
-        return Check(evidence > 0, reason, evidence)
+    def check_value(self, value: object) -> Check:
+        evidence = self.grade(value)  # type: ignore[arg-type]
+        reason = f"{self.feature} is {self.shown(value)} ({self.describe()})"
+        return Check.of(evidence > 0, reason, evidence)
 
     def describe(self) -> str:
         better, worse = ("less", "more") if self.lower else ("more", "less")
@@ -378,9 +392,10 @@ class Higher(Graded):
 
 
 @dataclass(frozen=True)
-class _Combination(Condition):  # pylint: disable=abstract-method
-    """Several conditions combined; a weight is set on the combination, not on its
-    parts."""
+class Combination(Condition, ABC):
+    """Several `conditions` combined into one, checked from the checks of its parts
+    (`AllOf`, `AnyOf`); it is graded if a part is. A weight is set on the
+    combination, not on its parts."""
 
     conditions: tuple[Condition, ...]
 
@@ -393,16 +408,13 @@ class _Combination(Condition):  # pylint: disable=abstract-method
                 f"{weighted[0]!r}."
             )
 
-    def known(self, fingerprint: Fingerprint) -> bool:
-        return self.check(fingerprint).known
-
     @property
     def graded(self) -> bool:
         return any(c.graded for c in self.conditions)
 
 
 @dataclass(frozen=True)
-class AllOf(_Combination):
+class AllOf(Combination):
     """Every condition in `conditions` holds; the evidence is the weakest. A part
     that fails decides even if another part is not known."""
 
@@ -410,28 +422,30 @@ class AllOf(_Combination):
         checks = [c.check(fingerprint) for c in self.conditions]
         known = [c for c in checks if c.known]
         failed = [c for c in checks if not c]
-        weakest = min((c.evidence for c in known), default=0.0)  # type: ignore[type-var]
+        weakest = min((c.evidence for c in known), default=0.0)
         if any(not c for c in known):
-            return Check(False, "; ".join(c.reason for c in failed), weakest)
+            return Check.of(False, "; ".join(c.reason for c in failed), weakest)
         if failed:
-            return Check(False, "; ".join(c.reason for c in failed), known=False)
-        return Check(True, "; ".join(c.reason for c in checks), weakest)
+            return Check.unknown("; ".join(c.reason for c in failed))
+        return Check.of(True, "; ".join(c.reason for c in checks), weakest)
 
 
 @dataclass(frozen=True)
-class AnyOf(_Combination):
+class AnyOf(Combination):
     """At least one condition in `conditions` holds; the evidence is the strongest.
     A part that holds decides even if another part is not known."""
 
     def check(self, fingerprint: Fingerprint) -> Check:
         checks = [c.check(fingerprint) for c in self.conditions]
         known = [c for c in checks if c.known]
-        strongest = max((c.evidence for c in known), default=0.0)  # type: ignore[type-var]
+        strongest = max((c.evidence for c in known), default=0.0)
         held = [c for c in checks if c]
         if held:
-            return Check(True, held[0].reason, strongest)
+            return Check.of(True, held[0].reason, strongest)
         reason = " or ".join(c.reason for c in checks)
-        return Check(False, reason, strongest, known=len(known) == len(checks))
+        if len(known) < len(checks):
+            return Check.unknown(reason)
+        return Check.of(False, reason, strongest)
 
 
 @dataclass(frozen=True)
@@ -445,10 +459,7 @@ class Not(Condition):
         inner = self.condition.check(fingerprint)
         if not inner.known:
             return inner
-        return Check(not inner.holds, inner.reason, -inner.evidence)  # type: ignore[operator]
-
-    def known(self, fingerprint: Fingerprint) -> bool:
-        return self.check(fingerprint).known
+        return Check.of(not inner.holds, inner.reason, -inner.evidence)
 
     @property
     def graded(self) -> bool:

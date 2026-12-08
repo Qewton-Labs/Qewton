@@ -142,6 +142,10 @@ class Problem(Printable):
         functions, coordinate components, and derivative and shift axes."""
         return frozenset(self._used_coordinates())
 
+    def spatial_coordinates(self) -> frozenset[Variable]:
+        """The coordinates the problem uses (see `coordinates`) other than its time."""
+        return self.coordinates() - {self.time}
+
     def _used_coordinates(self) -> list[Variable]:
         """The coordinates of `coordinates`, each as often as it is used."""
         found: list[Variable] = [axis for s in self.sets() for axis in s.coordinates]

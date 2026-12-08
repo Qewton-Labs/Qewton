@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from qewton.algorithms import FCN, FCNDeepONet, PCANet, FNO
 from qewton.backends import FEMBackend
-from qewton.equations.model import TaskKind
+from qewton.equations import Discretization, GridSpacing, TaskKind
 from qewton.fingerprint.approaches.approach import Approach, Family
 from qewton.fingerprint.approaches.conditions import (
     AtLeast,
@@ -22,18 +22,18 @@ from qewton.fingerprint.approaches.conditions import (
     OneOf,
     Excludes,
 )
-from qewton.fingerprint.features.names import (
+from qewton.fingerprint.features import (
     DataFeature,
     EquationFeature,
     GeometryFeature,
+    TaskFeature,
+)
+from qewton.fingerprint.measures import (
+    FourierFeature,
     ManifoldFeature,
     MappingFeature,
     PodFeature,
-    TaskFeature,
-    FourierFeature,
     Regularity,
-    GridSpacing,
-    Discretization,
 )
 
 # Conditions shared by several approaches.

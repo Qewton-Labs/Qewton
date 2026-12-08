@@ -18,18 +18,29 @@ Defining the class registers it in `FeatureExtractor.registry` under its class n
 (see `qewton.config.Registered`): re-running the definition replaces it,
 and a subclass of a registered extractor replaces that one, so a built-in extractor
 is extended by subclassing it and adding names to `produces`. `register=False` keeps
-a class out of the registry. Extractors run in the order they were registered.
+a class out of the registry. Extractors run in the order they were registered. A
+registered extractor becomes the `extractor` of the names it produces, whose
+descriptions may name its constants.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
-from typing import ClassVar
+from collections.abc import Iterable, Iterator, Mapping
+from typing import ClassVar, Protocol
 
 from qewton.config import Registered
-from qewton.fingerprint.features.feature import Feature, FeatureError, FeatureKind
+from qewton.fingerprint.features.feature import Feature, FeatureError
 from qewton.fingerprint.features.names import FeatureName
 from qewton.fingerprint.features.source import FingerprintSource, Needs
+
+
+class Named(Protocol):
+    """Anything with a name, such as a function or the layout of its samples."""
+
+    @property
+    def name(self) -> str:
+        """The name it is listed by."""
+        raise NotImplementedError
 
 
 class FeatureExtractor(Registered):
@@ -39,6 +50,12 @@ class FeatureExtractor(Registered):
 
     produces: ClassVar[tuple[FeatureName, ...]] = ()
     needs: ClassVar[tuple[Needs, ...]] = ()
+
+    def __init_subclass__(cls, register: bool = True, **kwargs):
+        super().__init_subclass__(register=register, **kwargs)
+        if cls.registry.get(cls.__name__) is cls:
+            for name in cls.produces:
+                name.extractor = cls
 
     @classmethod
     def _validate(cls, others: dict[str, type]) -> None:
@@ -59,11 +76,18 @@ class FeatureExtractor(Registered):
         if clashes:
             owners = ", ".join(f"{name} ({taken[name]})" for name in clashes)  # type: ignore[index]
             raise FeatureError(f"{cls.__name__} produces names already taken: {owners}.")
+        for name in cls.produces:
+            name.described_by(cls)
 
     @classmethod
     def names(cls) -> tuple[str, ...]:
         """The dotted names of the features this extractor may produce."""
         return tuple(name.value for name in cls.produces)
+
+    @classmethod
+    def missing(cls, source: FingerprintSource) -> tuple[Needs, ...]:
+        """The inputs this extractor needs that `source` does not provide."""
+        return tuple(need for need in cls.needs if not need.met_by(source))
 
     def extract(self, source: FingerprintSource) -> Iterator[Feature]:
         """Yield the features of `source`; called only if its `needs` are met."""
@@ -72,23 +96,12 @@ class FeatureExtractor(Registered):
     def feature(self, name: FeatureName, value: object, why: str = "") -> Feature:
         """The feature `name` with `value`. Raises FeatureError if the value is not of
         the kind `name` declares, or a category is not one of its choices."""
-        found = Feature(name.value, value, name.kind, why, type(self).__name__)
-        if name.choices:
-            values = (
-                found.value if name.kind is FeatureKind.CATEGORIES else (found.value,)
-            )
-            unknown = sorted(set(values) - set(name.choices))
-            if unknown:
-                raise FeatureError(
-                    f"{name} cannot be {', '.join(map(repr, unknown))}; its values are "
-                    f"{', '.join(map(repr, name.choices))}."
-                )
-        return found
+        return name.feature(value, why, type(self).__name__)
 
     def run(self, source: FingerprintSource) -> tuple[Feature, ...]:
         """The features of `source`, or none if its needs are not met. Raises
         FeatureError for a feature this extractor does not declare in `produces`."""
-        if not source.provides(self.needs):
+        if self.missing(source):
             return ()
         found = tuple(self.extract(source))
         declared = set(self.names())
@@ -101,6 +114,16 @@ class FeatureExtractor(Registered):
         return found
 
     @staticmethod
-    def listed(items: Iterable[object], text: Callable[[object], str] = str) -> str:
-        """`items` as a sorted, comma-separated list, each shown by `text`."""
-        return ", ".join(sorted(text(item) for item in items))
+    def listed(items: Iterable[object]) -> str:
+        """`items` as text, sorted and comma-separated."""
+        return ", ".join(sorted(str(item) for item in items))
+
+    @staticmethod
+    def named(items: Iterable[Named]) -> str:
+        """The names of `items`, in their order and comma-separated."""
+        return ", ".join(item.name for item in items)
+
+    @staticmethod
+    def each(found: Mapping[Named, object]) -> str:
+        """The name of each item of `found` with its value."""
+        return "; ".join(f"{item.name}: {value}" for item, value in found.items())

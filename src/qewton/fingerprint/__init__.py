@@ -11,67 +11,9 @@
 See README.md for how to add features and approaches.
 """
 
-from qewton.fingerprint import approaches, measures
+from qewton.fingerprint import approaches, features, measures
 from qewton.fingerprint.approaches import *  # noqa: F401,F403  # pylint: disable=wildcard-import,unused-wildcard-import
+from qewton.fingerprint.features import *  # noqa: F401,F403  # pylint: disable=wildcard-import,unused-wildcard-import
 from qewton.fingerprint.measures import *  # noqa: F401,F403  # pylint: disable=wildcard-import,unused-wildcard-import
-from qewton.fingerprint.features import (
-    AnalysisFeature,
-    CorrelationFeature,
-    DataFeature,
-    DataLayoutFeatures,
-    DomainKind,
-    EquationFeature,
-    EquationFeatures,
-    Feature,
-    FeatureError,
-    FeatureExtractor,
-    FeatureKind,
-    FeatureName,
-    Fingerprint,
-    FingerprintSource,
-    FourierFeature,
-    GeometryFeature,
-    ManifoldFeature,
-    GeometryFeatures,
-    MappingFeature,
-    Needs,
-    NoiseFeature,
-    PodFeature,
-    Regularity,
-    TaskFeature,
-    TaskFeatures,
-    ValueFeature,
-)
 
-__all__ = (
-    list(approaches.__all__)
-    + list(measures.__all__)
-    + [
-        "AnalysisFeature",
-        "CorrelationFeature",
-        "DataFeature",
-        "DataLayoutFeatures",
-        "DomainKind",
-        "EquationFeature",
-        "EquationFeatures",
-        "Feature",
-        "FeatureError",
-        "FeatureExtractor",
-        "FeatureKind",
-        "FeatureName",
-        "Fingerprint",
-        "FingerprintSource",
-        "FourierFeature",
-        "GeometryFeature",
-        "ManifoldFeature",
-        "GeometryFeatures",
-        "MappingFeature",
-        "Needs",
-        "NoiseFeature",
-        "PodFeature",
-        "Regularity",
-        "TaskFeature",
-        "TaskFeatures",
-        "ValueFeature",
-    ]
-)
+__all__ = list(approaches.__all__) + list(features.__all__) + list(measures.__all__)

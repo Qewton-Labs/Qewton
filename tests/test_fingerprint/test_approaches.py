@@ -13,13 +13,13 @@ from qewton.fingerprint import (
     Approach,
     AtLeast,
     AtMost,
+    Combination,
     DataAnalysis,
     DataDrivenDeepOnet,
     DataFeature,
     EquationFeature,
     Excludes,
     Family,
-    Feature,
     Fingerprint,
     FiniteElements,
     Fit,
@@ -31,6 +31,7 @@ from qewton.fingerprint import (
     MappingFeature,
     Not,
     OneOf,
+    Outcome,
     PCANetApproach,
     PhysicsInformedDeepOnet,
     PinnWithFcn,
@@ -62,10 +63,10 @@ def grid_learning():
 
 FINGERPRINT = Fingerprint(
     (
-        Feature.of(TaskFeature.KIND, TaskKind.FORWARD),
-        Feature.of(TaskFeature.EQUATIONS, True),
-        Feature.of(EquationFeature.SPACE_ORDER, 2),
-        Feature.of(EquationFeature.PDE_TYPES, {"elliptic"}),
+        TaskFeature.KIND.feature(TaskKind.FORWARD),
+        TaskFeature.EQUATIONS.feature(True),
+        EquationFeature.SPACE_ORDER.feature(2),
+        EquationFeature.PDE_TYPES.feature({"elliptic"}),
     )
 )
 
@@ -260,9 +261,9 @@ class TestMeasuredRanking:
 
 GRADED = Fingerprint(
     (
-        Feature.of(PodFeature.OUTPUTS_RANK_SHARE, 0.1),
-        Feature.of(MappingFeature.LINEAR_SCORE, 0.75),
-        Feature.of(DataFeature.SAMPLES, 200),
+        PodFeature.OUTPUTS_RANK_SHARE.feature(0.1),
+        MappingFeature.LINEAR_SCORE.feature(0.75),
+        DataFeature.SAMPLES.feature(200),
     )
 )
 
@@ -298,6 +299,16 @@ class TestGraded:
     def test_an_unknown_feature_gives_no_evidence(self):
         check = Higher(DataFeature.BYTES, good=10, bad=1).check(GRADED)
         assert not check.known and not check and check.evidence == 0
+
+    def test_a_check_has_an_outcome(self):
+        assert Is(DataFeature.SAMPLES, 200).check(GRADED).outcome is Outcome.HOLDS
+        assert Is(DataFeature.SAMPLES, 1).check(GRADED).outcome is Outcome.FAILS
+        assert Has(DataFeature.BYTES).check(GRADED).outcome is Outcome.UNKNOWN
+
+    def test_a_combination_needs_its_own_check(self):
+        parts = (Has(DataFeature.BYTES),)
+        with pytest.raises(TypeError, match="abstract"):
+            Combination(parts)  # pylint: disable=abstract-class-instantiated
 
     def test_combinations_decide_from_their_known_parts(self):
         unknown = Has(DataFeature.BYTES)

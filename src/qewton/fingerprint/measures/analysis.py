@@ -7,8 +7,8 @@
 
 A fingerprint without an analysis reads only the shapes of the data. With one, the
 measures' features follow those of the extractors, and the `analysis.*` features
-come last: how many samples were used, the backend, and which measures ran or were
-skipped, with the reasons.
+come last: how many samples were used, the backend, which measures ran, and which
+could not run or did not read some of the sampled functions, with the reasons.
 """
 
 from __future__ import annotations
@@ -17,13 +17,47 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from qewton.backends import ComputingBackend
-from qewton.equations.analysis import AnalysisContext
-from qewton.fingerprint.features.extractor import FeatureExtractor
-from qewton.fingerprint.features.feature import Feature
-from qewton.fingerprint.features.names import AnalysisFeature
-from qewton.fingerprint.features.source import FingerprintSource, Needs
+from qewton.equations import AnalysisContext
+from qewton.fingerprint.features import (
+    Feature,
+    FeatureExtractor,
+    FeatureKind,
+    FeatureName,
+    FingerprintSource,
+    Needs,
+)
 from qewton.fingerprint.measures.measure import Measure
 from qewton.fingerprint.measures.values import SampledValues
+
+
+class AnalysisFeature(FeatureName):
+    """How a data analysis (`DataAnalysis`) ran: on how many samples, with which
+    backend, which measures ran, and which could not run or did not read some of
+    the sampled functions; these come last."""
+
+    SAMPLES = (
+        "analysis.samples",
+        FeatureKind.INT,
+        "The number of samples the measures used, at most the number asked for: "
+        "the drawn instances if inputs and outputs pair up (an index per batch axis "
+        "the outputs vary along), else the fewest drawn of any sampled function.",
+    )
+    BACKEND = (
+        "analysis.backend",
+        FeatureKind.CATEGORY,
+        'The computing backend of the measures, e.g. "NumPyBackend".',
+    )
+    MEASURES = (
+        "analysis.measures",
+        FeatureKind.CATEGORIES,
+        "The measures that ran, by class name.",
+    )
+    SKIPPED = (
+        "analysis.skipped",
+        FeatureKind.CATEGORIES,
+        "The measures that could not run, or ran without reading some of the "
+        "sampled functions, by class name; the reasons are in `why`.",
+    )
 
 
 @dataclass(frozen=True)
@@ -37,8 +71,9 @@ class DataAnalysis:
     `backend` computes the measures; by default the backend of the data, numpy if
     the functions use different ones.
 
-    Raises ValueError for fewer than one sample, and TypeError for a measure that is
-    not a `Measure` class.
+    Raises ValueError for fewer than one sample or a negative seed, and TypeError
+    for a measure that is not a `Measure` class or a backend that is not a
+    `ComputingBackend` class.
     """
 
     samples: int = 100
@@ -47,29 +82,42 @@ class DataAnalysis:
     backend: type[ComputingBackend] | None = None
 
     def __post_init__(self):
-        if (
-            isinstance(self.samples, bool)
-            or not isinstance(self.samples, int)
-            or self.samples < 1
-        ):
+        if not self._count(self.samples) or self.samples < 1:
             raise ValueError(
                 f"A data analysis needs one sample or more, got {self.samples!r}."
+            )
+        if not self._count(self.seed) or self.seed < 0:
+            raise ValueError(
+                f"The seed of a data analysis is an int of 0 or more, got {self.seed!r}."
+            )
+        if self.backend is not None and not self._subclass(
+            self.backend, ComputingBackend
+        ):
+            raise TypeError(
+                "`backend` must be a ComputingBackend class, e.g. NumPyBackend, got "
+                f"{self.backend!r}."
             )
         if self.measures is not None:
             if not isinstance(self.measures, Iterable):
                 raise TypeError("`measures` must be a list of Measure classes.")
             measures = tuple(self.measures)
-            wrong = [
-                m
-                for m in measures
-                if not (isinstance(m, type) and issubclass(m, Measure))
-            ]
+            wrong = [m for m in measures if not self._subclass(m, Measure)]
             if wrong:
                 raise TypeError(
                     "`measures` must be Measure classes, got "
                     f"{', '.join(repr(m) for m in wrong)}."
                 )
             object.__setattr__(self, "measures", measures)
+
+    @staticmethod
+    def _count(value: object) -> bool:
+        """Whether `value` is an int, not a bool."""
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    @staticmethod
+    def _subclass(value: object, base: type) -> bool:
+        """Whether `value` is a subclass of `base`."""
+        return isinstance(value, type) and issubclass(value, base)
 
     @property
     def chosen(self) -> tuple[type[Measure], ...]:
@@ -85,7 +133,7 @@ class DataAnalysis:
     def features(self, source: FingerprintSource) -> tuple[Feature, ...]:
         """The features of the chosen measures on `source`, then the `analysis.*`
         features."""
-        values = source.values if source.has(Needs.VALUES) else None
+        values = source.values if Needs.VALUES.met_by(source) else None
         found: list[Feature] = []
         ran: list[str] = []
         skipped: dict[str, str] = {}
@@ -97,6 +145,8 @@ class DataAnalysis:
                 continue
             found += measure.run(source)
             ran.append(kind.__name__)
+            if measure.skipped:
+                skipped[kind.__name__] = "; ".join(str(s) for s in measure.skipped)
         found += AnalysisSummary(self, values, ran, skipped).run(source)
         return tuple(found)
 

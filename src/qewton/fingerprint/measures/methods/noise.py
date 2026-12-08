@@ -8,11 +8,32 @@ from typing import ClassVar
 
 import numpy as np
 
-from qewton.fingerprint.features.feature import Feature
-from qewton.fingerprint.features.names import NoiseFeature
+from qewton.fingerprint.features import Feature, FeatureKind, FeatureName
 from qewton.fingerprint.measures.compute import Calculator
 from qewton.fingerprint.measures.methods.sided import SidedMeasure
+from qewton.fingerprint.measures.requirement import SampleNeed
 from qewton.fingerprint.measures.values import SampledFunction, SampledValues, Side
+
+
+class NoiseFeature(FeatureName):
+    """An estimate of the noise in the sampled fields on grids (`NoiseLevel`), from
+    differences between neighbours; absent for a side without a field on a grid."""
+
+    INPUTS_LEVEL = (
+        "noise.inputs.level",
+        FeatureKind.FLOAT,
+        "The noise of the noisiest input field relative to its variation: the "
+        "standard deviation estimated from differences of order 1 to "
+        "{extractor.ORDERS} along its grid axes, the smallest estimate, over the "
+        "standard deviation of the field. An upper bound, as roughness of the field "
+        "counts as noise.",
+    )
+    OUTPUTS_LEVEL = (
+        "noise.outputs.level",
+        FeatureKind.FLOAT,
+        "The noise of the noisiest output field relative to its variation, "
+        "estimated in the same way.",
+    )
 
 
 class NoiseLevel(SidedMeasure[NoiseFeature]):
@@ -29,28 +50,17 @@ class NoiseLevel(SidedMeasure[NoiseFeature]):
         Side.OUTPUTS: NoiseFeature.OUTPUTS_LEVEL,
     }
 
+    NEEDS = (SampleNeed.GRID, SampleNeed.NEIGHBOURS)
     ORDERS: ClassVar[int] = 4
-
-    def requirement(self) -> str:
-        return "needs a field on a grid with two or more points along an axis"
-
-    def fields(
-        self, values: SampledValues, side: Side | None = None
-    ) -> tuple[SampledFunction, ...]:
-        return tuple(
-            f
-            for f in values.select(side, grid=True)
-            if any(self._orders(f.stacked.shape[axis]) for axis in f.grid_axes)
-        )
 
     def measure_side(
         self,
         values: SampledValues,
-        fields: tuple[SampledFunction, ...],
+        functions: tuple[SampledFunction, ...],
         names: NoiseFeature,
     ) -> Iterator[Feature]:
         yield self.summarized(
-            names, {f: self.share(self._level(values.calc, f)) for f in fields}
+            names, {f: self.share(self._level(values.calc, f)) for f in functions}
         )
 
     def _orders(self, size: int) -> range:
@@ -68,7 +78,7 @@ class NoiseLevel(SidedMeasure[NoiseFeature]):
         noise = min(
             calc.number(math.mean(math.square(math.diff(x, order, axis))))
             / comb(2 * order, order)
-            for axis in function.grid_axes
-            for order in self._orders(function.stacked.shape[axis])
+            for axis, size in zip(function.grid_axes, function.grid_shape)
+            for order in self._orders(size)
         )
         return float(np.sqrt(noise / variance))

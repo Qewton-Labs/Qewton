@@ -19,6 +19,7 @@ from qewton.fingerprint.approaches.conditions import (
     AtLeast,
     AtMost,
     Check,
+    Combination,
     Condition,
     Excludes,
     FeatureCondition,
@@ -30,6 +31,7 @@ from qewton.fingerprint.approaches.conditions import (
     Lower,
     Not,
     OneOf,
+    Outcome,
 )
 from qewton.fingerprint.approaches.recommend import Recommendation, recommend
 
@@ -53,6 +55,7 @@ __all__ = [
     "AtLeast",
     "AtMost",
     "Check",
+    "Combination",
     "Condition",
     "Excludes",
     "FeatureCondition",
@@ -64,6 +67,7 @@ __all__ = [
     "Lower",
     "Not",
     "OneOf",
+    "Outcome",
     "Recommendation",
     "recommend",
     "DataDrivenDeepOnet",

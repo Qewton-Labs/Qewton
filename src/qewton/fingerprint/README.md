@@ -19,6 +19,7 @@ fingerprint = Fingerprint.of(task)       # a Task or an AnalysisContext
 print(fingerprint)                       # one line per feature, with its reason
 fingerprint[DataFeature.POINTS_FIXED]    # the value of one feature
 Fingerprint.from_json(fingerprint.to_json()) == fingerprint
+qewton.config.save(fingerprint, path)    # saved like any Serializable
 
 print(recommend(task))                   # every approach, ranked, with its reasons
 
@@ -34,7 +35,7 @@ built-in PCA-Net (`approaches/builtin.py`):
 
 ```python
 from qewton.algorithms import PCANet
-from qewton.equations.model.task import TaskKind
+from qewton.equations import TaskKind
 from qewton.fingerprint import (
     Approach, DataFeature, Family, Higher, Is, Lower, MappingFeature, PodFeature,
     TaskFeature,
@@ -94,8 +95,9 @@ DeepONet from data (FCNDeepONet) [operator learning]: suitable, score +3.2 (4 of
 ```
 
 - Feature names are enums, one per group: `TaskFeature`, `EquationFeature`,
-  `GeometryFeature`, `DataFeature` (`features/names.py`). Each member documents its
-  feature: `print(DataFeature.catalog())` lists a group with the type, meaning and
+  `GeometryFeature`, `DataFeature` (`features/names.py`), and those of the measures
+  (`PodFeature`, `FourierFeature`, ...) in their measure modules. Each member
+  documents its feature: `print(DataFeature.catalog())` lists a group with the type, meaning and
   allowed values of every feature, `print(FeatureName.catalog())` all of them, and
   `DataFeature.SAMPLES.describe()` one.
 - A condition is checked against its feature when it is made: `AtLeast` on a bool,
@@ -136,7 +138,7 @@ approach (a method of its own) or, with F4, a config rule of an approach.
 | InfSupStablePair | includes saddle point | inf-sup stable pairs (Taylor-Hood); block preconditioner | config of FiniteElements |
 | OdeIntegrator | includes ode | an ODE integrator (implicit for stiff problems) | approach |
 | PointwiseSolve | includes algebraic | a pointwise solve; boundary conditions do not apply | approach |
-| HigherOrderElements | `EquationFeature.MAX_SPACE` is H2 or higher | C1 elements (Argyris, Hermite), C0 interior penalty, or a mixed splitting | config of FiniteElements |
+| HigherOrderElements | `EquationFeature.MAX_SPACE_ORDER` is at least 2 | C1 elements (Argyris, Hermite), C0 interior penalty, or a mixed splitting | config of FiniteElements |
 | Newton | `EquationFeature.LINEAR` is False | Newton (or Picard) iteration | solver config |
 | ActiveSet | `EquationFeature.INEQUALITIES`; `COMPLEMENTARITY` for semismooth Newton | a projection or active-set method | solver config |
 | StationarySolves | time decoupled from the unknowns (no feature yet) | a sequence of stationary solves, one per time | solver config |
@@ -181,9 +183,13 @@ class SpectrumFeatures(FeatureExtractor):
 ```
 
 A member is its dotted path, the `FeatureKind` of its value, a description and, for
-categories, the enum (or tuple of strings) of the values it can take. The extractor
+categories, the enum (or tuple of values) of the values it can take. The extractor
 must yield values of that kind and among those values, or a FeatureError says which
-feature is wrong. To add a feature to a built-in group, subclass its extractor, add
+feature is wrong; `SpectrumFeature.DECAY.feature(2.5)` makes a feature the same way.
+A description may name constants of the extractor that produces the feature, as
+`"{extractor.LEVEL:.0%} of the energy"`: they are filled in from the registered
+extractor, so a subclass that changes the constant changes the text, and an
+extractor without the constant is refused when it is defined. To add a feature to a built-in group, subclass its extractor, add
 the new names to `produces` and yield them after the built-in ones. A feature read
 from the values of the samples is a measure instead (see below).
 
@@ -207,8 +213,9 @@ DataAnalysis(backend=TorchBackend)                     # compute with torch
   samples at them: for u_ij over a_i and f_j, the drawn u_ij with the a_i and f_j
   of the same indices (`SampledValues.pairing`). The number used is reported
   last, in `analysis.samples` ("100 of 2000 samples, drawn with seed 0"), with the
-  backend, the measures that ran (`analysis.measures`) and those skipped
-  (`analysis.skipped`, the reasons in `why`). `print(recommend(...))` ends with them.
+  backend, the measures that ran (`analysis.measures`) and those that could not
+  run or did not read some function (`analysis.skipped`, the reasons in `why`).
+  `print(recommend(...))` ends with them.
 - **Inputs and outputs**: the varying functions and the unknowns with data, so the
   data of any task is measured, not only that of `learn`: a parameter sweep with
   arrays, the observations of an inverse problem. Measures of how outputs follow
@@ -216,11 +223,13 @@ DataAnalysis(backend=TorchBackend)                     # compute with torch
   output varies along the same batch axes, and every input along some of them (as
   for `learn`, or observations of every combination of two parameters); otherwise
   they are skipped with the reason.
-- **Layouts**: measures that need a grid (`FourierSpectrum`, `NoiseLevel`) skip
-  meshes and point clouds; `PodSpectrum` and `IntrinsicDimension` need the same
-  points in every sample, and `CorrelationLength` also their positions (a grid, or
-  the geometry of the configuration or of the set), so it measures grids, meshes
-  and point clouds alike. An approach for meshes (a GNN, a transformer operator) is
+- **Layouts**: each measure declares what it needs of a function (`NEEDS`, members
+  of `SampleNeed`, and `LEAST` drawn samples; see `Requirement`). Measures that
+  need a grid (`FourierSpectrum`, `NoiseLevel`) skip meshes and point clouds;
+  `PodSpectrum` and `IntrinsicDimension` need the same points in every sample
+  (`FIXED`), and `CorrelationLength` also their positions (`POSITIONS_KNOWN`: a
+  grid, or the geometry of the configuration or of the set), so it measures grids,
+  meshes and point clouds alike. An approach for meshes (a GNN, a transformer operator) is
   assessed from these and the layout features.
 - **Backends**: the drawn samples become tensors of one computing backend, by
   default that of the data (numpy if the functions use different ones), and the
@@ -235,18 +244,23 @@ features per side in `SIDES`; a measure of the mapping is a `PairedMeasure`.
 | Measure | Features | Measured as |
 |---|---|---|
 | `ValueRanges` | `values.finite`, `values.constant`, `values.scale_ratio` | NaN and infinity; functions equal in every sample; largest over smallest standard deviation of a component |
-| `PodSpectrum` | `pod.{inputs,outputs}.modes`, `.rank_share`, `.resolved` | modes for 99 % of the variance, from the SVD of the Gram matrix of the samples; as a share of min(samples - 1, values per sample); resolved if there are twice as many samples as modes |
-| `FourierSpectrum` | `fourier.{inputs,outputs}.modes`, `.mode_share`, `.tail`, `.periodic`, `.decay`, `.regularity` | modes per grid axis for 99 % of the energy, also as a share of the resolved wavenumbers; share of energy above half the resolved wavenumbers; jump across the ends of each axis; exponent p of E ~ k^-p over the middle wavenumbers of the field times a window that vanishes at the ends, and from it smooth, kinks (p ≈ 4), jumps (p ≈ 2) or rough |
-| `NoiseLevel` | `noise.{inputs,outputs}.level` | noise from differences of order 1 to 4 between neighbours, relative to the field |
-| `CorrelationLength` | `correlation.{inputs,outputs}.length`, `.resolution` | distance at which the correlation of the values at two points across the samples falls below 1/e, averaged in bins of distance over up to 400 points, as a share of the extent; points per correlation length |
-| `IntrinsicDimension` | `manifold.{inputs,outputs}.dimension`, `.curved` | TwoNN: from the ratio of the distances of each sample to its second and first nearest neighbour; curved if 99 % of the variance needs more than 2 d + 1 principal components |
-| `Linearity` | `mapping.linear_score` | held-out R² of ridge regression with a linear kernel, 5 folds |
-| `LearningCurve` | `mapping.kernel_score`, `mapping.gain` | held-out R² with a Gaussian kernel; rise of the better score from half to all training samples |
+| `PodSpectrum` | `pod.{inputs,outputs}.modes`, `.rank_share`, `.resolved` | modes for `LEVEL` of the variance (`PodShares`, from the SVD of the Gram matrix of the samples); as a share of min(samples - 1, values per sample); resolved if there are `SAMPLES_PER_MODE` samples per mode |
+| `FourierSpectrum` | `fourier.{inputs,outputs}.modes`, `.mode_share`, `.tail`, `.periodic`, `.decay`, `.regularity` | modes per grid axis for `LEVEL` of the energy, also as a share of the resolved wavenumbers; share of energy above `AxisSpectrum.TAIL_FROM` of the resolved wavenumbers; jump across the ends of each axis; exponent p of E ~ k^-p over the middle wavenumbers of the field times a window that vanishes at the ends, and from it smooth, kinks (p ≈ 4), jumps (p ≈ 2) or rough |
+| `NoiseLevel` | `noise.{inputs,outputs}.level` | noise from differences of order 1 to `ORDERS` between neighbours, relative to the field |
+| `CorrelationLength` | `correlation.{inputs,outputs}.length`, `.resolution` | distance at which the correlation of the values at two points across the samples falls below `FALLS_TO`, averaged in `BINS` bins of distance over up to `POINTS` points, as a share of the extent; points per correlation length |
+| `IntrinsicDimension` | `manifold.{inputs,outputs}.dimension`, `.curved` | TwoNN: from the ratio of the distances of each sample to its second and first nearest neighbour; curved if `LEVEL` of the variance needs more than `flat_modes(d)` = 2 d + 1 principal components |
+| `Linearity` | `mapping.linear_score` | held-out R² of ridge regression with a linear kernel, on `KernelRidge.FOLDS` folds |
+| `LearningCurve` | `mapping.kernel_score`, `mapping.gain` | held-out R² with a Gaussian kernel; rise of the better score from `PART` of the training samples to all of them |
+
+The constants and their defaults are listed in
+[features/README.md](features/README.md).
 
 A measure is a `Measure` subclass (`measures/measure.py`), registered apart from the
-extractors. It says in `skip` why it cannot run on the drawn values, and yields its
-features from `measure(values)`; `values.select(side, grid=True, ...)` picks the
-sampled functions it can use and `values.calc` computes on their backend.
+extractors. It declares what it needs of a function (`NEEDS`, `LEAST`), says in
+`skip` why it cannot run on the drawn values at all, and yields its features from
+`measure(values)`; `values.select(measure.requirement, side)` picks the sampled
+functions it can read, `skipped` lists those it did not read, and `values.calc`
+computes on their backend.
 
 ## Pipeline
 
@@ -280,15 +294,17 @@ All extension points are classes. Defining a subclass registers it (see
 ```python
 class Feature:            # name, value, kind (bool, int, float, category, categories),
                           # why, extractor
-class Fingerprint:        # the features of one task, by name; versioned; to and from JSON
+class Fingerprint:        # the features of one task, by name; versioned; saved as a
+                          # JsonSerializable (qewton.config.save), JSON as text
 ```
 
 ### FeatureExtractor
 
 One subclass per group of features (see "Adding a feature"). It declares the feature
 names it produces and what it needs (`Needs`: classifiable equations, samples); it is
-skipped when an input is missing. A new kind of input is a new `Needs` member and an
-entry in `FingerprintSource.has`.
+skipped when an input is missing, with a logged warning if it was asked for by
+`Fingerprint.of(task, extractors=...)`. A new kind of input is a new `Needs` member
+with its test of a `FingerprintSource`.
 
 ### Approach
 
@@ -339,7 +355,8 @@ Each group is one extractor. [features/README.md](features/README.md) is the
 reference: which class produces each group, how the measures compute their features
 and with which constants, the building blocks of measures (`Calculator`,
 `KernelRidge`, `GridSpectra`, ...) and the conditions approaches state on features.
-Every feature is documented in [features/names.py](features/names.py).
+Every feature is documented in [features/names.py](features/names.py) or, for the
+measures, in its measure module.
 
 **Task**: kind (forward solve, parameter sweep, inverse problem, learned mapping);
 numbers of unknowns, varying inputs and observed functions; training mode per unknown.
@@ -358,7 +375,8 @@ holds which coordinate comes from the `DataConfiguration` of its `FunctionData`,
 else from the order of the function's inputs (see `equations/model/axes.py`); the
 measures draw the samples in that order.
 
-Implemented: one extractor and one enum per group (`features/names.py`), `task.*`,
+Implemented: one extractor and one enum per group (`features/names.py` and the
+measure modules), `task.*`,
 `equations.*`, `geometry.*` and `data.*`; `data.grids.spacing` tells evenly spaced
 grids (from their geometry) from uneven ones and from grids without a geometry. The meaning, type and values of each
 feature are listed by `print(FeatureName.catalog())`.
@@ -373,7 +391,7 @@ sufficiency):
 
 | Feature | Measured as | Informs |
 |---|---|---|
-| POD spectrum | singular value decay; modes for 99 % energy | PCA-Net latent size; low rank favours linear and POD methods |
+| POD spectrum | singular value decay; modes for `LEVEL` of the energy | PCA-Net latent size; low rank favours linear and POD methods |
 | Linearity | residual of a ridge regression from inputs to outputs | linear operator methods; depth of the network |
 | Noise level | difference-based variance estimate, energy at the highest frequencies | regularization, robust losses, early stopping |
 | Fourier spectrum | energy per wavenumber, decay rate, energy at the Nyquist frequency | FNO modes; whether the resolution suffices |

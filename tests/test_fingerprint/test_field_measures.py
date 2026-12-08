@@ -201,6 +201,15 @@ class TestCorrelationLength:
         expected = np.sqrt(2) * length / np.ptp(points, axis=0).max()
         assert found[CorrelationFeature.INPUTS_LENGTH] == pytest.approx(expected, rel=0.2)
 
+    def test_a_constant_field_is_listed_as_skipped(self):
+        found = measured(RNG.normal(size=(20, 32)), np.zeros((20, 32)), CorrelationLength)
+        assert CorrelationFeature.INPUTS_LENGTH in found
+        assert CorrelationFeature.OUTPUTS_LENGTH not in found
+        assert found[AnalysisFeature.MEASURES] == ("CorrelationLength",)
+        assert found.feature(AnalysisFeature.SKIPPED).why == (
+            f"CorrelationLength: u: {CorrelationLength.CONSTANT}"
+        )
+
     def test_on_the_nodes_of_a_mesh_placed_by_its_set(self):
         mesh = square_mesh(15)
         Omega = eq.domain(mesh)
@@ -246,7 +255,10 @@ class TestCorrelationLength:
         skipped = Fingerprint.of(
             task, analysis=DataAnalysis(measures=[CorrelationLength])
         )
-        assert "known points" in skipped.feature(AnalysisFeature.SKIPPED).why
+        assert skipped.feature(AnalysisFeature.SKIPPED).why == (
+            "CorrelationLength: g, w: needs points at known positions (a grid or a "
+            "geometry)"
+        )
 
 
 class TestIntrinsicDimension:

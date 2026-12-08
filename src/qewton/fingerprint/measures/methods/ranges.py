@@ -7,11 +7,37 @@ from collections.abc import Iterator
 
 import numpy as np
 
-from qewton.fingerprint.features.feature import Feature
-from qewton.fingerprint.features.names import ValueFeature
+from qewton.fingerprint.features import Feature, FeatureKind, FeatureName
 from qewton.fingerprint.measures.compute import Calculator
 from qewton.fingerprint.measures.measure import Measure
+from qewton.fingerprint.measures.requirement import SampleNeed
 from qewton.fingerprint.measures.values import SampledFunction, SampledValues
+
+
+class ValueFeature(FeatureName):
+    """The values of the sampled functions (`ValueRanges`); only with a data
+    analysis (`DataAnalysis`), measured on the drawn samples."""
+
+    FINITE = (
+        "values.finite",
+        FeatureKind.BOOL,
+        "Whether every drawn value is finite (no NaN or infinity); the other "
+        "measures leave out functions that are not.",
+    )
+    CONSTANT = (
+        "values.constant",
+        FeatureKind.INT,
+        "The number of sampled functions that are the same in every drawn sample; a "
+        "constant input carries no information. Only functions with "
+        "{extractor.LEAST} or more drawn samples count.",
+    )
+    SCALE_RATIO = (
+        "values.scale_ratio",
+        FeatureKind.FLOAT,
+        "The largest standard deviation of a component of the sampled functions "
+        "over the smallest (over samples and points, constant components left "
+        "out); a large ratio calls for normalizing each one.",
+    )
 
 
 class ValueRanges(Measure):
@@ -21,7 +47,9 @@ class ValueRanges(Measure):
 
     produces = tuple(ValueFeature)
 
-    # The drawn samples needed to tell whether a function changes.
+    # What a function needs to tell whether it changes: the same points in its
+    # drawn samples, and LEAST of them.
+    NEEDS = (SampleNeed.FIXED,)
     LEAST = 2
 
     def measure(self, values: SampledValues) -> Iterator[Feature]:
@@ -40,7 +68,8 @@ class ValueRanges(Measure):
 
     def _constant(self, values: SampledValues) -> Feature:
         """The number of functions that are the same in every drawn sample."""
-        varied = values.select(stacked=True, least=self.LEAST)
+        varied = values.select(self.requirement)
+        self.skipped += self.requirement.shortfalls(values.functions)
         constant = [f for f in varied if self._unchanged(values.calc, f)]
         if constant:
             why = self.named(constant)

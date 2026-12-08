@@ -13,10 +13,10 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from qewton.fingerprint.features.feature import Feature
-from qewton.fingerprint.features.names import CorrelationFeature
+from qewton.fingerprint.features import Feature, FeatureKind, FeatureName
 from qewton.fingerprint.measures.compute import Calculator
 from qewton.fingerprint.measures.methods.sided import SidedMeasure
+from qewton.fingerprint.measures.requirement import SampleNeed, Skipped
 from qewton.fingerprint.measures.values import SampledFunction, SampledValues, Side
 
 
@@ -59,6 +59,42 @@ class Correlogram:
         return extent
 
 
+class CorrelationFeature(FeatureName):
+    """Over which distance the values of the sampled fields go together
+    (`CorrelationLength`), from the correlation between the values at two points
+    across the samples; for fields with the same points in every sample whose
+    positions are known (a grid, or a geometry: grids, meshes and point clouds
+    alike). Distances are measured with every coordinate scaled so that the longest
+    side of its points spans `SampledFunction.EXTENT`. Absent for a side without
+    such a field."""
+
+    INPUTS_LENGTH = (
+        "correlation.inputs.length",
+        FeatureKind.FLOAT,
+        "The shortest correlation length of an input field: the distance at which "
+        "the correlation between the values at two points falls below "
+        "{extractor.FALLS_TO:.3g}, as a share of the extent of the points; 1 if it "
+        "does not fall that far.",
+    )
+    INPUTS_RESOLUTION = (
+        "correlation.inputs.resolution",
+        FeatureKind.FLOAT,
+        "The fewest points per correlation length along a line through an input "
+        "field: below about 4 the points do not resolve its structure.",
+    )
+    OUTPUTS_LENGTH = (
+        "correlation.outputs.length",
+        FeatureKind.FLOAT,
+        "The shortest correlation length of an output field.",
+    )
+    OUTPUTS_RESOLUTION = (
+        "correlation.outputs.resolution",
+        FeatureKind.FLOAT,
+        "The fewest points per correlation length along a line through an output "
+        "field.",
+    )
+
+
 @dataclass(frozen=True)
 class CorrelationNames:
     """The features `CorrelationLength` yields for one side."""
@@ -88,36 +124,26 @@ class CorrelationLength(SidedMeasure[CorrelationNames]):
         ),
     }
 
+    NEEDS = (SampleNeed.FIELD, SampleNeed.FIXED, SampleNeed.POSITIONS_KNOWN)
     LEAST = 5
     POINTS: ClassVar[int] = 400
     BINS: ClassVar[int] = 20
     # The correlation below which the values at two points no longer go together.
     FALLS_TO: ClassVar[float] = float(np.exp(-1.0))
-
-    def requirement(self) -> str:
-        return (
-            "needs a field with the same, known points in every sample and "
-            f"{self.LEAST} or more drawn samples"
-        )
-
-    def fields(
-        self, values: SampledValues, side: Side | None = None
-    ) -> tuple[SampledFunction, ...]:
-        return values.select(
-            side, fields=True, stacked=True, placed=True, least=self.LEAST
-        )
+    # Why a function without a correlation length has none.
+    CONSTANT: ClassVar[str] = "fewer than two of its points vary across the samples"
 
     def measure_side(
         self,
         values: SampledValues,
-        fields: tuple[SampledFunction, ...],
+        functions: tuple[SampledFunction, ...],
         names: CorrelationNames,
     ) -> Iterator[Feature]:
-        found = {
-            f: measured
-            for f in fields
-            if (measured := self._length(values.calc, f, values.seed)) is not None
-        }
+        found = {f: self._length(values.calc, f, values.seed) for f in functions}
+        self.skipped += [
+            Skipped(f.name, self.CONSTANT) for f, m in found.items() if not m
+        ]
+        found = {f: measured for f, measured in found.items() if measured}
         if not found:
             return
         lengths = {f: self.rounded(length) for f, (length, _) in found.items()}
@@ -141,7 +167,7 @@ class CorrelationLength(SidedMeasure[CorrelationNames]):
             return None
         kept, correlation = found
         where = function.positions(kept)
-        distances = np.sqrt(((where[:, None] - where[None]) ** 2).sum(axis=-1))
+        distances = np.sqrt(calc.pairwise_squared(calc.constant(where, function.stacked)))
         length = Correlogram.of(distances, correlation, self.BINS).falls(
             self.FALLS_TO, SampledFunction.EXTENT
         )

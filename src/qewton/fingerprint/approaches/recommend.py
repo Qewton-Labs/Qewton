@@ -13,16 +13,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
-from qewton.equations.analysis import AnalysisContext
-from qewton.equations.model import Task
+from qewton.equations import AnalysisContext, Task
 from qewton.fingerprint.approaches.approach import Approach, Assessment, Fit
-from qewton.fingerprint.features.fingerprint import Fingerprint
-from qewton.fingerprint.features.names import AnalysisFeature
-
-if TYPE_CHECKING:
-    from qewton.fingerprint.measures.analysis import DataAnalysis
+from qewton.fingerprint.features import Fingerprint
+from qewton.fingerprint.measures import AnalysisFeature, DataAnalysis
 
 
 @dataclass(frozen=True)

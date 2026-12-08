@@ -2,6 +2,7 @@
 
 # pylint: disable=invalid-name  # names mirror the notation: Omega
 import json
+import logging
 from enum import Enum
 
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 
 import qewton.equations as eq
 from qewton.equations import Discretization, fixtures
+from qewton.config import load, save
 from qewton.fingerprint import (
     DataFeature,
     Feature,
@@ -17,12 +19,14 @@ from qewton.fingerprint import (
     FeatureKind,
     FeatureName,
     Fingerprint,
+    Measure,
     Needs,
+    PodFeature,
+    PodSpectrum,
     TaskFeature,
     TaskFeatures,
 )
-from qewton.geometries.discrete.mesh import Mesh
-from qewton.geometries.discrete.mesh_geometry import MeshGeometry
+from qewton.geometries import Mesh, MeshGeometry, PointCloud, Structure
 
 x = eq.Variable("x", dim=2)
 
@@ -82,36 +86,65 @@ class TestFeature:
             (np.int64(4), FeatureKind.INT, 4),
             (np.float32(0.25), FeatureKind.FLOAT, 0.25),
             (np.bool_(False), FeatureKind.BOOL, False),
+            (eq.FunctionSpace.H_DIV, FeatureKind.CATEGORY, "H(div)"),
+            (
+                {eq.FunctionSpace.H1, eq.FunctionSpace.L2},
+                FeatureKind.CATEGORIES,
+                ("H1", "L2"),
+            ),
         ],
     )
     def test_values_are_normalized(self, value, kind, stored):
-        feature = Feature.of("a.b", value)
-        assert (feature.kind, feature.value) == (kind, stored)
-        assert type(feature.value) is type(stored)
+        assert FeatureKind.of(Feature.normalize(value)) is kind
+        feature = Feature("a.b", value, kind)
+        assert feature.value == stored and type(feature.value) is type(stored)
 
     @pytest.mark.parametrize("name", ["", "a.", ".b", "a..b"])
     def test_names_are_dotted_paths(self, name):
-        with pytest.raises(FeatureError, match="Invalid feature name"):
-            Feature.of(name, 1)
+        with pytest.raises(FeatureError, match="Invalid feature name .* e.g."):
+            Feature(name, 1, FeatureKind.INT)
 
     def test_the_kind_must_fit_the_value(self):
         with pytest.raises(FeatureError, match="declared float"):
             Feature("a.b", 1, FeatureKind.FLOAT)
         with pytest.raises(FeatureError, match="cannot hold a dict"):
-            Feature.of("a.b", {"k": 1})
+            Feature("a.b", {"k": 1}, FeatureKind.CATEGORY)
 
     def test_round_trip(self):
         for value in (True, 2, 1.5, "grid", ("a", "b"), ()):
-            feature = Feature.of("g.n", value, "why", "Extractor")
-            assert Feature.from_dict("g.n", feature.to_dict()) == feature
+            feature = Feature("g.n", value, FeatureKind.of(value), "why", "Extractor")
+            assert Feature.from_dict(feature.to_dict()) == feature
+
+    def test_stored_data_must_be_complete(self):
+        with pytest.raises(FeatureError, match="needs the key 'kind'"):
+            Feature.from_dict({"name": "g.n", "value": 1})
+        with pytest.raises(FeatureError, match="unknown kind 'number'"):
+            Feature.from_dict({"name": "g.n", "value": 1, "kind": "number"})
 
     def test_text(self):
-        assert str(Feature.of("g.n", {"b", "a"}, "two")) == "g.n = a, b  (two)"
-        assert str(Feature.of("g.n", set())) == "g.n = none"
+        categories = FeatureKind.CATEGORIES
+        assert str(Feature("g.n", {"b", "a"}, categories, "two")) == "g.n = {a, b}  (two)"
+        assert str(Feature("g.n", set(), categories)) == "g.n = {}"
+
+
+class TestFeatureKind:
+    def test_a_kind_dumps_loads_and_shows_its_values(self):
+        kind = FeatureKind.CATEGORIES
+        assert kind.dump(("a", "b")) == ["a", "b"] and kind.load(["a", "b"]) == ("a", "b")
+        assert kind.shown(("a", "b")) == "{a, b}" and kind.categories(("a",)) == ("a",)
+        assert FeatureKind.FLOAT.load(1) == 1.0 and isinstance(
+            FeatureKind.FLOAT.load(1), float
+        )
+        assert FeatureKind.CATEGORY.categories("grid") == ("grid",)
+        assert FeatureKind.INT.categories(3) == () and FeatureKind.INT.shown(3) == "3"
 
 
 class TestFingerprint:
-    features = (Feature.of("a.x", 1), Feature.of("a.y", "grid"), Feature.of("b.z", 0.5))
+    features = (
+        Feature("a.x", 1, FeatureKind.INT),
+        Feature("a.y", "grid", FeatureKind.CATEGORY),
+        Feature("b.z", 0.5, FeatureKind.FLOAT),
+    )
 
     def test_reading(self):
         fingerprint = Fingerprint(self.features)
@@ -124,17 +157,40 @@ class TestFingerprint:
 
     def test_names_are_unique(self):
         with pytest.raises(FeatureError, match="more than once: a.x"):
-            Fingerprint((Feature.of("a.x", 1), Feature.of("a.x", 2)))
+            Fingerprint(
+                (Feature("a.x", 1, FeatureKind.INT), Feature("a.x", 2, FeatureKind.INT))
+            )
 
-    def test_json_round_trip_keeps_the_version(self):
-        fingerprint = Fingerprint(self.features, version=3)
-        stored = json.loads(fingerprint.to_json())
-        assert stored["version"] == 3 and list(stored["features"]) == [
-            "a.x",
-            "a.y",
-            "b.z",
-        ]
-        assert Fingerprint.from_json(fingerprint.to_json()) == fingerprint
+    def test_json_round_trip_keeps_the_version(self, caplog):
+        fingerprint = Fingerprint(self.features, version=Fingerprint.VERSION + 1)
+        stored = json.loads(fingerprint.to_json(indent=2))
+        assert stored["version"] == Fingerprint.VERSION + 1
+        assert [entry["name"] for entry in stored["features"]] == ["a.x", "a.y", "b.z"]
+        with caplog.at_level(logging.WARNING):
+            assert Fingerprint.from_json(fingerprint.to_json()) == fingerprint
+        assert "feature set version" in caplog.text
+
+    def test_the_same_version_loads_without_a_warning(self, caplog):
+        fingerprint = Fingerprint(self.features)
+        with caplog.at_level(logging.WARNING):
+            assert Fingerprint.from_json(fingerprint.to_json()) == fingerprint
+        assert not caplog.text
+
+    def test_stored_data_must_be_complete(self):
+        with pytest.raises(FeatureError, match="needs the key 'features'"):
+            Fingerprint.from_dict({"version": Fingerprint.VERSION})
+
+    def test_save_and_load_round_trip(self, tmp_path):
+        fingerprint = fingerprint_of("stokes")
+        save(Fingerprint(self.features), tmp_path / "small")
+        save(fingerprint, tmp_path / "stokes")
+        assert load(tmp_path / "small") == Fingerprint(self.features)
+        assert load(tmp_path / "stokes") == fingerprint
+
+    def test_a_feature_saves_and_loads(self, tmp_path):
+        feature = TaskFeature.TRAINING_MODES.feature({"data driven"}, "why")
+        save(feature, tmp_path / "feature")
+        assert load(tmp_path / "feature") == feature
 
 
 @pytest.fixture(name="registry")
@@ -161,6 +217,62 @@ class ExampleFeature(FeatureName):
     )
 
 
+@pytest.fixture(name="measures")
+def fixture_measures():
+    """Restores the measure registry, and the extractor of the POD feature names,
+    after a test registers its own measure."""
+    saved = dict(Measure.registry)
+    bound = {name: name.extractor for name in PodFeature}
+    yield Measure.registry
+    Measure.registry.clear()
+    Measure.registry.update(saved)
+    for name, extractor in bound.items():
+        name.extractor = extractor
+
+
+class LevelFeature(FeatureName):
+    SHARE = "level.share", FeatureKind.FLOAT, "Holds {extractor.LEVEL:.0%} of it."
+
+
+class Leveled:
+    """Stands in for the extractor of `LevelFeature`."""
+
+    LEVEL = 0.5
+
+
+LevelFeature.SHARE.extractor = Leveled
+
+
+class TestDescriptions:
+    def test_a_description_reads_the_constants_of_its_extractor(self):
+        assert PodFeature.INPUTS_MODES.extractor is PodSpectrum
+        assert f"{PodSpectrum.LEVEL:.0%}" in PodFeature.INPUTS_MODES.description
+        assert "{" not in FeatureName.catalog()
+
+    def test_a_subclass_that_changes_a_constant_changes_the_text(self, measures):
+        class CoarsePod(PodSpectrum):
+            LEVEL = 0.9
+            SAMPLES_PER_MODE = 5
+
+        assert measures["CoarsePod"] is CoarsePod
+        assert "for 90% of its variance" in PodFeature.OUTPUTS_MODES.description
+        assert "at least 5 times as many" in PodFeature.INPUTS_RESOLVED.description
+
+    @pytest.mark.usefixtures("registry")
+    def test_a_constant_the_extractor_lacks_is_refused_at_definition(self):
+        with pytest.raises(FeatureError, match="LevelLess lacks it"):
+
+            # pylint: disable-next=unused-variable,abstract-method
+            class LevelLess(FeatureExtractor):
+                produces = (LevelFeature.SHARE,)
+
+    def test_a_description_without_its_extractor_cannot_be_read(self, monkeypatch):
+        assert LevelFeature.SHARE.description == "Holds 50% of it."
+        monkeypatch.setattr(LevelFeature.SHARE, "extractor", None)
+        with pytest.raises(FeatureError, match="no registered extractor produces it"):
+            LevelFeature.SHARE.describe()
+
+
 class TestFeatureNames:
     def test_a_name_documents_its_feature(self):
         name = DataFeature.INPUTS_DISCRETIZATIONS
@@ -182,8 +294,18 @@ class TestFeatureNames:
             assert all(name.value in catalog for name in group)
         assert "task.kind" not in DataFeature.catalog()
 
+    def test_a_name_makes_its_features(self):
+        feature = ExampleFeature.LAYOUT.feature(Discretization.GRID, "why", "Mine")
+        assert feature == Feature(
+            "example.layout", "grid", FeatureKind.CATEGORY, "why", "Mine"
+        )
+        with pytest.raises(FeatureError, match="cannot be 'mesh'"):
+            ExampleFeature.LAYOUT.feature("mesh")
+        ExampleFeature.LAYOUT.check_values(("grid", "points"))
+        ExampleFeature.ONE.check_values(("anything",))
+
     def test_a_name_needs_a_kind_and_a_description(self):
-        with pytest.raises(TypeError, match="needs a FeatureKind and a description"):
+        with pytest.raises(FeatureError, match="needs a FeatureKind and a description"):
 
             class Bare(FeatureName):  # pylint: disable=unused-variable
                 ONE = "bare.one", "int", ""
@@ -235,7 +357,7 @@ class TestExtractor:
                 problem.task(unknown=by_name(problem, "u")), extractors=[Sloppy]
             )
 
-    def test_an_extractor_without_its_inputs_is_skipped(self):
+    def test_an_extractor_without_its_inputs_is_skipped(self, caplog):
         class NeedsData(FeatureExtractor, register=False):
             produces = (ExampleFeature.ONE,)
             needs = (Needs.SAMPLES,)
@@ -245,7 +367,11 @@ class TestExtractor:
 
         problem = fixtures.poisson()
         task = problem.task(unknown=by_name(problem, "u"))
-        assert not Fingerprint.of(task, extractors=[NeedsData])
+        with caplog.at_level(logging.WARNING):
+            assert not Fingerprint.of(task, extractors=[NeedsData])
+        assert "NeedsData adds no features: the task does not provide samples" in (
+            caplog.text
+        )
 
     @pytest.mark.usefixtures("registry")
     def test_values_must_fit_the_declared_kind_and_choices(self):
@@ -297,7 +423,10 @@ class TestFixtures:
             ("periodic_poisson", "geometry.periodic", True),
             ("transmission", "geometry.interfaces", 1),
             ("poisson", "equations.linear", True),
-            ("poisson", "geometry.discretizations", ("symbolic",)),
+            ("poisson", "geometry.domain_kinds", ("symbolic",)),
+            ("poisson", "equations.max_space", "H1"),
+            ("poisson", "equations.max_space_order", 1),
+            ("stokes", "equations.max_space_order", 1),
         ],
     )
     def test_features_of_the_fixtures(self, name, feature, value):
@@ -374,7 +503,7 @@ class TestData:
             )
         )
         assert fingerprint["data.points.placed"]
-        assert fingerprint["geometry.discretizations"] == ("mesh",)
+        assert fingerprint["geometry.domain_kinds"] == ("mesh",)
         assert fingerprint["geometry.points.max"] == 9
 
     def test_data_read_on_access(self, tmp_path):
@@ -444,7 +573,7 @@ class TestConsistency:
             produces = (ExampleFeature.ONE,)
 
             def extract(self, source):
-                yield Feature.of("task.kind", "forged")
+                yield Feature("task.kind", "forged", FeatureKind.CATEGORY)
 
         problem = fixtures.poisson()
         task = problem.task(unknown=by_name(problem, "u"))
@@ -452,21 +581,13 @@ class TestConsistency:
             Fingerprint.of(task, extractors=[Forger])
 
     def test_enums_and_arrays(self):
-        assert Feature.of("a.b", Needs.EQUATIONS).value == "equations"
-        from qewton.geometries.base import (
-            Structure,
-        )  # pylint: disable=import-outside-toplevel
-
-        assert Feature.of("a.b", Structure.GRID).value == "grid"
+        assert Feature.normalize(Needs.CLASSIFIABLE) == "classifiable"
+        assert Feature.normalize(Structure.GRID) == "grid"
         with pytest.raises(FeatureError, match="array"):
-            Feature.of("a.b", np.zeros(3))
+            Feature.normalize(np.zeros(3))
 
     def test_a_mesh_given_by_the_task_counts_its_points(self):
         cloud_points = np.random.rand(12, 2)
-        from qewton.geometries.discrete.point_cloud import (  # pylint: disable=import-outside-toplevel
-            PointCloud,
-        )
-
         problem = fixtures.poisson()
         omega = next(s for s in problem.sets() if str(s) == "Omega")
         task = problem.task(
@@ -474,4 +595,4 @@ class TestConsistency:
         )
         fingerprint = Fingerprint.of(task)
         assert fingerprint["geometry.points.max"] == 12
-        assert fingerprint["geometry.discretizations"] == ("points",)
+        assert fingerprint["geometry.domain_kinds"] == ("points",)

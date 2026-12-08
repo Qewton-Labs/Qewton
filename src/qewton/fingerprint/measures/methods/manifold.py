@@ -9,11 +9,47 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from qewton.fingerprint.features.feature import Feature
-from qewton.fingerprint.features.names import ManifoldFeature
+from qewton.fingerprint.features import Feature, FeatureKind, FeatureName
 from qewton.fingerprint.measures.compute import Calculator
+from qewton.fingerprint.measures.methods.pod import PodShares
 from qewton.fingerprint.measures.methods.sided import SidedMeasure
+from qewton.fingerprint.measures.requirement import SampleNeed, Skipped
 from qewton.fingerprint.measures.values import SampledFunction, SampledValues, Side
+
+
+class ManifoldFeature(FeatureName):
+    """The dimension of the set the samples of each function lie on
+    (`IntrinsicDimension`), from the distances of each sample to its two nearest
+    neighbours (TwoNN), compared with the principal components a linear reduction
+    needs. Absent for a side without a function of `IntrinsicDimension.LEAST` or
+    more drawn samples with the same points in each."""
+
+    INPUTS_DIMENSION = (
+        "manifold.inputs.dimension",
+        FeatureKind.FLOAT,
+        "The largest intrinsic dimension of the samples of an input: about the "
+        "number of parameters that make the samples, whatever the number of "
+        "points.",
+    )
+    INPUTS_CURVED = (
+        "manifold.inputs.curved",
+        FeatureKind.BOOL,
+        "Whether the samples of an input lie on a curved set: they need more "
+        "principal components for {extractor.LEVEL:.0%} of their variance than a "
+        "flat set of their intrinsic dimension can hold (`flat_modes`). Moving "
+        "fronts and transport do this; a linear reduction (PCA) then needs many "
+        "modes, a nonlinear one fewer.",
+    )
+    OUTPUTS_DIMENSION = (
+        "manifold.outputs.dimension",
+        FeatureKind.FLOAT,
+        "The largest intrinsic dimension of the samples of an output.",
+    )
+    OUTPUTS_CURVED = (
+        "manifold.outputs.curved",
+        FeatureKind.BOOL,
+        "Whether the samples of an output lie on a curved set, as for the inputs.",
+    )
 
 
 @dataclass(frozen=True)
@@ -43,38 +79,35 @@ class IntrinsicDimension(SidedMeasure[ManifoldNames]):
         ),
     }
 
+    NEEDS = (SampleNeed.FIXED,)
     LEAST = 10
     # The fewest samples with a distinct nearest neighbour an estimate needs.
     DISTINCT: ClassVar[int] = 3
 
-    def requirement(self) -> str:
-        return (
-            f"needs a function with the same points in {self.LEAST} or more drawn samples"
-        )
-
-    def fields(
-        self, values: SampledValues, side: Side | None = None
-    ) -> tuple[SampledFunction, ...]:
-        return values.select(side, stacked=True, least=self.LEAST)
-
     def measure_side(
         self,
         values: SampledValues,
-        fields: tuple[SampledFunction, ...],
+        functions: tuple[SampledFunction, ...],
         names: ManifoldNames,
     ) -> Iterator[Feature]:
         calc = values.calc
-        found = {
-            f: dimension
-            for f in fields
-            if (dimension := self.dimension(calc, f.stacked)) is not None
-        }
+        dimensions = {f: self.dimension(calc, f.stacked) for f in functions}
+        self.skipped += [
+            Skipped(
+                f.name,
+                f"fewer than {self.DISTINCT} samples have a nearest neighbour apart "
+                "from them, or none has its second nearest farther away",
+            )
+            for f, d in dimensions.items()
+            if d is None
+        ]
+        found = {f: d for f, d in dimensions.items() if d is not None}
         if not found:
             return
         yield self.summarized(
             names.dimension, {f: self.rounded(d) for f, d in found.items()}
         )
-        modes = {f: self.pod_modes(calc, f) for f in found}
+        modes = {f: PodShares.of(calc, f.stacked).modes(self.LEVEL) for f in found}
         bent = [f for f, d in found.items() if modes[f] > self.flat_modes(d)]
         yield self.feature(
             names.curved,
@@ -98,9 +131,8 @@ class IntrinsicDimension(SidedMeasure[ManifoldNames]):
     def dimension(cls, calc: Calculator, samples: Any) -> float | None:
         """The TwoNN estimate of the dimension of the set of `samples` (along the
         first axis); None if fewer than `DISTINCT` have a nearest neighbour apart
-        from them."""
-        rows = calc.centered(calc.rows(samples))
-        squared = calc.array(calc.squared_distances(calc.gram(rows, rows)))
+        from them, or none has its second nearest neighbour farther away."""
+        squared = calc.pairwise_squared(calc.rows(samples))
         largest = squared.max(initial=0.0)
         np.fill_diagonal(squared, np.inf)
         first, second = np.sort(squared, axis=1)[:, :2].T

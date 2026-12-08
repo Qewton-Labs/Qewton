@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Iterable
 
 from .base import Backend, TensorType, DeepLearningBackend, ComputingBackend
@@ -8,6 +9,8 @@ from .fem.mesh import MeshBackend
 from .fem.function_space import FunctionSpaceBackend, FunctionSpaceType
 from .fem.solve import SolveBackend
 from .fem.form import FormBackend
+
+_LOG = logging.getLogger(__name__)
 
 # internal hierarchy: if torch exists, we set it as the default backend,
 # otherwise if tensorflow exists, we set it as the default backend.
@@ -83,9 +86,19 @@ def common_backend(
     backends: Iterable[type[ComputingBackend]] = (),
 ) -> type[ComputingBackend]:
     """The one backend all of `backends` are; NumPyBackend, the backend of plain
-    numbers and of data spread over several backends, if there are none or several."""
+    numbers and of data spread over several backends, if there are none or several.
+    Several backends are logged as a warning, as their data is converted."""
     found = set(backends)
-    return found.pop() if len(found) == 1 else NumPyBackend
+    if len(found) == 1:
+        return found.pop()
+    if found:
+        names = ", ".join(sorted(backend.__name__ for backend in found))
+        _LOG.warning(
+            "The data uses several backends (%s); it is computed with %s.",
+            names,
+            NumPyBackend.__name__,
+        )
+    return NumPyBackend
 
 
 # Optional FEM backends are imported on first use, so that importing

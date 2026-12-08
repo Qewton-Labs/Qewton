@@ -7,25 +7,26 @@ reads off the modes, the tail and the decay of the energy along its axis.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from enum import Enum
+from math import inf
 from typing import ClassVar
 
 import numpy as np
 
-from qewton.fingerprint.features.domains import Regularity
-from qewton.fingerprint.features.feature import Feature
-from qewton.fingerprint.features.names import FourierFeature
-from qewton.fingerprint.measures.compute import Calculator
+from qewton.fingerprint.features import Feature, FeatureKind, FeatureName
+from qewton.fingerprint.measures.compute import Calculator, Spectrum
 from qewton.fingerprint.measures.methods.sided import SidedMeasure
+from qewton.fingerprint.measures.requirement import SampleNeed
 from qewton.fingerprint.measures.values import SampledFunction, SampledValues, Side
 
 
 @dataclass(frozen=True, eq=False)
-class AxisSpectrum:
+class AxisSpectrum(Spectrum):
     """The shares of the energy of a field at the wavenumbers |k| = 0, 1, ..., N // 2
     along one grid axis of N points, averaged over the samples and components;
-    empty if the field does not vary."""
+    empty if the field does not vary. Its modes are the wavenumbers."""
 
     # Shares of the energy below this are taken as round-off.
     FLOOR: ClassVar[float] = 1e-10
@@ -38,8 +39,6 @@ class AxisSpectrum:
     # The tail holds the energy above this share of the highest wavenumber.
     TAIL_FROM: ClassVar[float] = 1 / 2
 
-    shares: np.ndarray
-
     @property
     def wavenumbers(self) -> np.ndarray:
         """The wavenumber |k| of each share."""
@@ -49,10 +48,6 @@ class AxisSpectrum:
     def highest(self) -> int:
         """The highest wavenumber the grid resolves, N // 2."""
         return len(self.shares) - 1
-
-    def modes(self, level: float) -> int:
-        """The leading wavenumbers that hold `level` of the energy."""
-        return Calculator.needed(self.shares, level)
 
     def mode_share(self, level: float) -> float:
         """`modes` as a share of the wavenumbers the grid resolves."""
@@ -96,8 +91,7 @@ class GridSpectra:
         """The spectrum of `function` along each of its grid axes; windowed if
         `window`."""
         calc, math = self.calc, self.calc.math
-        axes = function.grid_axes
-        sizes = tuple(function.stacked.shape[axis] for axis in axes)
+        axes, sizes = function.grid_axes, function.grid_shape
         x = calc.centered(function.stacked, axes)
         if window:
             x = x * calc.constant(self.window(tuple(x.shape), axes), x)
@@ -154,6 +148,137 @@ class GridSpectra:
         return folded
 
 
+class Regularity(Enum):
+    """How smooth a field is, from how fast the energy of its Fourier spectrum
+    decays with the wavenumber k: as k^-p with p below 1 (rough: noise, or structure
+    finer than the grid), below 3 (jumps: E ~ k^-2 for a discontinuity), below 5
+    (kinks: E ~ k^-4 for a jump in the first derivative), or faster (smooth). In
+    order from the roughest; `below` is the exponent a decay stays under."""
+
+    below: float
+
+    ROUGH = "rough", 1.0
+    JUMPS = "jumps", 3.0
+    KINKS = "kinks", 5.0
+    SMOOTH = "smooth", inf
+
+    def __new__(cls, value: str, below: float):
+        member = object.__new__(cls)
+        member._value_ = value
+        member.below = below
+        return member
+
+    @classmethod
+    def of(cls, decay: float | None) -> Regularity:
+        """The regularity of a decay exponent p; smooth for None, a spectrum that
+        falls to round-off before the high wavenumbers."""
+        if decay is None:
+            return cls.SMOOTH
+        return next(kind for kind in cls if decay < kind.below)
+
+    @classmethod
+    def roughest(cls, found: Iterable[Regularity]) -> Regularity:
+        """The roughest of `found`."""
+        order = list(cls)
+        return min(found, key=order.index)
+
+
+class FourierFeature(FeatureName):
+    """The Fourier spectrum of the sampled fields on grids (`FourierSpectrum`), with
+    the mean of each sample removed; meshes and point clouds are not measured.
+    Absent for a side without a field on a grid of the same size in every
+    sample.
+
+    The decay and regularity are read from the spectrum of the fields times a
+    window that vanishes smoothly at the ends of each grid axis, so they tell how
+    smooth a field is inside the grid, whether or not it continues periodically
+    (`periodic` tells that)."""
+
+    INPUTS_MODES = (
+        "fourier.inputs.modes",
+        FeatureKind.INT,
+        "The most Fourier modes per grid axis any input field needs for "
+        "{extractor.LEVEL:.0%} of its energy; a guide for the modes of an FNO.",
+    )
+    INPUTS_MODE_SHARE = (
+        "fourier.inputs.mode_share",
+        FeatureKind.FLOAT,
+        "The largest share of the wavenumbers a grid axis resolves (N // 2 + 1 for "
+        "N points) that an input field needs for {extractor.LEVEL:.0%} of its "
+        "energy; near 0 for a smooth field on a fine grid, the same in any "
+        "dimension.",
+    )
+    INPUTS_TAIL = (
+        "fourier.inputs.tail",
+        FeatureKind.FLOAT,
+        "The largest share of the energy of an input field, over its grid axes, at "
+        f"wavenumbers above {AxisSpectrum.TAIL_FROM:g} of the highest the grid "
+        "resolves; near 0 for smooth, well resolved fields.",
+    )
+    INPUTS_PERIODIC = (
+        "fourier.inputs.periodic",
+        FeatureKind.BOOL,
+        "Whether every input field continues periodically along every grid axis: "
+        "the jump from its last to its first value is at most "
+        "{extractor.JUMP_STEPS:g} times its mean step between neighbours.",
+    )
+    INPUTS_DECAY = (
+        "fourier.inputs.decay",
+        FeatureKind.FLOAT,
+        "The smallest exponent p of a decay E ~ k^-p of the energy of an input "
+        "field along a grid axis, fitted over the wavenumbers from "
+        f"{AxisSpectrum.FIT_FROM:g} to {AxisSpectrum.FIT_TO:g} of the highest where "
+        f"the energy is above {AxisSpectrum.FLOOR:g} of the total: about 2 for "
+        "jumps, 4 for kinks, 0 for noise. Absent if every spectrum falls below "
+        "that there (smooth and resolved).",
+    )
+    INPUTS_REGULARITY = (
+        "fourier.inputs.regularity",
+        FeatureKind.CATEGORY,
+        "How smooth the roughest input field is, from its decay (see "
+        "`Regularity`): an FNO or a spectral method suits smooth fields, while "
+        "jumps call for local methods or many modes.",
+        Regularity,
+    )
+    OUTPUTS_MODES = (
+        "fourier.outputs.modes",
+        FeatureKind.INT,
+        "The most Fourier modes per grid axis any output field needs for "
+        "{extractor.LEVEL:.0%} of its energy.",
+    )
+    OUTPUTS_MODE_SHARE = (
+        "fourier.outputs.mode_share",
+        FeatureKind.FLOAT,
+        "The largest share of the wavenumbers a grid axis resolves that an output "
+        "field needs for {extractor.LEVEL:.0%} of its energy.",
+    )
+    OUTPUTS_TAIL = (
+        "fourier.outputs.tail",
+        FeatureKind.FLOAT,
+        "The largest share of the energy of an output field, over its grid axes, at "
+        f"wavenumbers above {AxisSpectrum.TAIL_FROM:g} of the highest the grid "
+        "resolves.",
+    )
+    OUTPUTS_PERIODIC = (
+        "fourier.outputs.periodic",
+        FeatureKind.BOOL,
+        "Whether every output field continues periodically along every grid axis, "
+        "as for the inputs.",
+    )
+    OUTPUTS_DECAY = (
+        "fourier.outputs.decay",
+        FeatureKind.FLOAT,
+        "The smallest exponent p of a decay E ~ k^-p of the energy of an output "
+        "field, as for the inputs.",
+    )
+    OUTPUTS_REGULARITY = (
+        "fourier.outputs.regularity",
+        FeatureKind.CATEGORY,
+        "How smooth the roughest output field is, from its decay.",
+        Regularity,
+    )
+
+
 @dataclass(frozen=True)
 class FourierNames:
     """The features `FourierSpectrum` yields for one side."""
@@ -201,25 +326,16 @@ class FourierSpectrum(SidedMeasure[FourierNames]):
     # The fewest points along a grid axis for its ends to be compared.
     PERIODIC_POINTS: ClassVar[int] = 3
 
-    def requirement(self) -> str:
-        return (
-            "needs a field on a grid of the same size in every sample (meshes and "
-            "point clouds are not measured)"
-        )
-
-    def fields(
-        self, values: SampledValues, side: Side | None = None
-    ) -> tuple[SampledFunction, ...]:
-        return values.select(side, grid=True)
+    NEEDS = (SampleNeed.GRID,)
 
     def measure_side(
         self,
         values: SampledValues,
-        fields: tuple[SampledFunction, ...],
+        functions: tuple[SampledFunction, ...],
         names: FourierNames,
     ) -> Iterator[Feature]:
         grid = GridSpectra(values.calc)
-        spectra = {f: grid.of(f) for f in fields}
+        spectra = {f: grid.of(f) for f in functions}
         yield self.summarized(
             names.modes, self._most(spectra, lambda s: s.modes(self.LEVEL))
         )
@@ -230,8 +346,10 @@ class FourierSpectrum(SidedMeasure[FourierNames]):
         yield self.summarized(
             names.tail, self._most(spectra, lambda s: self.share(s.tail()))
         )
-        yield self._periodic(values.calc, fields, names.periodic)
-        yield from self._smoothness({f: grid.of(f, window=True) for f in fields}, names)
+        yield self._periodic(values.calc, functions, names.periodic)
+        yield from self._smoothness(
+            {f: grid.of(f, window=True) for f in functions}, names
+        )
 
     @staticmethod
     def _most(
@@ -243,11 +361,11 @@ class FourierSpectrum(SidedMeasure[FourierNames]):
     def _periodic(
         self,
         calc: Calculator,
-        fields: tuple[SampledFunction, ...],
+        functions: tuple[SampledFunction, ...],
         name: FourierFeature,
     ) -> Feature:
         """Whether every field continues periodically along every grid axis."""
-        open_ = [f for f in fields if not self._continues(calc, f)]
+        open_ = [f for f in functions if not self._continues(calc, f)]
         return self.feature(
             name,
             not open_,

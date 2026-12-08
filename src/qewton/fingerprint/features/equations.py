@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from functools import reduce
 
-from qewton.equations.analysis import AnalysisContext
+from qewton.equations import AnalysisContext, FunctionSpace
 from qewton.fingerprint.features.extractor import FeatureExtractor
 from qewton.fingerprint.features.feature import Feature
 from qewton.fingerprint.features.names import EquationFeature
@@ -19,7 +20,7 @@ class EquationFeatures(FeatureExtractor):
     that are not bulk equations.
     """
 
-    needs = (Needs.EQUATIONS,)
+    needs = (Needs.CLASSIFIABLE,)
     produces = tuple(EquationFeature)
 
     def extract(self, source: FingerprintSource) -> Iterator[Feature]:
@@ -29,11 +30,20 @@ class EquationFeatures(FeatureExtractor):
             len(ctx.problem.constraints),
             "normalized constraints",
         )
-        yield from self._structure(ctx)
+        yield from self._types(ctx)
+        yield from self._orders(ctx)
         yield from self._conditions(ctx)
+        yield from self._spaces(ctx)
+        entries = ctx.batching.entries
+        yield self.feature(
+            EquationFeature.BATCH_MODES,
+            {e.mode for e in entries},
+            "; ".join(f"{e.axis.name}: {e.mode.value}" for e in entries)
+            or "nothing varies",
+        )
 
-    def _structure(self, ctx: AnalysisContext) -> Iterator[Feature]:
-        """PDE types, coupled blocks, linearity, orders and nonlocal terms."""
+    def _types(self, ctx: AnalysisContext) -> Iterator[Feature]:
+        """PDE types, coupled blocks and linearity."""
         classification = ctx.classification
         yield self.feature(
             EquationFeature.PDE_TYPES,
@@ -64,6 +74,10 @@ class EquationFeatures(FeatureExtractor):
                 else "the unknowns enter linearly"
             ),
         )
+
+    def _orders(self, ctx: AnalysisContext) -> Iterator[Feature]:
+        """The highest derivatives of the unknowns, and nonlocal terms."""
+        classification = ctx.classification
         yield self.feature(
             EquationFeature.SPACE_ORDER,
             classification.space_order,
@@ -86,7 +100,7 @@ class EquationFeatures(FeatureExtractor):
         )
 
     def _conditions(self, ctx: AnalysisContext) -> Iterator[Feature]:
-        """Inequalities, conditions, function spaces and batch modes."""
+        """Inequalities and conditions."""
         classification = ctx.classification
         yield self.feature(
             EquationFeature.INEQUALITIES,
@@ -115,22 +129,19 @@ class EquationFeatures(FeatureExtractor):
             classification.missing_conditions,
             "conditions needed but not given, per unknown",
         )
-        spaces = classification.space_of
+
+    def _spaces(self, ctx: AnalysisContext) -> Iterator[Feature]:
+        """The first-guess function spaces of the unknowns and the strongest of them
+        (see `FunctionSpace.stronger`); the strongest is absent without unknowns."""
+        spaces = ctx.classification.space_of
         yield self.feature(
             EquationFeature.FUNCTION_SPACES,
-            {str(s) for s in spaces.values()},
+            set(spaces.values()),
             "; ".join(f"{u.name}: {s}" for u, s in spaces.items()),
         )
-        strongest = max(spaces.values(), key=lambda space: space.rank, default=None)
-        yield self.feature(
-            EquationFeature.MAX_SPACE,
-            str(strongest) if strongest is not None else "none",
-            "the strongest first-guess space of an unknown",
-        )
-        entries = ctx.batching.entries
-        yield self.feature(
-            EquationFeature.BATCH_MODES,
-            {e.mode for e in entries},
-            "; ".join(f"{e.axis.name}: {e.mode.value}" for e in entries)
-            or "nothing varies",
-        )
+        if not spaces:
+            return
+        strongest = reduce(FunctionSpace.stronger, spaces.values())
+        why = "the strongest first-guess space of an unknown"
+        yield self.feature(EquationFeature.MAX_SPACE, strongest, why)
+        yield self.feature(EquationFeature.MAX_SPACE_ORDER, strongest.order, why)

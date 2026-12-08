@@ -97,6 +97,10 @@ class TestOption:
             ({"samples": True}, ValueError),
             ({"measures": [Fingerprint]}, TypeError),
             ({"measures": ["PodSpectrum"]}, TypeError),
+            ({"seed": -1}, ValueError),
+            ({"seed": 0.5}, ValueError),
+            ({"backend": "numpy"}, TypeError),
+            ({"backend": Fingerprint}, TypeError),
         ],
     )
     def test_invalid_options_are_refused(self, options, error):
@@ -198,7 +202,9 @@ class TestMeasures:
         found = measured(inputs, outputs)
         assert found[ValueFeature.FINITE] is False
         assert PodFeature.INPUTS_MODES not in found and PodFeature.OUTPUTS_MODES in found
-        assert "not finite" in found.feature(AnalysisFeature.SKIPPED).why
+        assert "PodSpectrum: f: needs finite values" in (
+            found.feature(AnalysisFeature.SKIPPED).why
+        )
 
     def test_a_constant_input(self):
         _, outputs = sine_samples(20)
@@ -228,7 +234,7 @@ class TestLayouts:
         found = Fingerprint.of(task, analysis=DataAnalysis())
         assert found[AnalysisFeature.MEASURES] == ("ValueRanges",)
         assert (
-            "the points change between samples"
+            "Linearity: g, w: needs the same points in every sample"
             in found.feature(AnalysisFeature.SKIPPED).why
         )
 
@@ -345,10 +351,11 @@ class TestBackends:
         found = measured(torch.tensor(inputs), outputs, backend=NumPyBackend)
         assert found[AnalysisFeature.BACKEND] == "NumPyBackend"
 
-    def test_mixed_backends_are_measured_by_numpy(self):
+    def test_mixed_backends_are_measured_by_numpy(self, caplog):
         inputs, outputs = sine_samples(50)
         found = measured(torch.tensor(inputs), outputs, measures=[PodSpectrum])
         assert found[AnalysisFeature.BACKEND] == "NumPyBackend"
+        assert "several backends (NumPyBackend, TorchBackend)" in caplog.text
 
 
 class TestNewMeasures:

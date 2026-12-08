@@ -106,6 +106,19 @@ def test_a_factor_of_a_product_can_get_a_mesh():
     assert task.geometry_of(factor) is geometry
 
 
+def test_the_spatial_coordinates_and_domains_leave_out_time():
+    h = heat()
+    time = h.time
+    assert time in h.coordinates() and time not in h.spatial_coordinates()
+    task = h.task(unknown=[symbol(h, "w")])
+    assert task.spatial_domains
+    assert all(isinstance(d, Domain) and d.ambient != time for d in task.spatial_domains)
+    assert [str(d) for d in task.spatial_domains] == sorted(
+        str(d) for d in task.spatial_domains
+    )
+    assert any(isinstance(s, Domain) and s.ambient == time for s in task.sets)
+
+
 def test_set_values_are_discrete_geometries(p):
     geometry = cloud(omega(p))
     task = p.task(unknown=[symbol(p, "u")], fixed={omega(p): geometry})

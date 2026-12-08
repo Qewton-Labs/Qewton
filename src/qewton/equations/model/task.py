@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from qewton.config.variables import Variable
 from qewton.equations.diagnostics import Diagnostic, warning
 from qewton.equations.expr import FunctionSymbol
-from qewton.equations.geometry import SetNode, with_factors
+from qewton.equations.geometry import Domain, SetNode, with_factors
 from qewton.equations.model.axes import BatchRule
 from qewton.equations.model.batches import BatchMatcher, BatchMismatch
 from qewton.equations.model.checks import DataChecker
@@ -159,6 +159,14 @@ class Task:
         every product among them (see `with_factors`)."""
         found = [*self.problem.sets(), *(d.on for d in self.data.values() if d.on)]
         return with_factors(found)
+
+    @property
+    def spatial_domains(self) -> tuple[Domain, ...]:
+        """The domains among `sets` that are not in the time coordinate of the
+        problem, in order of their text."""
+        time = self.problem.time
+        domains = (s for s in self.sets if isinstance(s, Domain) and s.ambient != time)
+        return tuple(sorted(domains, key=str))
 
     def geometry_of(self, node: SetNode) -> DiscreteGeometry | None:
         """The discrete geometry of the set `node`, whose points values on it sit

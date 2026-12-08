@@ -26,7 +26,7 @@ from typing import ClassVar
 
 from qewton.config import Registered
 from qewton.fingerprint.approaches.conditions import Check, Condition
-from qewton.fingerprint.features.fingerprint import Fingerprint
+from qewton.fingerprint.features import Fingerprint
 
 
 class Family(Enum):
@@ -62,7 +62,7 @@ class Contribution:
 
     @property
     def points(self) -> float:
-        return self.weight * self.check.evidence  # type: ignore[operator]
+        return self.weight * self.check.evidence
 
     def __str__(self) -> str:
         points = f"{self.points:+.1f}" if self.check.known else "?"
