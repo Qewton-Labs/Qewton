@@ -82,7 +82,9 @@ class PoissonExample:
     """A task of the Poisson equation and its data: the sources `f` and the
     solutions `u` (the outputs of a batch, or the reference solution of a single
     source), at the points of `geometry`; and, for an inverse problem, the
-    `observations` of u at the points `sensors`."""
+    `observations` of u at the points `sensors`. The values of f, u and the
+    observations end with an axis of size 1, the dimension of the scalar functions:
+    (vertices, 1) on a mesh, (samples, size, size, 1) on a grid."""
 
     task: eq.Task
     geometry: DiscreteGeometry
@@ -96,9 +98,7 @@ class PoissonExample:
         """The positions of the values of `f` and `u`: one row per vertex of a
         mesh, or (size, size, 2) for a grid, in the order of the values."""
         points = np.asarray(self.geometry.coordinates())
-        if self.f.ndim == 1:
-            return points
-        return points.reshape(*self.f.shape[1:], points.shape[-1])
+        return points.reshape(*self.geometry.shape, points.shape[-1])
 
     def save(self, path: str | Path) -> Path:
         """Write the data to the `.npz` file `path`: `points`, `f` and `u`; the
@@ -188,28 +188,30 @@ class PoissonExamples:
         geometry = mesh.create_mesh(self.MESH_SPACING).named("Omega")
         domain = eq.domain(geometry)
         points = np.asarray(geometry.coordinates())
-        f, u = DiskSolution.f(points), DiskSolution.u(points)
+        u = DiskSolution.u(points)
+        f = _scalar(DiskSolution.f(points))
         problem = self.problem(domain)
         fixed = {self.f: eq.FunctionData(f, on=domain)}
         if sensors <= 0:
             return PoissonExample(
-                problem.task(unknown=[self.u], fixed=fixed), geometry, f, u
+                problem.task(unknown=[self.u], fixed=fixed), geometry, f, _scalar(u)
             )
         where, values = self._observed(points, u, sensors)
         cloud = PointCloud(self.x, where, backend=NumPyBackend, name="sensors")
         observed = eq.FunctionData(values, on=eq.domain(cloud), noisy=True)
         task = problem.task(unknown={self.u: observed}, fixed=fixed)
-        return PoissonExample(task, geometry, f, u, where, values)
+        return PoissonExample(task, geometry, f, _scalar(u), where, values)
 
     def _observed(
         self, points: np.ndarray, u: np.ndarray, sensors: int
     ) -> tuple[np.ndarray, np.ndarray]:
-        """`sensors` random vertices inside the disk, and noisy values of `u` there."""
+        """`sensors` random vertices inside the disk, and noisy values of `u` (one
+        per vertex) there, with their value axis."""
         rng = np.random.default_rng(self.seed)
         inner = np.flatnonzero(u != 0)
         chosen = np.sort(rng.choice(inner, min(sensors, len(inner)), replace=False))
         noise = self.SENSOR_NOISE * np.abs(u).max() * rng.normal(size=len(chosen))
-        return points[chosen], u[chosen] + noise
+        return points[chosen], _scalar(u[chosen] + noise)
 
     def few_modes(
         self, samples: int | None = None, size: int | None = None
@@ -251,8 +253,10 @@ class PoissonExamples:
         return grid, tuple(coordinates)
 
     def _batch(self, grid: GridGeometry, f: np.ndarray) -> PoissonExample:
-        """The task of learning the solutions of the sources `f` on `grid`."""
-        u = DirichletPoissonSolver(f.shape[-1]).solve(f)
+        """The task of learning the solutions of the sources `f`, of shape
+        (samples, size, size), on `grid`."""
+        u = _scalar(DirichletPoissonSolver(f.shape[-1]).solve(f))
+        f = _scalar(f)
         domain = eq.domain(grid)
         task = eq.learn(
             inputs={self.f: eq.FunctionData(f, on=domain)},
@@ -260,3 +264,8 @@ class PoissonExamples:
             problem=self.problem(domain),
         )
         return PoissonExample(task, grid, f, u)
+
+
+def _scalar(values: np.ndarray) -> np.ndarray:
+    """The values of a scalar function with its value axis, of size 1, at the end."""
+    return values[..., np.newaxis]

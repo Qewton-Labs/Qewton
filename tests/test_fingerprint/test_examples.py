@@ -55,9 +55,8 @@ class TestOnMesh:
     def test_a_forward_solve_for_physics_informed_approaches(self):
         example = EXAMPLES.on_mesh()
         assert example.task.kind is TaskKind.FORWARD
-        assert (
-            example.f.shape == example.u.shape == (len(example.geometry.coordinates()),)
-        )
+        vertices = len(example.geometry.coordinates())
+        assert example.f.shape == example.u.shape == (vertices, 1)
         found = recommend(example.task)
         assert found.of(PinnWithFcn).fit is Fit.SUITABLE
 
@@ -73,8 +72,9 @@ class TestBatches:
     @pytest.mark.parametrize("make", ["few_modes", "moving_sources"])
     def test_the_outputs_solve_the_inputs(self, make):
         example = getattr(EXAMPLES, make)(samples=10, size=SIZE)
-        assert example.f.shape == example.u.shape == (10, SIZE, SIZE)
-        assert DirichletPoissonSolver(SIZE).residual(example.u, example.f) < 1e-8
+        assert example.f.shape == example.u.shape == (10, SIZE, SIZE, 1)
+        solver = DirichletPoissonSolver(SIZE)
+        assert solver.residual(example.u[..., 0], example.f[..., 0]) < 1e-8
 
     def test_few_modes_suit_pca_net(self):
         order, found = ranked(EXAMPLES.few_modes(samples=SAMPLES, size=SIZE))
@@ -101,11 +101,13 @@ class TestSave:
             "observations",
         }
         assert np.array_equal(saved["u"], example.u)
-        assert saved["sensors"].shape == (10, 2) and saved["observations"].shape == (10,)
+        assert saved["sensors"].shape == (10, 2)
+        assert saved["observations"].shape == (10, 1)
 
     def test_a_batch_keeps_its_grid_next_to_the_values(self, tmp_path):
         example = EXAMPLES.few_modes(samples=3, size=8)
         saved = np.load(example.save(tmp_path / "batch"))
         assert set(saved.files) == {"points", "f", "u"}
         assert saved["points"].shape == (8, 8, 2)
+        assert saved["f"].shape == saved["u"].shape == (3, 8, 8, 1)
         assert np.allclose(saved["points"][2, 5], [2 / 7, 5 / 7])
