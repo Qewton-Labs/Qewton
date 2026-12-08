@@ -113,9 +113,8 @@ reported node, so that `value_of` sees its values).
   class). A step differentiates the summed `losses_of` with a
   `GradientTape` that watches the values; the update is a `tf.function`
   over the values. The optimizers are torch's algorithms written in TF
-  (Adam/AMSGrad, SGD, L-BFGS with torch's two-loop recursion, tolerances
-  and strong Wolfe line search), so results equal torch's; Keras has no
-  L-BFGS and its Adam decouples the weight decay. The optimizer's own state
+  (Adam/AMSGrad, SGD; L-BFGS below), so results equal torch's; Keras has
+  no L-BFGS and its Adam decouples the weight decay. The optimizer's own state
   (moments) lives in its `tf.Variable`s, updated in place: a step
   allocates only the new parameter values (measured, 34M parameters on
   one GPU: same step time as variables for everything, +10 % peak memory;
@@ -130,9 +129,16 @@ reported node, so that `value_of` sees its values).
   nodes advance in it), the optax update jitted. Only the learning rate
   is a hyperparameter of the optax state (`inject_hyperparams`), set by
   the schedules. Complex parameters are optimized as real and imaginary
-  part, as torch's optimizers do (`view_as_real`). L-BFGS: torch's
-  defaults (`max_iter` updates per step, `tolerance_grad`, no line search
-  unless `line_search_fn="strong_wolfe"`).
+  part, as torch's optimizers do (`view_as_real`).
+- L-BFGS in TF and JAX: torch's algorithm once for all backends
+  (`backends/lbfgs.py`, on the `math` protocol: two-loop recursion,
+  tolerances, `max_eval`, strong Wolfe line search) on the parameters as
+  one flat vector; each evaluation, also in the line search, is a call of
+  the step's losses with their states passed on, as torch's closure. So
+  every backend takes torch's steps (`test_lbfgs_takes_the_steps_of_torch`).
+  optax's L-BFGS, used in JAX before, traces the losses inside its line
+  search (a `while_loop`) and compiled the PINN graph again in every
+  iteration (S2: 139 s per step, now 1.6 s).
 - Losses by name allow steps with gradients per loss (adaptive loss
   weights), parameter groups with their own optimizer, Jacobians in
   parameter space (Gauss-Newton, natural gradient) and batching over
@@ -495,6 +501,12 @@ TF. They are entered at the entries of computations only, not per op (a
 
 Operations of user code outside nodes and geometries follow TF's own
 placement (a `tf.device` of the user places them).
+
+`backend.available_devices()` lists the devices a backend can compute on
+(CPU first), as the library sees them; a script chooses its device with
+it (`qewton.cuda(0) in backend.available_devices()`). `cuda_available()`
+in `config` asks `nvidia-smi`, which fails when driver and NVML library
+differ although the libraries compute on the GPU.
 
 ### D9 Mixing backends (R6)
 

@@ -5,7 +5,8 @@ it took. Each scenario runs a sequence of steps (phase changes, batch size
 changes, copies) and checks the batches against the splits: a phase goes
 through its split in batches of its size, each sample once per epoch,
 keeping its position while other phases run, and a batch started ahead
-(see `TransferBackend`) never changes what a run takes.
+(see `TransferBackend`) never changes what a run takes, also when the
+loader moves to another device.
 """
 
 from __future__ import annotations
@@ -121,6 +122,16 @@ def check_a_copy_takes_the_batches_of_the_original(loader):
     _take(loader)
     copied = copy.deepcopy(loader)
     assert [_take(copied) for _ in range(4)] == [_take(loader) for _ in range(4)]
+
+
+def check_a_device_change_moves_the_next_batch(loader):
+    """The batch started ahead on the old device is not taken; the order
+    goes on."""
+    unmoved = copy.deepcopy(loader)
+    first = _take(loader)
+    gpu = torch.cuda.is_available() and loader.backend.__name__ != "NumPyBackend"
+    loader.to(cpu if loader._device != cpu or not gpu else cuda(0))
+    assert [first] + [_take(loader) for _ in range(3)] == [_take(unmoved) for _ in range(4)]
 
 
 SCENARIOS = {

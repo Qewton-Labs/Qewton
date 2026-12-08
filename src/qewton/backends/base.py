@@ -378,6 +378,15 @@ class DeepLearningBackend(ComputingBackend[TensorType]):
             "The get_device method must be implemented by subclasses of Backend."
         )
 
+    @classmethod
+    def available_devices(cls) -> list[Device]:
+        """The devices this backend can compute on, the CPU first, e.g. to
+        choose a GPU if there is one::
+
+            device = qewton.cuda(0) if qewton.cuda(0) in backend.available_devices() else qewton.cpu
+        """
+        raise NotImplementedError("The available devices are backend dependent.")
+
 
 def _checked_outputs(outputs: Any, results: tuple | list) -> tuple:
     """The outputs of a function of `numpy_call` as a tuple, checked

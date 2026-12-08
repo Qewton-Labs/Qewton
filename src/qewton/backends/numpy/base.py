@@ -38,6 +38,10 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
         return "cpu"  # NumPy always operates on CPU
 
     @classmethod
+    def available_devices(cls):
+        return [cpu]
+
+    @classmethod
     def compile(cls, function, differentiated):
         return function  # NumPy runs eagerly
 

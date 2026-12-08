@@ -74,6 +74,11 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
         return get_torch_device(device)
 
     @classmethod
+    def available_devices(cls) -> list[Device]:
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+        return [cpu, *(cuda(i) for i in range(count))]
+
+    @classmethod
     def apply_float32_precision(cls, precision: Float32Precision) -> None:
         tf32 = precision is Float32Precision.TF32
         torch.backends.cuda.matmul.allow_tf32 = tf32

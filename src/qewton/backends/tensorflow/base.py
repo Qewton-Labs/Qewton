@@ -49,6 +49,11 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
         return get_tf_device(device)
 
     @classmethod
+    def available_devices(cls) -> list[Device]:
+        gpus = tf.config.list_logical_devices("GPU")
+        return [cpu, *(qewton_device(gpu.name) for gpu in gpus)]
+
+    @classmethod
     def device_of(cls, data: tf.Tensor) -> Device:
         """The device of `data`; inside `tf.function` a value has no device
         yet: the device TensorFlow places computations on by default."""

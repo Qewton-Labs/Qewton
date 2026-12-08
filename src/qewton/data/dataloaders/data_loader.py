@@ -308,6 +308,16 @@ class DataLoader(DataNode[TensorType]):
             self._placed_splits[self.mode] = data_set.placed_indices(order)
         return self._placed_splits[self.mode]
 
+    def to(self, device):
+        """Move the loader to `device`: what was started or placed on the
+        device before (the next batch, the placed orders, the batch of the
+        last step) is dropped and made anew on the new device."""
+        if device != self._device:
+            self._next_batches = {}
+            self._last_batches = {}
+            self._placed_splits = {}
+        super().to(device)
+
     def __getstate__(self):
         # a started batch is bound to its device stream and is started anew;
         # placed orders are placed anew

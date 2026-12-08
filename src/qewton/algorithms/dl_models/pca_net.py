@@ -175,7 +175,7 @@ class PCANet(GraphNode[TensorType], DataProcessingNode[TensorType]):
         return (
             graph,
             [self.input_pca.input, self.output_pca.input],
-            self.output_pca.output,
+            self.inverse_pca.output_ports[0],
         )
 
     def reset(self):

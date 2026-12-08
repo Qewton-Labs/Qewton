@@ -212,5 +212,5 @@ class InversePCANode(DataProcessingNode[TensorType]):
         flatt_x = self.backend.math.matmul(
             pca_coefficients, self.backend.math.transpose(self.data_source_node.pca_v)
         )
-        original_shape = (len(flatt_x),) + self.data_source_node.original_shape[1:]
+        original_shape = (-1,) + tuple(self.data_source_node.original_shape[1:])
         return self.backend.math.reshape(flatt_x, shape=original_shape)

@@ -104,8 +104,15 @@ def svd_reconstructs(result, x):
 
 
 def pca_singular_values(result, x, q):
-    _, s, _ = result
+    """The q largest singular values, with the left (n, q) and right (d, q)
+    singular vectors as columns: (u s) vᵀ is the best rank-q
+    approximation of x."""
+    u, s, v = result
     np.testing.assert_allclose(s, np.linalg.svd(x, compute_uv=False)[:q], rtol=1e-3, atol=1e-4)
+    assert u.shape == (x.shape[0], q) and v.shape == (x.shape[1], q)
+    left, values, right = np.linalg.svd(x, full_matrices=False)
+    best = (left[:, :q] * values[:q]) @ right[:q]
+    np.testing.assert_allclose((u * s) @ v.T, best, rtol=1e-3, atol=1e-4)
 
 
 def _set_at(x, index, value):

@@ -1,9 +1,15 @@
-import torch
+import numpy as np
+
 import qewton
 
-x_data = torch.linspace(0, 1, 1000).reshape(-1, 1)
-u_data = x_data**2 + torch.sin(6.0 * x_data)
-data = torch.column_stack((x_data, u_data))
+# The default backend (torch if installed); see examples/backends for
+# choosing another one.
+backend = qewton.backends.backend_in_use()
+device = qewton.cuda(0) if qewton.cuda(0) in backend.available_devices() else qewton.cpu
+
+x = np.linspace(0, 1, 1000).reshape(-1, 1)
+x_data = backend.build_tensor(x, qewton.Float32)
+u_data = backend.build_tensor(x**2 + np.sin(6.0 * x), qewton.Float32)
 
 X = qewton.config.Variable("x", 1)
 U = qewton.config.Variable("u", 1)
@@ -60,7 +66,7 @@ trainer = qewton.optim.GraphBasedTrainer(
     optimization_phases=[adam_phase, lbfgs_phase],
     graphs=[computation_graph],
     training_objectives=[constraint],
-    device="cuda:0",
+    device=device,
 )
 
 trainer.run()

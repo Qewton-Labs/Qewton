@@ -1,7 +1,8 @@
 """Test matrix of the tensor methods of backends: method × dtype × device × backend.
 
 A dtype a backend has no type for (None or False in its dtype table) must
-raise ValueError, as must a device it cannot use. Values are compared as
+raise ValueError, as must a device it cannot use; `available_devices`
+lists the devices it can use. Values are compared as
 NumPy arrays; dtypes without a NumPy type (BFloat16, Complex32) are
 compared after a cast to Float32 or Complex64.
 """
@@ -94,6 +95,18 @@ def test_unsupported_device(backend, device, request):
     xfail_known(request, backend, "build_tensor", str(device))
     with pytest.raises(ValueError):
         backend.build_tensor(data(qd.Int64), dtype=qd.Int64, device=device)
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+@pytest.mark.parametrize("device", DEVICES, ids=str)
+def test_available_devices(backend, device):
+    """`available_devices` lists the CPU first and exactly the devices of
+    `DEVICES` the backend builds tensors on."""
+    available = backend.available_devices()
+    assert available[0] == cpu
+    assert (device in available) == (not unsupported_device(backend, device))
+    for usable in available:
+        assert backend.device_of(backend.build_tensor(data(qd.Float32), dtype=qd.Float32, device=usable)) == usable
 
 
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)

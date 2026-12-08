@@ -5,7 +5,9 @@ squares loss |A w - b|² in Float64. The weights after the steps are
 compared with the update rules of the optimizer and scheduler written in
 NumPy (the formulas of `torch.optim`, without weight decay), so the
 reference does not depend on any backend. L-BFGS is compared with the
-exact minimum after enough steps.
+exact minimum after enough steps, and step by step with `torch.optim.LBFGS`
+on a non-quadratic loss (`test_lbfgs_takes_the_steps_of_torch`: options ×
+backend), as every backend runs torch's algorithm.
 """
 
 from __future__ import annotations
@@ -132,3 +134,44 @@ def test_optimizer(backend, optimizer, scheduler, tmp_path, request):
     for k in range(STEPS):
         w = rule.step(w, gradient(w), lr_at(k), state)
     np.testing.assert_allclose(result, w, rtol=1e-10, atol=1e-12)
+
+
+#: Options of L-BFGS whose steps are compared with torch's.
+LBFGS_OPTIONS = {
+    "learning-rate": {"max_iter": 4},
+    "strong-wolfe": {"max_iter": 4, "line_search_fn": "strong_wolfe"},
+    "max-eval": {"max_iter": 10, "max_eval": 3, "line_search_fn": "strong_wolfe"},
+    "history": {"max_iter": 6, "history_size": 2},
+}
+
+
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+@pytest.mark.parametrize("options", LBFGS_OPTIONS)
+def test_lbfgs_takes_the_steps_of_torch(backend, options, tmp_path):
+    import torch
+
+    args, lr, steps = LBFGS_OPTIONS[options], 0.5, 3
+    node = ParameterNode((2,), initial_value=backend.build_tensor(W0.copy(), dtype=qd.Float64), backend=backend)
+    node.setup()
+    a, target = backend.build_tensor(A, dtype=qd.Float64), backend.build_tensor(b, dtype=qd.Float64)
+
+    def loss(step, state):
+        w = node()
+        return backend.math.sum((backend.math.matmul(a, w) - target) ** 2) + backend.math.sum(w**4)
+
+    phase = OptimizationPhase(LBFGS(backend=backend), lr, steps, optimizer_args=dict(args))
+    FunctionBasedTrainer(phase, [loss], [node], enable_logging=False, save_path=str(tmp_path)).run()
+
+    w = torch.tensor(W0, dtype=torch.float64, requires_grad=True)
+    optimizer = torch.optim.LBFGS([w], lr=lr, **args)
+    a_t, b_t = torch.tensor(A), torch.tensor(b)
+
+    def closure():
+        optimizer.zero_grad()
+        value = torch.sum((a_t @ w - b_t) ** 2) + torch.sum(w**4)
+        value.backward()
+        return value
+
+    for _ in range(steps):
+        optimizer.step(closure)
+    np.testing.assert_allclose(np.asarray(backend.to_numpy(node())), w.detach().numpy(), rtol=1e-10, atol=1e-12)

@@ -57,6 +57,14 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
         return get_jax_device(device)
 
     @classmethod
+    def available_devices(cls) -> list[Device]:
+        try:
+            gpus = jax.devices("gpu")
+        except RuntimeError:  # no GPU backend
+            gpus = []
+        return [cpu, *(qewton_device(gpu) for gpu in gpus)]
+
+    @classmethod
     def device_of(cls, data: jax.Array) -> Device:
         """The device of `data`; of a traced value, that of the value it
         traces. Inside `jax.jit` a value has no device yet: the default
