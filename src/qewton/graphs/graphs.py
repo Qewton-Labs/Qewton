@@ -154,15 +154,33 @@ class Graph(Serializable):
         backends = sorted(plan.random_backends, key=lambda b: b.__name__)
         if not backends:
             return values
-        if self._seed is None:
-            first = backends[0]
-            self._seed = int(first.to_numpy(first.random.randint(0, 2**31 - 1)))
         values = dict(values)
         for backend in backends:
-            random = backend.random
-            key = random.fold_in(random.fold_in(random.key(self._seed), mode.value), step)
-            values[run_key_place(backend)] = key
+            values[run_key_place(backend)] = self.run_key(backend, mode, step)
         return values
+
+    def run_key(self, backend: type, mode: EvaluationPhase, step: Any) -> Any:
+        """The key of the run of `step` in `mode` for the random nodes of
+        `backend` (see :meth:`seed`); `step` may be a number or a value of
+        the backend (e.g. inside a compiled step, see `random.fold_data`)."""
+        if self._seed is None:
+            self._seed = int(backend.to_numpy(backend.random.randint(0, 2**31 - 1)))
+        random = backend.random
+        return random.fold_in(random.fold_in(random.key(self._seed), mode.value), step)
+
+    def run_keys(self, plan: Plan, mode: EvaluationPhase, step: int | None = None) -> dict:
+        """The keys a run of `plan` (steps of this graph) draws from as
+        step `step` of `mode` (None: the step after the last run), by
+        place (see :meth:`seed`); the run is counted, so the next one
+        follows it."""
+        return self._with_run_keys(plan, {}, mode, self._step_of(mode, step))
+
+    def remember(self, values: dict) -> None:
+        """Keep `values` (by place) as those of the last run, e.g. of a run
+        whose steps ran elsewhere; :meth:`value_of` gives None for the
+        others."""
+        self._values = dict(values)
+        self._kept = None
 
     def _invalidate(self) -> None:
         self._steps = None
@@ -269,7 +287,7 @@ class Graph(Serializable):
                 occurs at several places and `within` is not given; if the
                 last run was compiled and did not keep the value.
         """
-        place = self._place_of(port, within)
+        place = self.place_of(port, within)
         if place not in self._values and self._kept is not None:
             if place in self._steps.unkept(self._kept):
                 raise ValueError(
@@ -278,8 +296,9 @@ class Graph(Serializable):
                 )
         return value_at(self._values, place)
 
-    def _place_of(self, port: Port, within=None) -> tuple:
-        """The place whose value `port` has (see :meth:`value_of`)."""
+    def place_of(self, port: Port, within=None) -> tuple:
+        """The place whose value `port` has (see :meth:`value_of`): `(path, port)` of
+        the output that computes it."""
         return self._source(self._path_of(port.node, within), port)
 
     # endregion
@@ -1093,7 +1112,7 @@ class Graph(Serializable):
 
         kept = None
         if compiled and keep is not None and on_node_done is None:
-            kept = frozenset(self._place_of(port) for port in keep)
+            kept = frozenset(self.place_of(port) for port in keep)
         self._kept = None
         step = self._step_of(mode, step)
         self._values = plan.evaluate(

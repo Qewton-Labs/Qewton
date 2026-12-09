@@ -5,9 +5,15 @@ gives the weights of the same training run uncompiled, up to the rounding
 of fused operations. Cases:
 
 - `fcn-data`: data-driven MSE training of an FCN, with a smaller last batch
-  (two batch shapes per phase);
+  (`drop_last=False`: two batch shapes per phase, two compilations);
 - `fno-data`: an FNO, whose spectral layers compute with complex values;
 - `pinn`: a PINN, whose regions are differentiated with respect to values.
+
+Random draws inside a compiled step (a sampler) come from the keys of the
+graph's seed: the same seed gives the same training, another seed another
+one (the draws may differ from those of an uncompiled step). Parameters
+set from outside between two steps (by a callback) are those the next
+compiled step starts from.
 """
 
 import warnings
@@ -26,9 +32,11 @@ from qewton.config import BatchAxes, DataConfiguration, FeatureAxes, GeometryAxe
 from qewton.config import dtypes as qd
 from qewton.config.devices import cpu, cuda
 from qewton.constraints import MSEConstraint, PINNConstraint
-from qewton.data import ArrayLikeDataSet, DataLoader
+from qewton.data import ArrayLikeDataSet, DataLoader, RandomUniformSampler
+from qewton.geometries.continuous.domains_1d.interval import Interval
 from qewton.graphs.pipelines import PINNPipeline
 from qewton.optim import Adam, GraphBasedTrainer, OptimizationPhase
+from qewton.optim.trainer.callbacks.base_callback import Callback
 
 DEVICE = cuda(0) if torch.cuda.is_available() else cpu
 X, U, F = Variable("x", 1), Variable("u", 1), Variable("f", 1)
@@ -45,7 +53,7 @@ def _config(values):
 def _loader(backend, inputs, targets, batch_size):
     configs = [_config(inputs), _config(targets)]
     data = [backend.build_tensor(inputs, qd.Float32), backend.build_tensor(targets, qd.Float32)]
-    return DataLoader(ArrayLikeDataSet(data, configs, backend), batch_size, shuffle_data=False)
+    return DataLoader(ArrayLikeDataSet(data, configs, backend), batch_size, shuffle_data=False, drop_last=False)
 
 
 def _data_graph(backend, model, inputs, targets, batch_size):
@@ -110,3 +118,65 @@ def test_compiled_training(backend, case, tmp_path):
     assert len(compiled) == len(eager) > 0
     for c, e in zip(compiled, eager):
         np.testing.assert_allclose(c, e, rtol=1e-4, atol=1e-5)
+
+
+def _weights_with_sampler(backend, graph_seed, tmp_path):
+    """The weights after a compiled PINN training on points of a sampler,
+    with the model initialized alike and the graph seeded with `graph_seed`."""
+    backend.random.set_seed(0)
+    with use_backend(backend):
+        model = FCN(in_neurons=X, hidden_neurons=8, out_neurons=U, n_hidden_layers=1)
+
+        def residual(u: U, x: X):  # type: ignore[valid-type]
+            return u.gradient(x) - 1.0
+
+        constraint = PINNConstraint(residual, name="PINN")
+        pipeline = PINNPipeline(RandomUniformSampler(Interval(X, 0.0, 1.0), n_points=16), [model], constraint)
+    pipeline.seed(graph_seed)
+    phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=4)
+    GraphBasedTrainer([phase], [pipeline], [constraint], device=DEVICE, save_path=str(tmp_path),
+                      enable_logging=False, compile=True).run(show_progress=False)
+    return np.concatenate([np.asarray(backend.to_numpy(n.trainable_parameters.parameters)).ravel()
+                           for n in parameter_nodes(model)])
+
+
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+def test_compiled_draws_follow_the_seed(backend, tmp_path):
+    first = _weights_with_sampler(backend, 1, tmp_path / "first")
+    again = _weights_with_sampler(backend, 1, tmp_path / "again")
+    other = _weights_with_sampler(backend, 2, tmp_path / "other")
+    np.testing.assert_array_equal(again, first)
+    assert not np.allclose(other, first)
+
+
+class _HalveParameters(Callback):
+    """Halves the parameters of the phase after step `at` (None: never)."""
+
+    def __init__(self, at: int | None) -> None:
+        super().__init__()
+        self.at = at
+
+    def on_train_step_end(self, state) -> None:
+        if state.iteration == self.at:
+            parameters = state.current_optimization_phase.parameters
+            parameters.assign([value * 0.5 for value in parameters.values()])
+
+
+def _weights_with_halving(backend, compile, tmp_path, at: int | None = 2):
+    backend.random.set_seed(0)
+    with use_backend(backend):
+        model, graph, constraint = fcn_data(backend)
+    phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=4)
+    GraphBasedTrainer([phase], [graph], [constraint], device=DEVICE, save_path=str(tmp_path), enable_logging=False,
+                      compile=compile, callbacks=[_HalveParameters(at)]).run(show_progress=False)
+    return [np.asarray(backend.to_numpy(n.trainable_parameters.parameters)) for n in parameter_nodes(model)]
+
+
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+def test_compiled_step_starts_from_parameters_set_outside(backend, tmp_path):
+    eager = _weights_with_halving(backend, False, tmp_path / "eager")
+    compiled = _weights_with_halving(backend, True, tmp_path / "compiled")
+    unchanged = _weights_with_halving(backend, True, tmp_path / "unchanged", at=None)
+    for c, e in zip(compiled, eager):
+        np.testing.assert_allclose(c, e, rtol=1e-4, atol=1e-5)
+    assert not all(np.allclose(c, u) for c, u in zip(compiled, unchanged))

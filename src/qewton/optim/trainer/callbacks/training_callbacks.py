@@ -4,12 +4,25 @@ training."""
 from contextlib import ExitStack
 from typing import Any, Callable
 
+from qewton.backends import resolve_backend
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.training_controllers import TrainerState, OptimizationPhase
+from qewton.optim.trainer.training_step import IterationKeys
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs.graphs import Graph
 from qewton.constraints.base import Constraint
 from qewton.data.dataloaders.base import DataNode
+
+
+def _with_constant_parameters(state: TrainerState):
+    """The context in which the parameters of the current optimization
+    phase are constants (``grad.constant``): an evaluation keeps no
+    derivatives with respect to them (e.g. autograd graphs in torch)."""
+    parameters = getattr(state.current_optimization_phase, "parameters", None)
+    if parameters is None:
+        return ExitStack()
+    values = parameters.values()
+    return parameters.bound([resolve_backend(value).grad.constant(value) for value in values])
 
 
 def _record_losses(state: TrainerState, phase: EvaluationPhase, entries) -> None:
@@ -35,7 +48,8 @@ class GraphEvalCallback(Callback):
     training phase the losses include the constraint weights. The step of
     the runs (see :meth:`Graph.run`) is the trainer's iteration, so all
     evaluations of one optimization step (e.g. of L-BFGS) see the same
-    batches and random numbers.
+    batches and random numbers. The parameters are constants in these runs
+    (``grad.constant``): they keep no derivatives with respect to them.
 
     Args:
         graphs: The graphs to run.
@@ -91,13 +105,14 @@ class GraphEvalCallback(Callback):
             ValueError: If two different constraints have the same name.
         """
         if phase_idx % self.evaluation_interval == 0:
-            for graph in self.graphs:
-                graph.run(
-                    self.evaluation_phase,
-                    compiled=self.compiled,
-                    keep=[c.loss_port for c in self.constraints if c in graph.nodes],
-                    step=state.iteration,
-                )
+            with _with_constant_parameters(state):
+                for graph in self.graphs:
+                    graph.run(
+                        self.evaluation_phase,
+                        compiled=self.compiled,
+                        keep=[c.loss_port for c in self.constraints if c in graph.nodes],
+                        step=state.iteration,
+                    )
 
             _record_losses(
                 state,
@@ -165,22 +180,7 @@ class FunctionEvalCallback(Callback):
         self.evaluation_phase = evaluation_phase
         self.evaluation_interval = evaluation_interval
         self.nodes = nodes or []
-        self.seed = seed
-
-    def _keyed(self, iteration: int) -> ExitStack:
-        """The context in which the backends of the nodes draw from the
-        keys of the iteration."""
-        stack = ExitStack()
-        backends = sorted({node.backend for node in self.nodes}, key=lambda b: b.__name__)
-        if not backends:
-            return stack
-        if self.seed is None:
-            self.seed = int(backends[0].to_numpy(backends[0].random.randint(0, 2**31 - 1)))
-        for backend in backends:
-            random = backend.random
-            phase_key = random.fold_in(random.key(self.seed), self.evaluation_phase.value)
-            stack.enter_context(random.keyed(random.fold_in(phase_key, iteration)))
-        return stack
+        self.keys = IterationKeys(self.nodes, evaluation_phase, seed)
 
     def training_step(self, phase_idx: int, state: TrainerState):
         """Evaluate the functions and record their values, if the step is
@@ -198,7 +198,7 @@ class FunctionEvalCallback(Callback):
                 node.set_mode(self.evaluation_phase)
                 node.set_step(state.iteration)
             try:
-                with self._keyed(state.iteration):
+                with self.keys.keyed(state.iteration), _with_constant_parameters(state):
                     values = [fn(phase_idx, state) for fn in self.functions]
             finally:
                 for node in self.nodes:

@@ -50,15 +50,17 @@ class TensorflowGradBackend(GradBackend[tf.Tensor]):
         return x
 
     @staticmethod
+    def constant(x: tf.Tensor) -> tf.Tensor:
+        return tf.stop_gradient(x)
+
+    @staticmethod
     def replays(mode: DifferentiationMode) -> bool:
         return True
 
     @staticmethod
     def auto_mode(order: int, x_size: int | None, u_size: int | None) -> DifferentiationMode:
-        # one pass per input direction (forward) or per output component
-        # (reverse); for second order, forward over reverse
+        # reverse modes only: a `ForwardAccumulator` in a step compiled by
+        # XLA makes it compile again at every call (SPEC findings, W17e)
         if order == 2:
-            return DifferentiationMode.FORWARD_OVER_REVERSE
-        if x_size is not None and u_size is not None and x_size <= u_size:
-            return DifferentiationMode.FORWARD
+            return DifferentiationMode.REVERSE_OVER_REVERSE
         return DifferentiationMode.REVERSE

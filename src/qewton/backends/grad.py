@@ -75,6 +75,13 @@ class GradBackend(Backend[TensorType], protocol=True):
 
     @staticmethod
     @abstractmethod
+    def constant(x: Any) -> TensorType:
+        """x as a value derivatives do not follow (torch `detach`, JAX and
+        TF `stop_gradient`), e.g. parameters in a validation run, whose
+        derivatives no step needs."""
+
+    @staticmethod
+    @abstractmethod
     def replays(mode: DifferentiationMode) -> bool:
         """Whether differentiating in `mode` evaluates f again, rather than
         using the values at hand."""

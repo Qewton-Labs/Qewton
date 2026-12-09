@@ -27,6 +27,14 @@ class RandomBackend(Backend[TensorType], protocol=True):
 
     #: The generator of portable mode while it is on, else None.
     portable: ClassVar["PortableRandom | None"] = None
+    #: Whether the backend's own keys are values on the host (`HostKeys`).
+    host_keys: ClassVar[bool] = False
+
+    @classmethod
+    def keys_on_host(cls) -> bool:
+        """Whether keys are values on the host: the backend's own
+        (`host_keys`) or portable keys; else they are values of the backend."""
+        return cls.host_keys or cls.portable is not None
 
     @classmethod
     def set_seed(cls, seed: int) -> None:
@@ -78,6 +86,19 @@ class RandomBackend(Backend[TensorType], protocol=True):
     @abstractmethod
     def _fold_in(key: Any, data: int) -> Any:
         """`fold_in` of the backend."""
+
+    @classmethod
+    def fold_data(cls, n: int) -> Any:
+        """`n` as data of `fold_in` passed into a compiled function, where
+        keys are values of the backend (JAX, TF, see `keys_on_host`): a value
+        of the backend, so the function derives its keys from it without
+        being compiled again for every `n`."""
+        return cls._fold_data(n)
+
+    @staticmethod
+    def _fold_data(n: int) -> Any:
+        """`fold_data` of the backend; `n` itself unless overridden."""
+        return n
 
     @classmethod
     def keyed(cls, key: Any) -> contextlib.AbstractContextManager:

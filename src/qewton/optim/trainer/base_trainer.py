@@ -15,6 +15,7 @@ from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.history import loss_history_plot
 from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallback
 from qewton.optim.trainer.training_controllers import OptimizationPhase, TrainerState
+from qewton.optim.trainer.training_step import TrainingStep
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.config.devices import Device, cpu
@@ -71,6 +72,9 @@ class Trainer:
         self.trainable_parameters: _TrainableParameterBase
         #: The StateNodes the training runs change (see :meth:`collect_state_nodes`).
         self.state_nodes: list = []
+        #: The losses of a training step, made by the subclass at the start
+        #: of training (see :meth:`on_training_start`).
+        self.training_losses: TrainingStep
         callbacks.append(progress_bar)  # add progress bar by default
         self.callbacks = sorted(callbacks, key=lambda cb: cb.priority)
 
@@ -140,8 +144,9 @@ class Trainer:
 
             # Run iterations inside the stage
             for local_idx in range(phase.max_iterations.current_value):
+                self.training_step(local_idx)
                 phase.do_optimization_step(
-                    self.training_step, local_idx, self.train_state
+                    self.training_losses, local_idx, self.train_state
                 )
                 self.on_training_step_end()
 
@@ -170,7 +175,8 @@ class Trainer:
             cb.on_optimization_phases_start(self.train_state)
 
     def training_step(self, idx: int):
-        """Execute a single training iteration and notify callbacks.
+        """Notify the callbacks of a training iteration before its
+        optimization step (e.g. a validation due at it).
 
         Args:
             idx (int): Local index of the current iteration within the current phase.

@@ -104,6 +104,10 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
         return tf.random.experimental.stateless_fold_in(key, data)
 
     @staticmethod
+    def _fold_data(n: int):
+        return tf.constant(n, tf.int64)
+
+    @staticmethod
     @contextlib.contextmanager
     def _keyed(key: tf.Tensor):
         _KEYS.append(key)

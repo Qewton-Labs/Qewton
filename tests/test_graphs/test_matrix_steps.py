@@ -51,12 +51,22 @@ class Noise(Node):
 
 class RecordingLoader(DataLoader):
     """A DataLoader that records the step and the first column of each
-    batch it returns."""
+    batch it returns, on the host or inside a training step."""
 
     def forward(self):
         batch = super().forward()
-        self.seen.append((self.step, np.asarray(self.backend.to_numpy(batch[0]))[:, 0].tolist()))
+        self._record(batch)
         return batch
+
+    def step_inputs(self):
+        # inside a training step: the batch is fixed by the step inputs,
+        # prepared once per step on the host
+        fixed, varying = super().step_inputs()
+        self._record(self.forward_in_step(fixed, varying))
+        return fixed, varying
+
+    def _record(self, batch):
+        self.seen.append((self.step, np.asarray(self.backend.to_numpy(batch[0]))[:, 0].tolist()))
 
 
 def _loader(backend, data, batch_size, splitting_ratio=(0.5, 0.5, 0.0)):
@@ -160,13 +170,14 @@ def test_steps(backend, case):
     CASES[case](backend)
 
 
-def _assert_one_per_step(seen):
-    """Several evaluations per step, the same value within a step, other
-    values in other steps."""
+def _assert_one_per_step(seen, once: bool = False):
+    """Several evaluations per step (`once`: exactly one), the same value
+    within a step, other values in other steps."""
     by_step: dict = {}
     for step, value in seen:
         by_step.setdefault(step, []).append(value)
-    assert len(by_step) == 2 and all(len(values) > 1 for values in by_step.values())
+    assert len(by_step) == 2
+    assert all(len(values) == 1 if once else len(values) > 1 for values in by_step.values())
     for values in by_step.values():
         for value in values[1:]:
             np.testing.assert_array_equal(value, values[0])
@@ -195,7 +206,9 @@ def test_lbfgs_step_evaluates_one_batch_and_key(backend, trainer, tmp_path):
         graph.connect(loader.output_ports[1], constraint.input_2)
         GraphBasedTrainer([phase], [graph], [constraint], save_path=str(tmp_path),
                           enable_logging=False).run(show_progress=False)
-        _assert_one_per_step([(step, batch) for step, batch in loader.seen])
+        # the loader runs on the host once per step; its batch is an input
+        # of every evaluation
+        _assert_one_per_step([(step, batch) for step, batch in loader.seen], once=True)
         return
     x = backend.build_tensor(DATA[:, :1] / 24.0, qd.Float32)
     drawn = []

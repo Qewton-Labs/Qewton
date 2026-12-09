@@ -5,7 +5,11 @@ from qewton.optim.trainer.training_controllers import TrainerState
 
 
 class ProgressBarCallback(Callback):
-    """Creates a progress bar for showing the training progress."""
+    """Creates a progress bar for showing the training progress.
+
+    The training loss is read (waiting for the step on the device) only
+    when the bar is drawn anew, at most about ten times per second, and
+    shown from the next drawing on."""
 
     def __init__(self, priority=-100) -> None:
         super().__init__(priority)
@@ -29,9 +33,8 @@ class ProgressBarCallback(Callback):
         )
 
     def on_train_step_end(self, state: TrainerState):
-        self.progress_bar.update(1)
-
-        self.progress_bar.set_postfix({"loss": state.total_train_loss})
+        if self.progress_bar.update(1):
+            self.progress_bar.set_postfix({"loss": state.total_train_loss}, refresh=False)
 
     def on_optimization_phases_end(self, state: TrainerState):
         self.progress_bar.close()

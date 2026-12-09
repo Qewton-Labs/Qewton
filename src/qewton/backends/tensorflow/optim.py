@@ -1,5 +1,6 @@
 import gc
 import math
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -9,27 +10,42 @@ from qewton.backends.lbfgs import LBFGS
 from qewton.backends.optim import OptimBackend
 from qewton.backends.tensorflow.math import TensorflowMathBackend
 
-#: Evaluates the summed losses at parameter values: (total, gradients).
-Evaluate = Callable[[list], tuple[tf.Tensor, list]]
 
 
 class TensorflowOptimizer:
     """An optimizer for a list of parameter values, with torch's formulas.
 
-    The values are tensors; a step evaluates the losses through `evaluate`
-    and returns new values. Complex values are optimized as pairs of real
-    and imaginary part, as torch's optimizers do (`view_as_real`). The
-    optimizer's own state (moments) lives in `tf.Variable`s, updated in
-    place by a `tf.function`, so a step allocates only the new values.
-    `learning_rate` may change between steps (schedules).
+    The values are tensors; `apply` returns the new values from the
+    gradients, in plain TensorFlow operations, so it runs inside a
+    compiled step too. Complex values are optimized as pairs of real and
+    imaginary part, as torch's optimizers do (`view_as_real`). The
+    optimizer's own state (moments, the number of steps, the learning
+    rate) lives in `tf.Variable`s, changed in place, so a step allocates
+    only the new values. `learning_rate` may change between steps
+    (schedules).
     """
 
     def __init__(self, values: list, lr: float) -> None:
-        self.learning_rate = lr
+        self._lr = tf.Variable(lr, dtype=tf.float64, trainable=False)
         self.base_lr = lr
-        self.steps = 0
+        self.steps = tf.Variable(0, dtype=tf.int64, trainable=False)
+        self._update = tf.function(self.apply, autograph=False)
 
-    def step(self, values: list, evaluate: Evaluate) -> list:
+    @property
+    def learning_rate(self) -> float:
+        return float(self._lr.numpy())
+
+    @learning_rate.setter
+    def learning_rate(self, lr: float) -> None:
+        self._lr.assign(lr)
+
+    def apply(self, values: list, gradients: list) -> list:
+        """The values after a step with `gradients`."""
+        self.steps.assign_add(1)
+        reals = self._apply([_as_real(v) for v in values], [_as_real(g) for g in gradients])
+        return [_like(r, v) for r, v in zip(reals, values)]
+
+    def _apply(self, reals: list, gradients: list) -> list:
         raise NotImplementedError
 
 
@@ -46,19 +62,10 @@ class TensorflowAdam(TensorflowOptimizer):
         self.v = [tf.Variable(tf.zeros_like(r), trainable=False) for r in reals]
         self.v_max = [tf.Variable(tf.zeros_like(r), trainable=False) for r in reals] if amsgrad else []
 
-    def step(self, values: list, evaluate: Evaluate) -> list:
-        _, gradients = evaluate(values)
-        self.steps += 1
-        reals = self._update(
-            [_as_real(v) for v in values], [_as_real(g) for g in gradients],
-            tf.constant(self.learning_rate, tf.float64), tf.constant(self.steps, tf.float64),
-        )
-        return [_like(r, v) for r, v in zip(reals, values)]
-
-    @tf.function
-    def _update(self, reals, gradients, lr, step):
+    def _apply(self, reals, gradients):
         beta1, beta2 = self.betas
-        step_size = lr / (1 - beta1**step)
+        step = tf.cast(self.steps, tf.float64)
+        step_size = self._lr / (1 - beta1**step)
         correction = tf.sqrt(1 - beta2**step)
         new = []
         for i, (p, g) in enumerate(zip(reals, gradients)):
@@ -84,25 +91,18 @@ class TensorflowSGD(TensorflowOptimizer):
         self.weight_decay, self.nesterov = weight_decay, nesterov
         self.buffers = [tf.Variable(tf.zeros_like(_as_real(v)), trainable=False) for v in values] if momentum else []
 
-    def step(self, values: list, evaluate: Evaluate) -> list:
-        _, gradients = evaluate(values)
-        self.steps += 1
-        reals = self._update([_as_real(v) for v in values], [_as_real(g) for g in gradients],
-                             tf.constant(self.learning_rate, tf.float64), self.steps == 1)
-        return [_like(r, v) for r, v in zip(reals, values)]
-
-    @tf.function
-    def _update(self, reals, gradients, lr, first: bool):
+    def _apply(self, reals, gradients):
+        first = tf.equal(self.steps, 1)
         new = []
         for i, (p, g) in enumerate(zip(reals, gradients)):
             if self.weight_decay:
                 g = g + self.weight_decay * p
             if self.momentum:
                 # the first step starts the buffer with the gradient
-                buffer = g if first else self.momentum * self.buffers[i] + (1 - self.dampening) * g
+                buffer = tf.where(first, g, self.momentum * self.buffers[i] + (1 - self.dampening) * g)
                 buffer = self.buffers[i].assign(buffer)
                 g = g + self.momentum * buffer if self.nesterov else buffer
-            new.append(p - tf.cast(lr, p.dtype) * g)
+            new.append(p - tf.cast(self._lr, p.dtype) * g)
         return new
 
 
@@ -114,18 +114,126 @@ class TensorflowLBFGS(LBFGS):
     def __init__(self, values: list, lr: float = 1.0, **options: Any) -> None:
         super().__init__(TensorflowMathBackend, lr, **options)
 
-    def step(self, values: list, evaluate: Evaluate) -> list:
+
+def _gradient_of(losses_of: Callable) -> Callable:
+    """The summed losses, their gradient with respect to the values, the
+    losses and the states after the evaluation, as a function of values,
+    states and inputs (`GradientTape`)."""
+
+    def evaluate(values: list, states: list, inputs) -> tuple:
+        with tf.GradientTape() as tape:
+            for value in values:
+                if value.dtype.is_floating or value.dtype.is_complex:
+                    tape.watch(value)
+            losses, new_states = losses_of(values, states, inputs)
+            total = sum(losses.values())
+        gradients = tape.gradient(total, values, unconnected_gradients=tf.UnconnectedGradients.ZERO)
+        return total, gradients, losses, [tf.stop_gradient(state) for state in new_states]
+
+    return evaluate
+
+
+class _XlaOrEager:
+    """`function` compiled by XLA (`tf.function(jit_compile=True)`); if XLA
+    cannot compile it at the first call (e.g. a NumPy node, which runs on
+    the host), it runs as `tf.function` without XLA, with a warning."""
+
+    def __init__(self, function: Callable) -> None:
+        self._function = function
+        self._compiled = tf.function(function, jit_compile=True, autograph=False)
+        self._checked = False
+
+    def __call__(self, *args):
+        if self._checked:
+            return self._compiled(*args)
+        try:
+            result = self._compiled(*args)
+        except (tf.errors.InvalidArgumentError, tf.errors.UnimplementedError) as error:
+            warnings.warn(
+                f"XLA cannot compile the training step, it runs as tf.function without XLA: "
+                f"{str(error).splitlines()[0]}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            self._compiled = tf.function(self._function, autograph=False)
+            result = self._compiled(*args)
+        self._checked = True
+        return result
+
+
+class TensorflowStep:
+    """A step of a `TensorflowOptimizer`: the gradient of the summed losses
+    (`GradientTape`) and the update. Compiled, the whole step is one
+    function compiled by XLA; else the gradient runs eagerly and the update
+    as `tf.function`.
+
+    Compiled, the parameter values live in variables of the step, as in
+    TensorFlow's own training (every argument of a compiled function costs
+    time at each call, a variable much less): the values a step returned
+    are read in place by the next one, other values are assigned first.
+    """
+
+    def __init__(self, optimizer: TensorflowOptimizer, losses_of: Callable, compiled: bool) -> None:
+        self.optimizer = optimizer
+        self._evaluate = _gradient_of(losses_of)
+        self._step = _XlaOrEager(self._run) if compiled else None
+        self._variables: list[tf.Variable] = []
+        self._returned: list = []
+
+    def _run(self, states: list, inputs):
+        values = [variable.read_value() for variable in self._variables]
+        _, gradients, losses, states = self._evaluate(values, states, inputs)
+        new = self.optimizer.apply(values, gradients)
+        for variable, value in zip(self._variables, new):
+            variable.assign(value)
+        return losses, new, states
+
+    def _hold(self, values: list) -> None:
+        """The variables hold `values`: those returned by the last step
+        already do."""
+        if not self._variables:
+            for value in values:
+                with tf.device(value.device):
+                    self._variables.append(tf.Variable(value, trainable=False))
+        elif len(values) != len(self._returned) or any(v is not r for v, r in zip(values, self._returned)):
+            for variable, value in zip(self._variables, values):
+                variable.assign(value)
+
+    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
+        if self._step is not None:
+            self._hold(list(values))
+            losses, self._returned, states = self._step(list(states), inputs)
+            return losses, list(self._returned), states
+        _, gradients, losses, states = self._evaluate(list(values), list(states), inputs)
+        return losses, self.optimizer._update(list(values), gradients), states
+
+
+class TensorflowLBFGSStep:
+    """A step of `TensorflowLBFGS`: its loop runs on the host and calls the
+    summed losses and their gradient as a function of the parameter
+    values, compiled by XLA when compiled. Every evaluation, also in the
+    line search, starts from the states of the previous one (as torch's
+    closure)."""
+
+    def __init__(self, optimizer: TensorflowLBFGS, losses_of: Callable, compiled: bool) -> None:
+        self.optimizer = optimizer
+        evaluate = _gradient_of(losses_of)
+        self._evaluate = _XlaOrEager(evaluate) if compiled else evaluate
+
+    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
         shapes = [_as_real(v).shape for v in values]
+        last = {"states": list(states)}
 
         def unflat(flat: tf.Tensor) -> list:
             parts = tf.split(flat, [s.num_elements() for s in shapes])
             return [_like(tf.reshape(p, s), v) for p, s, v in zip(parts, shapes, values)]
 
         def loss_and_grad(flat: tf.Tensor) -> tuple[float, tf.Tensor]:
-            total, gradients = evaluate(unflat(flat))
+            total, gradients, last["losses"], last["states"] = self._evaluate(unflat(flat), last["states"], inputs)
             return float(total), _flat(gradients)
 
-        return unflat(self.update(_flat(values), loss_and_grad))
+        values = unflat(self.optimizer.update(_flat(values), loss_and_grad))
+        return last["losses"], values, last["states"]
 
 
 class TensorflowSchedule:
@@ -175,27 +283,11 @@ class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
         )
 
     @staticmethod
-    def optimization_step(
-        optimizer: TensorflowOptimizer, values: list, states: list, losses_of: Callable
-    ) -> tuple[dict[str, tf.Tensor], list, list]:
-        last: dict[str, tf.Tensor] = {}
-        current = list(states)
-
-        def evaluate(values: list) -> tuple[tf.Tensor, list]:
-            with tf.GradientTape() as tape:
-                for value in values:
-                    if value.dtype.is_floating or value.dtype.is_complex:
-                        tape.watch(value)
-                losses, new_states = losses_of(values, current)
-                total = sum(losses.values())
-            gradients = tape.gradient(total, values, unconnected_gradients=tf.UnconnectedGradients.ZERO)
-            last.clear()
-            last.update(losses)
-            current[:] = [tf.stop_gradient(state) for state in new_states]
-            return total, gradients
-
-        values = optimizer.step(list(values), evaluate)
-        return dict(last), values, current
+    def step_function(optimizer: TensorflowOptimizer | TensorflowLBFGS, losses_of: Callable,
+                      compiled: bool) -> Callable:
+        if isinstance(optimizer, TensorflowLBFGS):
+            return TensorflowLBFGSStep(optimizer, losses_of, compiled)
+        return TensorflowStep(optimizer, losses_of, compiled)
 
     @staticmethod
     def scheduler_step(scheduler: TensorflowSchedule) -> None:

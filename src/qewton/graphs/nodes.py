@@ -704,6 +704,32 @@ class Node(ABC, Serializable, Generic[TensorType]):
         """
         self.step = step
 
+    @property
+    def runs_in_step(self) -> bool:
+        """Whether a node without inputs runs inside a compiled training
+        step, from its :meth:`step_inputs`, instead of on the host before it
+        (where its outputs become inputs of the step). False by default;
+        e.g. a DataLoader whose data is on its device gathers its batch
+        inside the step."""
+        return False
+
+    def step_inputs(self) -> tuple[tuple, tuple]:
+        """What a run of this node inside a compiled step takes from
+        outside, prepared on the host before the step (see
+        :attr:`runs_in_step`), in the node's current mode and step.
+
+        Returns:
+            tuple: The values fixed across steps, read in place (e.g. data
+                arrays), and the values of this step (e.g. a position in the
+                data). The node advances as a run of :meth:`forward` would.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not run inside a step.")
+
+    def forward_in_step(self, fixed: tuple, varying: tuple):
+        """The outputs of :meth:`forward` from the values of
+        :meth:`step_inputs`, in operations that can be traced."""
+        raise NotImplementedError(f"{type(self).__name__} does not run inside a step.")
+
     def reset(self):
         """Make the node unbuilt, so that the next :meth:`setup` builds it
         again (e.g. for other hyperparameter values); a FIXED node stays as

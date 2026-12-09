@@ -8,6 +8,7 @@ from qewton.backends import Backend, TensorType
 from qewton.backends.transfer import CompletedTransfer, Transfer
 from qewton.config.axes import BatchAxes, AxesDim
 from qewton.config.data_configurations import DataConfiguration
+from qewton.config.dtypes import Int64
 from qewton.data.dataloaders.base import DataNode
 from qewton.data.datasets import DataSet
 from qewton.graphs.nodes import NodeState, OutputPort, InputPort
@@ -38,6 +39,11 @@ class DataLoader(DataNode[TensorType]):
     repeated step, e.g. another evaluation of an L-BFGS step, gets the same
     batch again.
 
+    In training, the samples left after the last full batch of an epoch
+    are skipped (`drop_last`), so all training batches have one shape and
+    a compiled training step is compiled once; they come in a later epoch,
+    as the order is shuffled.
+
     Args:
         data_set (DataSet): The source dataset, split into Train/Validation/
             Test according to `splitting_ratio`.
@@ -67,6 +73,13 @@ class DataLoader(DataNode[TensorType]):
         test_batch_size (int | DiscreteHyperparameter |
             CategoricalHyperparameter | None, optional): Number of samples
             per batch in the Test split. Defaults to None, i.e. `batch_size`.
+        drop_last (bool, optional): Whether training skips the samples left
+            after the last full batch of an epoch (validation and test take
+            all). Defaults to True.
+
+    Raises:
+        ValueError: At the first training batch, if `drop_last` and the
+            training split has fewer samples than one batch.
     """
 
     def __init__(
@@ -85,7 +98,9 @@ class DataLoader(DataNode[TensorType]):
         test_batch_size: (
             int | DiscreteHyperparameter | CategoricalHyperparameter | None
         ) = None,
+        drop_last: bool = True,
     ):
+        self.drop_last = drop_last
         if backend is None:
             backend = data_set.backend
         self.data_set = data_set
@@ -108,6 +123,7 @@ class DataLoader(DataNode[TensorType]):
         self._next_batches: dict[EvaluationPhase, _StartedBatch] = {}
         self._last_batches: dict[EvaluationPhase, tuple[int, Any]] = {}
         self._placed_splits: dict[EvaluationPhase, Any] = {}
+        self._step_positions: dict = {}
         if self.data_set.data_set_loaded:
             self._setup_iteration()
 
@@ -219,7 +235,10 @@ class DataLoader(DataNode[TensorType]):
 
     @property
     def training_batches(self) -> int:
-        return math.ceil(len(self.data_set) * self.splitting_ratio[0] / self.batch_size)
+        samples = int(self.splitting_ratio[0] * len(self.data_set))
+        if self.drop_last:
+            return samples // self.batch_size
+        return math.ceil(samples / self.batch_size)
 
     @property
     def input_ports(self) -> list[InputPort]:
@@ -255,18 +274,97 @@ class DataLoader(DataNode[TensorType]):
         last = self._last_batches.get(self.mode)
         if self.step is not None and last is not None and last[0] == self.step:
             return last[1]
-        if self._progress.get(self.mode, 0) >= len(split_indices):
+        end = self._end_of(split_indices)
+        if self._progress.get(self.mode, 0) >= end:
             self._restart_split(split_indices)
         started = self._start_batch(self._progress.get(self.mode, 0))
         batch = started.result()
         self._progress[self.mode] = self._progress.get(self.mode, 0) + len(started.indices)
-        if self._progress[self.mode] >= len(split_indices):
+        if self._progress[self.mode] >= end:
             self._restart_split(split_indices)
         self._next_batches[self.mode] = self._start_batch(self._progress[self.mode])
         batch = tuple(batch) if len(batch) > 1 else batch[0]
         if self.step is not None:
             self._last_batches[self.mode] = (self.step, batch)
         return batch
+
+    def _end_of(self, split_indices: np.ndarray) -> int:
+        """Where the batches of the current split end: in training with
+        `drop_last` after the last full batch."""
+        if not self.drop_last or self.mode != EvaluationPhase.TRAIN:
+            return len(split_indices)
+        end = len(split_indices) - len(split_indices) % self.current_batch_size
+        if end == 0:
+            raise ValueError(
+                f"{self.name} has {len(split_indices)} training samples, fewer than one batch of "
+                f"{self.current_batch_size}; lower the batch size or pass drop_last=False."
+            )
+        return end
+
+    @property
+    def runs_in_step(self) -> bool:
+        """Whether the batch is gathered inside a compiled training step: if
+        the data are arrays on the device of the loader (see
+        :attr:`DataSet.arrays`); data in host memory is gathered and moved on
+        the host, ahead of the step."""
+        arrays = self.data_set.arrays
+        if not arrays:
+            return False
+        device = self.backend.device_of(arrays[0])
+        return self._device is None or self._device == device
+
+    def step_inputs(self) -> tuple[tuple, tuple]:
+        """The data arrays (fixed) and the order of the split on the device,
+        the position of the batch in it and the positions within a batch
+        (varying); advances the position as :meth:`forward` does."""
+        split_indices = self._permutation_splits[self.mode]
+        end = self._end_of(split_indices)
+        if self._progress.get(self.mode, 0) >= end:
+            self._restart_split(split_indices)
+        start = self._progress.get(self.mode, 0)
+        size = min(self.current_batch_size, len(split_indices) - start)
+        order = self._order_on_device()
+        self._progress[self.mode] = start + size
+        if self._progress[self.mode] >= end:
+            self._restart_split(split_indices)
+        device = self.backend.device_of(order)
+        return tuple(self._phase_data_sets[self.mode].arrays), (
+            order, self._position(start, device), self._positions(size, device)
+        )
+
+    def forward_in_step(self, fixed: tuple, varying: tuple):
+        """The batch gathered from the data arrays at the positions of the
+        order: as :meth:`forward`, in operations that can be traced."""
+        order, position, positions = varying
+        math = self.backend.math
+        indices = math.take(order, position + positions, axis=0)
+        batch = [math.take(data, indices, axis=0) for data in fixed]
+        return tuple(batch) if len(batch) > 1 else batch[0]
+
+    def _order_on_device(self):
+        """The order of the current split as tensor on the device of the
+        data, made once per order."""
+        order = self._placed_split()
+        if isinstance(order, np.ndarray):
+            device = self.backend.device_of(self._phase_data_sets[self.mode].arrays[0])
+            order = self.backend.build_tensor(order, dtype=Int64, device=device)
+            self._placed_splits[self.mode] = order
+        return order
+
+    def _position(self, start: int, device):
+        """`start` on `device`, made once per start (a copy to the device
+        each step would wait for the device in some backends)."""
+        key = ("start", start, device)
+        if key not in self._step_positions:
+            self._step_positions[key] = self.backend.build_tensor(start, dtype=Int64, device=device)
+        return self._step_positions[key]
+
+    def _positions(self, size: int, device):
+        """0, ..., size - 1 on `device`, made once per size."""
+        key = ("range", size, device)
+        if key not in self._step_positions:
+            self._step_positions[key] = self.backend.math.arange(size, dtype=Int64, device=device)
+        return self._step_positions[key]
 
     def _restart_split(self, split_indices: np.ndarray) -> None:
         self._progress[self.mode] = 0
@@ -311,11 +409,13 @@ class DataLoader(DataNode[TensorType]):
     def to(self, device):
         """Move the loader to `device`: what was started or placed on the
         device before (the next batch, the placed orders, the batch of the
-        last step) is dropped and made anew on the new device."""
+        last step, the positions of a batch) is dropped and made anew on the
+        new device."""
         if device != self._device:
             self._next_batches = {}
             self._last_batches = {}
             self._placed_splits = {}
+            self._step_positions = {}
         super().to(device)
 
     def __getstate__(self):
@@ -325,6 +425,7 @@ class DataLoader(DataNode[TensorType]):
         state["_next_batches"] = {}
         state["_last_batches"] = {}
         state["_placed_splits"] = {}
+        state["_step_positions"] = {}
         return state
 
     def __setstate__(self, state):
@@ -337,6 +438,7 @@ class DataLoader(DataNode[TensorType]):
         # loaders saved before orders per phase
         state.setdefault("_order_seed", int(state["_rng"].integers(2**31)))
         state.setdefault("_phase_rngs", {})
+        state.setdefault("_step_positions", {})
         self.__dict__.update(state)
 
     def cache(self, n_batches=-1):

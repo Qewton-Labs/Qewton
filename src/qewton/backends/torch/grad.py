@@ -31,9 +31,15 @@ class TorchGradBackend(GradBackend[torch.Tensor]):
 
     @staticmethod
     def track(x: torch.Tensor) -> torch.Tensor:
+        """`x` itself if autograd follows it already, else a new leaf
+        sharing its memory (`x` stays unchanged)."""
         if not x.requires_grad:
-            x.requires_grad_(True)
+            return x.detach().requires_grad_(True)
         return x
+
+    @staticmethod
+    def constant(x: torch.Tensor) -> torch.Tensor:
+        return x.detach()
 
     @staticmethod
     def replays(mode: DifferentiationMode) -> bool:

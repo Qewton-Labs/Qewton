@@ -85,6 +85,10 @@ class JaxRandomBackend(RandomBackend[jax.Array]):
         return jax.random.fold_in(key, data)
 
     @staticmethod
+    def _fold_data(n: int):
+        return jnp.asarray(n, jnp.uint32)
+
+    @staticmethod
     def _keyed(key: jax.Array):
         return KEYS.starting_at(key)
 

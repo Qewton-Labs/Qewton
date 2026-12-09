@@ -351,8 +351,10 @@ NN: dict[str, list[Case]] = {
                case(F(2, 5, 3), F(2, 3, 4), F(4), reference=lambda x, w, b: x @ w + b),
                case(F(5, 3), F(3, 4), reference=lambda x, w: x @ w)],
     "conv1d": [case(F(2, 3, 8), F(4, 3, 3), reference=_torch("conv1d")),
-               case(F(2, 3, 8), F(4, 3, 3), bias=F(4), stride=2, padding=1, reference=_torch("conv1d"))],
-    "conv2d": [case(F(2, 3, 6, 6), F(4, 3, 3, 3), padding=1, reference=_torch("conv2d"))],
+               case(F(2, 3, 8), F(4, 3, 3), bias=F(4), stride=2, padding=1, reference=_torch("conv1d")),
+               case(F(2, 3, 8), F(4, 3, 1), bias=F(4), reference=_torch("conv1d"))],
+    "conv2d": [case(F(2, 3, 6, 6), F(4, 3, 3, 3), padding=1, reference=_torch("conv2d")),
+               case(F(2, 3, 6, 6), F(4, 3, 1, 1), stride=2, reference=_torch("conv2d"))],
     "conv3d": [case(F(1, 2, 4, 4, 4), F(3, 2, 2, 2, 2), reference=_torch("conv3d"))],
     **{f"{kind}_pool{d}d": [case(F(*(2, 3) + (6,) * d), 2, reference=_torch(f"{kind}_pool{d}d"))]
        for kind in ["max", "avg"] for d in (1, 2, 3)},

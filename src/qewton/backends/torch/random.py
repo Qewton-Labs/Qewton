@@ -12,6 +12,7 @@ from qewton.config.devices import Device, cpu
 from qewton.backends.torch.dtypes import DTYPES
 
 class TorchRandomBackend(RandomBackend[torch.Tensor]):
+    host_keys = True
 
     @staticmethod
     def _set_seed(seed: int):
@@ -37,11 +38,23 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
     @contextlib.contextmanager
     def _keyed(key: torch.Tensor):
         """The global generators (CPU and every GPU) seeded from `key`,
-        restored afterwards; torch has no draws from keys."""
+        restored afterwards; torch has no draws from keys. While a CUDA
+        graph is recorded, the draws come from the CUDA generator as it is:
+        a recorded step seeds it from its run inputs before each replay (see
+        `TorchGraphStep`)."""
+        if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
+            yield
+            return
         devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
         with torch.random.fork_rng(devices=devices):
-            torch.manual_seed(int(_words(key)[0] >> np.uint64(1)))
+            torch.manual_seed(TorchRandomBackend.seed_of(key))
             yield
+
+    @staticmethod
+    def seed_of(key: torch.Tensor) -> int:
+        """The seed of the generators the draws from `key` come from (see
+        `keyed`)."""
+        return int(_words(key)[0] >> np.uint64(1))
 
     @staticmethod
     def _normal(

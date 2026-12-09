@@ -508,6 +508,89 @@ it (`qewton.cuda(0) in backend.available_devices()`). `cuda_available()`
 in `config` asks `nvidia-smi`, which fails when driver and NVML library
 differ although the libraries compute on the GPU.
 
+### D20 A training step compiled as a whole (R5)
+
+Replaces the parts of D4 and D5 it names, once done (TASKS W17). The
+findings of the T5 benchmark (SPEC) show four causes of the gap to
+native code; each part below removes one.
+
+- **`TrainingStep`** (`optim/trainer/training_step.py`): the losses of one
+  optimization step as a pure function `losses(parameter values, states,
+  run inputs) → (losses by name, states)`; `inputs(iteration)` prepares
+  the run inputs on the host. `GraphTrainingStep` splits the plan of each
+  training graph (`Plan.split`): steps without inputs (data loaders,
+  samplers, fixed parameters) and untraceable steps fed only by them run
+  on the host, their values are run inputs; the parameter and state nodes
+  and the rest are the function. Constraint weights are run inputs too
+  (arrays, made anew only when they change, e.g. ramps).
+  `FunctionTrainingStep` evaluates the trainer's functions (eagerly). The
+  trainer assigns parameters, states and losses after the step; callbacks
+  (validation) run before it, with the parameters as constants
+  (`grad.constant`), so no autograd graph over them outlives a callback.
+- **The backend compiles the step**: `OptimBackend.step_function(optimizer,
+  losses_of, compiled)` returns the step `(values, states, inputs) →
+  (losses, values, states)`. JAX: one `jax.jit` with the parameters and the
+  optimizer state donated. TF: one function compiled by XLA, the optimizer
+  state (moments, step count, learning rate) in variables; if XLA cannot
+  compile it (a NumPy node), `tf.function` without XLA, with a warning;
+  the parameter values live in variables of the step (an argument costs
+  more per call than a variable). torch's optimizer updates its parameters
+  in place. In both, values given that the step did not return (set from
+  outside, e.g. by a callback) are assigned before the step.
+  torch on a GPU: the step recorded as a CUDA graph and replayed, one
+  recording per shape of inputs and states, all in one memory pool; inputs
+  and states are copied into the recorded tensors before a replay; the
+  learning rate is a tensor (schedules fill it), Adam `capturable=True`;
+  one warm-up step on a side stream, then parameters and optimizer state
+  reset; `backward` accumulates into the parameters only. What cannot be
+  recorded (inputs not on the GPU, host calls) runs
+  eagerly with a warning naming the first error; on the CPU torch runs
+  eagerly. L-BFGS keeps its loop on the host and calls a compiled (JAX, TF)
+  or recorded (torch) value-and-gradient. `GraphBasedTrainer(compile=True)`
+  is the default: the first step takes 0.2–0.5 s (torch) and 1–5 s (JAX,
+  TF), repaid after a few hundred steps. `DataLoader(drop_last=True)` is
+  the default, so training batches have one shape and compile once.
+- **Run inputs** (`RunInputs(fixed, varying, keys)`): what a run needs
+  from outside its function, prepared on the host before it. A node
+  without inputs that can run in the step (`Node.runs_in_step`: a
+  `DataLoader` whose data arrays are on its device, a
+  `RandomUniformSampler` without cache, filter or discretization)
+  declares its inputs (`step_inputs() → (fixed, varying)`; the loader:
+  the data arrays fixed, the order of the data and the position of the
+  batch varying) and computes its output from them inside the function
+  (`forward_in_step`: a gather; the sampler draws from the run key). The
+  other nodes without inputs run on the host; their values are varying
+  inputs. `Plan.split` gives the steps in the function their inputs
+  (`Step.inputs`); it splits again when `runs_in_step` changes (a sampler
+  starts serving its cache), and the step function is made anew. Data
+  arrays are arguments of the compiled function, never constants of it.
+  Keys: where keys are values of the backend (JAX, TF), the step number
+  (`random.fold_data`), and the key is derived from seed, phase and step
+  inside the function; where keys live on the host (torch, portable
+  keys), the run key itself. torch's recording reads fixed inputs in
+  place, copies a varying tensor only when it is another object than in
+  the step before (the position each step, the order once per epoch), and
+  seeds the CUDA generator from the keys before a replay, restoring it
+  afterwards. Compiled draws are determined by the seed but differ from
+  those of an uncompiled step in TF (XLA has its own generator) and torch
+  (one generator for the recorded step, seeded per node in an eager one).
+- **No synchronization per step**: losses stay on the device; they become
+  Python floats where they are read (log interval, progress display,
+  callbacks that check values, L-BFGS, which needs them).
+- **Fallback**: a graph with a step of the function that is not traceable
+  or of a second backend (`Plan.untraceable`) trains with compiled regions
+  and the gradient outside; the trainer warns once and names the node.
+  NumPy nodes (`numpy_call`) are traceable in JAX (and TF without XLA).
+- **Backend corrections under XLA** (in `backends/tensorflow`): `AUTO`
+  differentiates in reverse modes only (reverse, reverse over reverse),
+  as a `ForwardAccumulator` makes XLA compile the step again at every
+  call; convolutions with kernel 1 (no padding, one group) as matrix
+  products. The DataLoader keeps the start of each batch on the device
+  (made once per start), as every copy to the GPU in TF waits until the
+  GPU has run what was queued before.
+- **Acceptance**: R5 (time and peak memory) for every T5 case and backend,
+  measured after each part, not only at the end.
+
 ### D9 Mixing backends (R6)
 
 No code: sources declare their tensor class as dtype; merging dtypes

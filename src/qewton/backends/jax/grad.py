@@ -43,6 +43,10 @@ class JaxGradBackend(GradBackend[jax.Array]):
         return x
 
     @staticmethod
+    def constant(x: jax.Array) -> jax.Array:
+        return jax.lax.stop_gradient(x)
+
+    @staticmethod
     def replays(mode: DifferentiationMode) -> bool:
         return True
 

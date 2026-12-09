@@ -39,6 +39,8 @@ PLACES = [(cpu, None), (cpu, cpu)] + (
 
 
 def _loader(backend, place, batch_size=4, shuffle=True) -> DataLoader:
+    """A loader taking every sample per epoch (`drop_last=False`), the
+    shorter last batch included; `training_drops_the_rest` switches it."""
     source, target = place
     rows = np.arange(N, dtype=np.float32).reshape(N, 1)
     data = [backend.build_tensor(rows, Float32, source), backend.build_tensor(-rows, Float32, source)]
@@ -52,6 +54,7 @@ def _loader(backend, place, batch_size=4, shuffle=True) -> DataLoader:
         splitting_ratio=SPLITS,
         shuffle_data=shuffle,
         shuffle_seed=3,
+        drop_last=False,
     )
     if target is not None:
         loader.to(target)
@@ -83,6 +86,19 @@ def check_epochs_take_each_sample_once(loader):
         assert [len(batch) for batch in batches] == [4, 4, 2]
         taken = [i for batch in batches for i in batch]
         assert sorted(taken) == sorted(_split(loader, TRAIN))
+
+
+def check_training_drops_the_rest(loader):
+    # drop_last: 10 training samples in batches of 4: 4, 4 per epoch;
+    # validation takes all its 5 samples: 4, 1
+    loader.drop_last = True
+    for _ in range(3):
+        batches = [_take(loader) for _ in range(2)]
+        assert [len(batch) for batch in batches] == [4, 4]
+        taken = [i for batch in batches for i in batch]
+        assert len(set(taken)) == 8 and set(taken) <= _split(loader, TRAIN)
+    validation = [_take(loader, VALIDATION) for _ in range(2)]
+    assert [len(batch) for batch in validation] == [4, 1]
 
 
 def check_epochs_are_shuffled_anew(loader):
@@ -154,6 +170,14 @@ def test_batch_order(backend, scenario, place):
 def test_without_shuffling_batches_follow_the_data(backend):
     loader = _loader(backend, (cpu, None), shuffle=False)
     assert [_take(loader) for _ in range(4)] == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9], [0, 1, 2, 3]]
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+def test_drop_last_needs_one_full_batch(backend):
+    loader = _loader(backend, (cpu, None), batch_size=11)
+    loader.drop_last = True
+    with pytest.raises(ValueError, match="fewer than one batch"):
+        _take(loader)
 
 
 class CountingDataSet(ArrayLikeDataSet):

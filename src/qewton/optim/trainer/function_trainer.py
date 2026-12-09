@@ -6,6 +6,7 @@ from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.callbacks.training_callbacks import FunctionEvalCallback
 from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallback
 from qewton.optim.trainer.training_controllers import OptimizationPhase
+from qewton.optim.trainer.training_step import FunctionTrainingStep
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs.nodes import Node
@@ -70,14 +71,8 @@ class FunctionBasedTrainer(Trainer):
         self.validation_functions = validation_functions
         self.tuning_functions = self.validation_functions
 
-        # Add functions to be evaluated in training
-        callbacks.append(
-            FunctionEvalCallback(
-                self.training_functions,
-                EvaluationPhase.TRAIN,
-                nodes=model_nodes,
-            )
-        )
+        # The training functions are evaluated by the trainer's training
+        # step (made at the start of training); validation is a callback.
         if self.validation_functions:
             callbacks.append(
                 FunctionEvalCallback(
@@ -117,6 +112,12 @@ class FunctionBasedTrainer(Trainer):
             raise ValueError("Did not find any trainable parameters in this setup!")
         self.set_trainable_parameters(parameters=parameters)
         self.collect_state_nodes(self.model_nodes)
+        self.training_losses = FunctionTrainingStep(
+            self.training_functions,
+            self.model_nodes,
+            parameters,
+            self.state_nodes,
+        )
 
         return super().on_training_start()
 

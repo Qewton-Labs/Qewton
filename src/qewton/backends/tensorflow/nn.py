@@ -31,6 +31,14 @@ def _conv(x, weight, bias, stride, padding, dilation, groups, n: int):
     """A convolution in torch's layout: x (batch, in, *space), weight
     (out, in / groups, *kernel)."""
     stride, dilation = _tuple(stride, n), _tuple(dilation, n)
+    if groups == 1 and all(k == 1 for k in weight.shape[2:]) and not any(_tuple(padding, n)):
+        # kernel 1: a matrix product over the channels (under XLA several
+        # times faster than its convolution, SPEC findings W17e)
+        x = x[(slice(None), slice(None), *(slice(None, None, s) for s in stride))]
+        out = tf.einsum("bi...,oi->bo...", x, tf.reshape(weight, weight.shape[:2]))
+        if bias is not None:
+            out = out + tf.reshape(bias, [-1] + [1] * n)
+        return out
     pads = [[0, 0]] + [[p, p] for p in _tuple(padding, n)] + [[0, 0]]
     inputs = tf.pad(_last(x), pads)
     # TensorFlow's filters: (*kernel, in / groups, out)

@@ -1,8 +1,28 @@
 from abc import abstractmethod
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 from qewton.backends.base import Backend, TensorType
+
+
+class RunInputs(NamedTuple):
+    """What an optimization step takes from outside its function, prepared
+    on the host before it.
+
+    Attributes:
+        fixed: Values that are the same objects in every step (e.g. data
+            arrays): a backend may read them in place.
+        varying: Values of the step (e.g. a batch from the host, a position
+            in the data, constraint weights).
+        keys: The keys of the step's random draws: keys of the backend where
+            they live on the host (torch, portable keys), else the data the
+            step derives them from (see `random.fold_data`).
+        All are nested lists of arrays.
+    """
+
+    fixed: list
+    varying: list
+    keys: list
 
 
 class OptimBackend(Backend[TensorType], protocol=True):
@@ -11,9 +31,8 @@ class OptimBackend(Backend[TensorType], protocol=True):
 
     The optimizers and schedulers are those of the library, made from the
     parameter values and an optimizer. A step gets the losses as a function
-    of the parameter values and the states (`losses_of`), so that every
-    backend can differentiate them in its own way: by the values' own
-    gradients (torch) or as a function (JAX, TF).
+    of the parameter values, the states and the run inputs (`losses_of`),
+    so that every backend can differentiate and compile it in its own way.
     """
 
     @staticmethod
@@ -50,28 +69,31 @@ class OptimBackend(Backend[TensorType], protocol=True):
 
     @staticmethod
     @abstractmethod
-    def optimization_step(
+    def step_function(
         optimizer: Any,
-        values: list,
-        states: list,
-        losses_of: Callable[[list, list], tuple[dict[str, TensorType], list]],
-    ) -> tuple[dict[str, TensorType], list, list]:
-        """One step of `optimizer` on the parameter `values`.
+        losses_of: Callable[[list, list, Any], tuple[dict[str, TensorType], list]],
+        compiled: bool,
+    ) -> Callable[[list, list, Any], tuple[dict[str, TensorType], list, list]]:
+        """One step of `optimizer` as a function `(values, states, inputs)
+        -> (losses, values, states)`.
 
         Args:
-            optimizer: An optimizer of this backend for `values`.
-            values: The parameter values.
-            states: The values of the StateNodes before the step.
+            optimizer: An optimizer of this backend for the parameter values.
             losses_of: The losses by name and the states after the
-                evaluation, as a function of parameter values and states.
-                An evaluation starts from the states of the previous one;
-                states are not differentiated.
+                evaluation, as a function of the parameter values, the states
+                (of the StateNodes) and the run inputs (:class:`RunInputs`). An evaluation starts from the states of the previous
+                one; states are not differentiated.
+            compiled: Whether `losses_of` is pure and traceable and the
+                backend compiles the step as a whole (function, gradient and
+                update) once per shape of the inputs; else the step runs
+                eagerly (`losses_of` may then run compiled regions itself).
 
         Returns:
-            tuple: The losses of the step, by name, the parameter values
+            Callable: The step: from the parameter values, the states before
+            it and the run inputs to the losses by name, the parameter values
             after it (the given objects where the backend updates them in
             place, e.g. torch; new arrays in JAX) and the states after its
-            last evaluation.
+            last evaluation. The losses stay on the device.
         """
 
     @staticmethod

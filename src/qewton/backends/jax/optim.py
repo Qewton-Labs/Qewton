@@ -54,6 +54,75 @@ class JaxLBFGS(LBFGS):
         super().__init__(JaxMathBackend, lr, **options)
 
 
+def _total_of(losses_of: Callable) -> Callable:
+    """The summed losses as a function of the real parameter values (see
+    `_as_real`) like `values`, with the losses and the states after the
+    evaluation as auxiliary results."""
+
+    def total(reals: list, values: list, states: list, inputs):
+        losses, new_states = losses_of([_like(r, v) for r, v in zip(reals, values)], states, inputs)
+        return sum(losses.values()), (losses, jax.lax.stop_gradient(new_states))
+
+    return jax.value_and_grad(total, has_aux=True)
+
+
+class JaxStep:
+    """A step of a `JaxOptimizer`: the gradient of the summed losses
+    (`jax.value_and_grad`) and the optax update. Compiled, the whole step
+    is one `jax.jit` function, with the parameter values and the optimizer
+    state donated, so their buffers are reused; else the gradient runs
+    eagerly and the update compiled."""
+
+    def __init__(self, optimizer: JaxOptimizer, losses_of: Callable, compiled: bool) -> None:
+        self.optimizer = optimizer
+        self._value_and_grad = _total_of(losses_of)
+        self._step = jax.jit(self._run, donate_argnums=(0, 1)) if compiled else None
+
+    def _run(self, values: list, state, states: list, inputs):
+        reals = [_as_real(v) for v in values]
+        (_, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
+        reals, state = self.optimizer._apply(reals, gradients, state)
+        return losses, [_like(r, v) for r, v in zip(reals, values)], state, states
+
+    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
+        optimizer = self.optimizer
+        if self._step is not None:
+            losses, values, optimizer.state, states = self._step(values, optimizer.state, states, inputs)
+            return losses, values, states
+        reals = [_as_real(v) for v in values]
+        (_, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
+        reals, optimizer.state = optimizer._update(reals, gradients, optimizer.state)
+        return losses, [_like(r, v) for r, v in zip(reals, values)], states
+
+
+class JaxLBFGSStep:
+    """A step of `JaxLBFGS`: its loop runs on the host and calls the summed
+    losses and their gradient as a function of the flat parameters, one
+    `jax.jit` function when compiled. Every evaluation starts from the
+    states of the previous one."""
+
+    def __init__(self, optimizer: JaxLBFGS, losses_of: Callable, compiled: bool) -> None:
+        self.optimizer = optimizer
+        self._value_and_grad = _total_of(losses_of)
+        self._evaluate = jax.jit(self._run) if compiled else self._run
+
+    def _run(self, flat: jax.Array, values: list, states: list, inputs):
+        reals = _unflat(flat, [_as_real(v).shape for v in values])
+        (total, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
+        return total, _flat(gradients), losses, states
+
+    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
+        last = {"states": states}
+
+        def loss_and_grad(flat: jax.Array) -> tuple[float, jax.Array]:
+            total, gradient, last["losses"], last["states"] = self._evaluate(flat, values, last["states"], inputs)
+            return float(total), gradient
+
+        flat = self.optimizer.update(_flat([_as_real(v) for v in values]), loss_and_grad)
+        reals = _unflat(flat, [_as_real(v).shape for v in values])
+        return last["losses"], [_like(r, v) for r, v in zip(reals, values)], last["states"]
+
+
 class JaxSchedule:
     """A learning rate schedule of a `JaxOptimizer`: after `k` steps the
     learning rate is `rate(base_lr, k)`."""
@@ -116,36 +185,10 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
         )
 
     @staticmethod
-    def optimization_step(
-        optimizer: JaxOptimizer, values: list, states: list, losses_of: Callable
-    ) -> tuple[dict[str, jax.Array], list, list]:
-        def total(reals: list, states: list):
-            losses, new_states = losses_of([_like(r, v) for r, v in zip(reals, values)], states)
-            return sum(losses.values()), (losses, jax.lax.stop_gradient(new_states))
-
-        value_and_grad = jax.value_and_grad(total, has_aux=True)
-        reals = [_as_real(v) for v in values]
-        if not isinstance(optimizer, JaxLBFGS):
-            (_, (losses, states)), gradients = value_and_grad(reals, states)
-            reals, optimizer.state = optimizer._update(reals, gradients, optimizer.state)
-        else:
-            shapes = [r.shape for r in reals]
-            sizes = [math.prod(shape) for shape in shapes]
-            last = {}
-
-            def loss_and_grad(flat: jax.Array) -> tuple[float, jax.Array]:
-                parts = jnp.split(flat, list(itertools.accumulate(sizes))[:-1])
-                (value, (losses, new_states)), gradients = value_and_grad(
-                    [p.reshape(shape) for p, shape in zip(parts, shapes)], last.get("states", states))
-                last.update(losses=losses, states=new_states)
-                return float(value), jnp.concatenate([g.reshape(-1) for g in gradients])
-
-            flat = optimizer.update(jnp.concatenate([r.reshape(-1) for r in reals]), loss_and_grad)
-            parts = jnp.split(flat, list(itertools.accumulate(sizes))[:-1])
-            reals = [p.reshape(shape) for p, shape in zip(parts, shapes)]
-            losses, states = last["losses"], last["states"]
-        values = [_like(r, v) for r, v in zip(reals, values)]
-        return losses, values, states
+    def step_function(optimizer: JaxOptimizer | JaxLBFGS, losses_of: Callable, compiled: bool) -> Callable:
+        if isinstance(optimizer, JaxLBFGS):
+            return JaxLBFGSStep(optimizer, losses_of, compiled)
+        return JaxStep(optimizer, losses_of, compiled)
 
     @staticmethod
     def scheduler_step(scheduler: JaxSchedule) -> None:
@@ -163,6 +206,17 @@ def _as_real(value: jax.Array) -> jax.Array:
     if jnp.iscomplexobj(value):
         return jnp.stack([value.real, value.imag], axis=-1)
     return value
+
+
+def _flat(arrays: list) -> jax.Array:
+    return jnp.concatenate([a.reshape(-1) for a in arrays])
+
+
+def _unflat(flat: jax.Array, shapes: list) -> list:
+    """`flat` split into arrays of `shapes`."""
+    sizes = [math.prod(shape) for shape in shapes]
+    parts = jnp.split(flat, list(itertools.accumulate(sizes))[:-1])
+    return [p.reshape(shape) for p, shape in zip(parts, shapes)]
 
 
 def _like(real: jax.Array, value: jax.Array) -> jax.Array:

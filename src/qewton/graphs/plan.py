@@ -40,6 +40,9 @@ class Step:
             StateNode it updates.
         random: For a `RANDOM` node, the number its key is folded in from
             the key of the run (from its place in the graph); else None.
+        inputs: For a node that runs inside a compiled step from its step
+            inputs (:attr:`~qewton.graphs.nodes.Node.runs_in_step`), the
+            place of their values; else None.
     """
 
     node: Node
@@ -48,6 +51,7 @@ class Step:
     owner: Node
     states: tuple[tuple[Place, Node], ...] = field(default=(), kw_only=True)
     random: int | None = field(default=None, kw_only=True)
+    inputs: Place | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,15 @@ class RunKey:
     `(( ), RunKey(backend))` is a place of the plan's values."""
 
     backend: type
+
+
+@dataclass(frozen=True)
+class NodeInputs:
+    """Where the step inputs of a node live (see
+    :meth:`~qewton.graphs.nodes.Node.step_inputs`): `(path, NodeInputs(node))`
+    is a place of the plan's values, holding `(fixed, varying)`."""
+
+    node: Node
 
 
 def run_key_place(backend: type) -> Place:
@@ -182,6 +195,70 @@ class Plan:
                 path.append(step)
         return Plan(reversed(path))
 
+    def split(self, bound: set[Node]) -> tuple[Plan, Plan]:
+        """The steps that prepare the inputs of a function of the plan on
+        the host, and the steps of the function.
+
+        The host runs the steps without inputs, except those of `bound`
+        (nodes whose values the function binds, e.g. parameters and
+        states) and those of nodes that run inside the step from their step
+        inputs (`runs_in_step`, e.g. a DataLoader with its data on its
+        device), and the steps that are not `TRACEABLE` and read only
+        values the host computes (e.g. samplers fed by samplers). Their
+        values are inputs of the function, not constants of it.
+
+        Args:
+            bound: Nodes whose steps belong to the function although they
+                have no inputs.
+
+        Returns:
+            tuple: The host steps and the function steps, each in order.
+        """
+        host, function, on_host = [], [], set()
+        for step in self.steps:
+            if step.node in bound:
+                function.append(step)
+            elif _sourceless(step) and step.node.runs_in_step:
+                path = step.outputs[0][0] if step.outputs else ()
+                function.append(dataclasses.replace(step, inputs=(path, NodeInputs(step.node))))
+            elif _sourceless(step) or (
+                NodeProperty.TRACEABLE not in step.node.properties
+                and not isinstance(step, DerivativeStep)
+                and all(source in on_host or isinstance(source[1], InputPort) for source in step.sources)
+            ):
+                host.append(step)
+                on_host.update(step.outputs)
+            else:
+                function.append(step)
+        return Plan(host), Plan(function, self.tracked)
+
+    def untraceable(self) -> Node | None:
+        """The first node that keeps the plan from running as one compiled
+        function: a step that is not `TRACEABLE` (and does not run from its
+        step inputs), or one of a second computing backend; None if there is
+        none."""
+        backends = set()
+        for step in self.steps:
+            if NodeProperty.TRACEABLE not in step.node.properties and step.inputs is None:
+                return step.node
+            if issubclass(step.node.backend, ComputingBackend):
+                backends.add(step.node.backend)
+                if len(backends) > 1:
+                    return step.node
+        return None
+
+    def reads_from_outside(self) -> tuple[Place, ...]:
+        """The places the steps read that none of them computes, in order
+        of first reading (inputs of a function of the plan)."""
+        written = {place for step in self.steps for place in step.outputs}
+        reads = {
+            place: None
+            for step in self.steps
+            for place in _places_read(step)
+            if place not in written
+        }
+        return tuple(reads)
+
     def evaluate(
         self,
         given: Mapping[Place, Any],
@@ -304,10 +381,18 @@ def _call(step: Step, values: dict[Place, Any]) -> Any:
     inputs = [value_at(values, place) for place in step.sources]
     key = None if step.random is None else values.get(run_key_place(step.node.backend))
     if key is None:
-        return step.node(*inputs)
+        return _run_node(step, values, inputs)
     random = step.node.backend.random
     with random.keyed(random.fold_in(key, step.random)):
+        return _run_node(step, values, inputs)
+
+
+def _run_node(step: Step, values: dict[Place, Any], inputs: list) -> Any:
+    """The node of `step` called on `inputs`, or from its step inputs."""
+    if step.inputs is None:
         return step.node(*inputs)
+    fixed, varying = values[step.inputs]
+    return step.node.forward_in_step(fixed, varying)
 
 
 def _differentiate(step: DerivativeStep, values: dict[Place, Any], mode: EvaluationPhase, replaying: bool):
@@ -359,15 +444,21 @@ def _compilable(step: Step) -> bool:
 
 def _differentiated_steps(steps: tuple[Step, ...]) -> set[int]:
     """The ids of the steps whose values are differentiated with respect to
-    values: derivative steps, the steps on their paths and the steps of
-    nodes differentiating their inputs."""
+    values: derivative steps, the steps on their paths, the steps of nodes
+    differentiating their inputs and the steps those inputs depend on."""
     ids = set()
+    producer = {place: step for step in steps for place in step.outputs}
     for step in steps:
         if isinstance(step, DerivativeStep):
             ids.add(id(step))
             ids.update(id(path_step) for path_step in step.path.steps)
         elif NodeProperty.DIFFERENTIATES_INPUTS in step.node.properties:
-            ids.add(id(step))
+            todo = [step]
+            while todo:
+                current = todo.pop()
+                if id(current) not in ids:
+                    ids.add(id(current))
+                    todo.extend(producer[s] for s in current.sources if s in producer)
     return ids
 
 
@@ -392,6 +483,8 @@ def _places_read(step: Step) -> list[Place]:
     """The places `step` reads, and for a derivative those its path reads
     when it is evaluated again."""
     places = list(step.sources)
+    if step.inputs is not None:
+        places.append(step.inputs)
     if step.random is not None:
         places.append(run_key_place(step.node.backend))
     if isinstance(step, DerivativeStep):

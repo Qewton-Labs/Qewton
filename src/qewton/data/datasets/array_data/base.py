@@ -203,6 +203,14 @@ class ArrayLikeDataSet(DataSet):
             batch.append(data[indices[device]])
         return batch
 
+    @property
+    def arrays(self) -> list | None:
+        """The data items, if all are on one device."""
+        if not self.data_set_loaded:
+            return None
+        devices = {self.backend.device_of(data) for data in self._data}
+        return list(self._data) if len(devices) == 1 else None
+
     def placed_indices(self, order):
         """`order` as a tensor on the device of the data, if all data is on
         one device other than the CPU; else `order`."""
@@ -215,7 +223,7 @@ class ArrayLikeDataSet(DataSet):
         if isinstance(idcs, np.ndarray):
             if device == cpu:
                 return idcs
-            index = self.backend.build_tensor(idcs, dtype=Int64)
+            index = self.backend.build_tensor(idcs, dtype=self.backend.transfer.index_dtype(len(self)))
             return self.backend.transfer.start([index], device).result()[0]
         if self.backend.device_of(idcs) != device:  # placed before the data moved
             return self.backend.to(idcs, device)

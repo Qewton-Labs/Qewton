@@ -7,6 +7,27 @@ class RandomUniformSampler(PointSampler):
 
     properties = PointSampler.properties | {NodeProperty.RANDOM}
 
+    @property
+    def runs_in_step(self) -> bool:
+        """Whether the points are drawn inside a compiled training step,
+        from the key of the run: unless a filter (which draws until enough
+        points pass), a cache, mesh or discretization mode, or portable
+        keys (NumPy, on the host) need the host."""
+        return (
+            self.filter_fn is None
+            and not self.created_cache
+            and not self.mesh_mode
+            and self._active_discretization is None
+            and self.backend.random.portable is None
+        )
+
+    def step_inputs(self) -> tuple[tuple, tuple]:
+        """Nothing: the draws come from the key of the run."""
+        return (), ()
+
+    def forward_in_step(self, fixed: tuple, varying: tuple):
+        return self.forward()
+
     def sample_points(self):
         if self.filter_fn is None:
             return self._internal_sampling(self.batch_size)
