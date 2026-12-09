@@ -11,6 +11,7 @@ from qewton.backends.numpy.math import NumpyMathBackend
 from qewton.backends.numpy.random import NumpyRandomBackend
 from qewton.backends.numpy.linalg import NumpyLinAlgBackend
 from qewton.backends.numpy.transfer import NumpyTransferBackend
+from qewton.backends.numpy.profile import NumpyProfileBackend
 from qewton.config.devices import Device, cpu
 
 
@@ -21,6 +22,7 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
     random = NumpyRandomBackend
     linalg = NumpyLinAlgBackend
     transfer = NumpyTransferBackend
+    profile = NumpyProfileBackend
 
     dtypes = DTYPES
 

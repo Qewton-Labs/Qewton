@@ -7,7 +7,7 @@ from typing import Any
 import tensorflow as tf
 
 from qewton.backends.lbfgs import LBFGS
-from qewton.backends.optim import OptimBackend
+from qewton.backends.optim import OptimBackend, StepFunction
 from qewton.backends.tensorflow.math import TensorflowMathBackend
 
 
@@ -161,7 +161,7 @@ class _XlaOrEager:
         return result
 
 
-class TensorflowStep:
+class TensorflowStep(StepFunction):
     """A step of a `TensorflowOptimizer`: the gradient of the summed losses
     (`GradientTape`) and the update. Compiled, the whole step is one
     function compiled by XLA; else the gradient runs eagerly and the update
@@ -174,9 +174,10 @@ class TensorflowStep:
     """
 
     def __init__(self, optimizer: TensorflowOptimizer, losses_of: Callable, compiled: bool) -> None:
+        super().__init__()
         self.optimizer = optimizer
         self._evaluate = _gradient_of(losses_of)
-        self._step = _XlaOrEager(self._run) if compiled else None
+        self._step = _XlaOrEager(self.traced(self._run)) if compiled else None
         self._variables: list[tf.Variable] = []
         self._returned: list = []
 
@@ -208,7 +209,7 @@ class TensorflowStep:
         return losses, self.optimizer._update(list(values), gradients), states
 
 
-class TensorflowLBFGSStep:
+class TensorflowLBFGSStep(StepFunction):
     """A step of `TensorflowLBFGS`: its loop runs on the host and calls the
     summed losses and their gradient as a function of the parameter
     values, compiled by XLA when compiled. Every evaluation, also in the
@@ -216,9 +217,10 @@ class TensorflowLBFGSStep:
     closure)."""
 
     def __init__(self, optimizer: TensorflowLBFGS, losses_of: Callable, compiled: bool) -> None:
+        super().__init__()
         self.optimizer = optimizer
         evaluate = _gradient_of(losses_of)
-        self._evaluate = _XlaOrEager(evaluate) if compiled else evaluate
+        self._evaluate = _XlaOrEager(self.traced(evaluate)) if compiled else evaluate
 
     def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
         shapes = [_as_real(v).shape for v in values]
@@ -284,7 +286,7 @@ class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
 
     @staticmethod
     def step_function(optimizer: TensorflowOptimizer | TensorflowLBFGS, losses_of: Callable,
-                      compiled: bool) -> Callable:
+                      compiled: bool) -> StepFunction:
         if isinstance(optimizer, TensorflowLBFGS):
             return TensorflowLBFGSStep(optimizer, losses_of, compiled)
         return TensorflowStep(optimizer, losses_of, compiled)

@@ -6,7 +6,7 @@ from typing import Any
 
 import torch
 
-from qewton.backends.optim import OptimBackend, RunInputs
+from qewton.backends.optim import OptimBackend, RunInputs, StepFunction
 from qewton.backends.torch.random import TorchRandomBackend
 
 
@@ -43,7 +43,7 @@ class TorchOptimBackend(OptimBackend[torch.Tensor]):
         return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max, eta_min)
 
     @staticmethod
-    def step_function(optimizer: torch.optim.Optimizer, losses_of: Callable, compiled: bool) -> Callable:
+    def step_function(optimizer: torch.optim.Optimizer, losses_of: Callable, compiled: bool) -> StepFunction:
         """Compiled on a GPU, the step is recorded as a CUDA graph
         (:class:`TorchGraphStep`); else it runs eagerly
         (:class:`TorchStep`)."""
@@ -64,7 +64,7 @@ class TorchOptimBackend(OptimBackend[torch.Tensor]):
             torch.cuda.ipc_collect()
 
 
-class TorchStep:
+class TorchStep(StepFunction):
     """A step of a torch optimizer, eagerly: the optimizer calls a closure
     evaluating the losses and differentiating their sum (`backward`);
     L-BFGS calls it repeatedly, every evaluation starting from the states
@@ -73,6 +73,7 @@ class TorchStep:
     first (`hold`)."""
 
     def __init__(self, optimizer: torch.optim.Optimizer, losses_of: Callable) -> None:
+        super().__init__()
         self.optimizer, self.losses_of = optimizer, losses_of
         self.parameters = [p for group in optimizer.param_groups for p in group["params"]]
 
@@ -103,7 +104,7 @@ class TorchStep:
         return {name: loss.detach() for name, loss in last.items()}, values, current
 
 
-class TorchGraphStep:
+class TorchGraphStep(StepFunction):
     """A step of a torch optimizer recorded once as a CUDA graph and
     replayed: the losses, `backward` and the update run as one call,
     without Python between the kernels.
@@ -141,6 +142,7 @@ class TorchGraphStep:
     """
 
     def __init__(self, optimizer: torch.optim.Optimizer, losses_of: Callable, eager: TorchStep) -> None:
+        super().__init__()
         self.optimizer, self.losses_of, self.eager = optimizer, losses_of, eager
         self._lbfgs = isinstance(optimizer, torch.optim.LBFGS)
         self._recordings: dict[tuple, _Recording | None] = {}
@@ -162,6 +164,7 @@ class TorchGraphStep:
         )
         if signature not in self._recordings:
             self._recordings[signature] = self._record(values, states, inputs, fixed, varying)
+            self.compilations += self._recordings[signature] is not None
         recording = self._recordings[signature]
         if recording is None:
             return self.eager(values, states, inputs)

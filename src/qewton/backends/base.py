@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from qewton.backends.linalg import LinAlgBackend
     from qewton.backends.random import RandomBackend
     from qewton.backends.transfer import TransferBackend
+    from qewton.backends.profile import ProfileBackend
     from qewton.backends.precision import Float32Precision
 
 
@@ -133,6 +134,7 @@ class ComputingBackend(Backend[TensorType]):
     random: ClassVar[type[RandomBackend]]
     linalg: ClassVar[type[LinAlgBackend]]
     transfer: ClassVar[type[TransferBackend]]
+    profile: ClassVar[type[ProfileBackend]]
 
     dtypes: ClassVar[DTypeTable]
 
@@ -144,6 +146,7 @@ class ComputingBackend(Backend[TensorType]):
             "random": cls.random,
             "linalg": cls.linalg,
             "transfer": cls.transfer,
+            "profile": cls.profile,
         }
 
     @classmethod

@@ -11,7 +11,7 @@ import optax
 
 from qewton.backends.jax.math import JaxMathBackend
 from qewton.backends.lbfgs import LBFGS
-from qewton.backends.optim import OptimBackend
+from qewton.backends.optim import OptimBackend, StepFunction
 
 
 class JaxOptimizer:
@@ -66,7 +66,7 @@ def _total_of(losses_of: Callable) -> Callable:
     return jax.value_and_grad(total, has_aux=True)
 
 
-class JaxStep:
+class JaxStep(StepFunction):
     """A step of a `JaxOptimizer`: the gradient of the summed losses
     (`jax.value_and_grad`) and the optax update. Compiled, the whole step
     is one `jax.jit` function, with the parameter values and the optimizer
@@ -74,9 +74,10 @@ class JaxStep:
     eagerly and the update compiled."""
 
     def __init__(self, optimizer: JaxOptimizer, losses_of: Callable, compiled: bool) -> None:
+        super().__init__()
         self.optimizer = optimizer
         self._value_and_grad = _total_of(losses_of)
-        self._step = jax.jit(self._run, donate_argnums=(0, 1)) if compiled else None
+        self._step = jax.jit(self.traced(self._run), donate_argnums=(0, 1)) if compiled else None
 
     def _run(self, values: list, state, states: list, inputs):
         reals = [_as_real(v) for v in values]
@@ -95,16 +96,17 @@ class JaxStep:
         return losses, [_like(r, v) for r, v in zip(reals, values)], states
 
 
-class JaxLBFGSStep:
+class JaxLBFGSStep(StepFunction):
     """A step of `JaxLBFGS`: its loop runs on the host and calls the summed
     losses and their gradient as a function of the flat parameters, one
     `jax.jit` function when compiled. Every evaluation starts from the
     states of the previous one."""
 
     def __init__(self, optimizer: JaxLBFGS, losses_of: Callable, compiled: bool) -> None:
+        super().__init__()
         self.optimizer = optimizer
         self._value_and_grad = _total_of(losses_of)
-        self._evaluate = jax.jit(self._run) if compiled else self._run
+        self._evaluate = jax.jit(self.traced(self._run)) if compiled else self._run
 
     def _run(self, flat: jax.Array, values: list, states: list, inputs):
         reals = _unflat(flat, [_as_real(v).shape for v in values])
@@ -185,7 +187,7 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
         )
 
     @staticmethod
-    def step_function(optimizer: JaxOptimizer | JaxLBFGS, losses_of: Callable, compiled: bool) -> Callable:
+    def step_function(optimizer: JaxOptimizer | JaxLBFGS, losses_of: Callable, compiled: bool) -> StepFunction:
         if isinstance(optimizer, JaxLBFGS):
             return JaxLBFGSStep(optimizer, losses_of, compiled)
         return JaxStep(optimizer, losses_of, compiled)

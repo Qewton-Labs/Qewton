@@ -1,4 +1,4 @@
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -23,6 +23,33 @@ class RunInputs(NamedTuple):
     fixed: list
     varying: list
     keys: list
+
+
+class StepFunction(ABC):
+    """One optimization step as a function `(values, states, inputs) ->
+    (losses, values, states)`, made by `OptimBackend.step_function`."""
+
+    def __init__(self) -> None:
+        #: How often the step was compiled so far: traced and compiled, or
+        #: recorded (a torch CUDA graph), once per shape of its inputs; a
+        #: step that runs eagerly is never compiled.
+        self.compilations = 0
+
+    @abstractmethod
+    def __call__(self, values: list, states: list, inputs: RunInputs) -> tuple[dict, list, list]:
+        """The losses by name, the parameter values and the states after
+        the step (see `OptimBackend.step_function`)."""
+
+    def traced(self, function: Callable) -> Callable:
+        """`function`, counting each of its runs in Python in
+        `compilations`: a compiled function (`jax.jit`, `tf.function`) runs
+        in Python only to be traced."""
+
+        def counted(*args):
+            self.compilations += 1
+            return function(*args)
+
+        return counted
 
 
 class OptimBackend(Backend[TensorType], protocol=True):
@@ -73,7 +100,7 @@ class OptimBackend(Backend[TensorType], protocol=True):
         optimizer: Any,
         losses_of: Callable[[list, list, Any], tuple[dict[str, TensorType], list]],
         compiled: bool,
-    ) -> Callable[[list, list, Any], tuple[dict[str, TensorType], list, list]]:
+    ) -> StepFunction:
         """One step of `optimizer` as a function `(values, states, inputs)
         -> (losses, values, states)`.
 
@@ -89,11 +116,12 @@ class OptimBackend(Backend[TensorType], protocol=True):
                 eagerly (`losses_of` may then run compiled regions itself).
 
         Returns:
-            Callable: The step: from the parameter values, the states before
-            it and the run inputs to the losses by name, the parameter values
-            after it (the given objects where the backend updates them in
-            place, e.g. torch; new arrays in JAX) and the states after its
-            last evaluation. The losses stay on the device.
+            StepFunction: The step: from the parameter values, the states
+            before it and the run inputs to the losses by name, the parameter
+            values after it (the given objects where the backend updates them
+            in place, e.g. torch; new arrays in JAX) and the states after its
+            last evaluation. The losses stay on the device. It counts its
+            compilations (`StepFunction.compilations`).
         """
 
     @staticmethod

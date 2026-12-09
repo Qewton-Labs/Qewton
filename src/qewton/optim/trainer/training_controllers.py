@@ -248,6 +248,7 @@ class OptimizationPhase:
         )
         if self.lr_scheduler is not None:
             self.lr_scheduler_obj = self.lr_scheduler.build_scheduler(self.optimizer_obj)
+        self._earlier_compilations = 0
         self._make_step_function(trainer.training_losses)
 
     def _make_step_function(self, training_step: TrainingStep) -> None:
@@ -257,6 +258,14 @@ class OptimizationPhase:
             self.optimizer_obj, training_step.losses, training_step.compiled
         )
         self._layout = training_step.layout
+
+    @property
+    def compilations(self) -> int:
+        """How often the steps of this phase were compiled since its
+        optimizer was set up (see
+        :attr:`~qewton.backends.optim.StepFunction.compilations`), e.g. to
+        tell the steps that compiled from the others."""
+        return self._earlier_compilations + self.step_function.compilations
 
     def do_optimization_step(
         self, training_step: TrainingStep, step_idx: int, train_state: TrainerState
@@ -274,6 +283,7 @@ class OptimizationPhase:
         """
         inputs = training_step.inputs(train_state.iteration, step_idx, train_state)
         if training_step.layout != self._layout:  # e.g. a sampler serves a cache now
+            self._earlier_compilations += self.step_function.compilations
             self._make_step_function(training_step)
         losses, values, states = self.step_function(
             self.parameters.values(), [node.value for node in self.state_nodes], inputs

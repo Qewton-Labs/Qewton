@@ -17,6 +17,7 @@ from qewton.backends.tensorflow.optim import TensorflowOptimBackend
 from qewton.backends.tensorflow.param import TensorflowParameterBackend
 from qewton.backends.tensorflow.random import TensorflowRandomBackend
 from qewton.backends.tensorflow.transfer import TensorflowTransferBackend
+from qewton.backends.tensorflow.profile import TensorflowProfileBackend
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32
 
@@ -39,6 +40,7 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
     param = TensorflowParameterBackend
     random = TensorflowRandomBackend
     transfer = TensorflowTransferBackend
+    profile = TensorflowProfileBackend
 
     default_dtype = tf.Tensor
 

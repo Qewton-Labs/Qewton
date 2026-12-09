@@ -40,9 +40,10 @@ whose ops are abstract static methods). Per backend:
 | tensors | `build_tensor`, `cast_dtype`, `to`, `device_of`, `dtype_of`, `to_numpy`, `from_numpy`, `save_data`, `load_data`, `memory_consumption` |
 | `grad` primitives | `vjp(f, x)`, `jvp(f, x, t)`, `custom_vjp(fwd, bwd)`, `track(x)` (marks x for a backend that differentiates values, torch) |
 | `param` | `initialize`, `to`, `bind(nodes, values)` for one run |
-| `optim` | optimizers (`adam`, `sgd`, `lbfgs`; torch fuses Adam/SGD on CUDA by default), schedulers, `optimization_step(optimizer, values, losses_of)`, `scheduler_step`, `cleanup` (D4) |
+| `optim` | optimizers (`adam`, `sgd`, `lbfgs`; torch fuses Adam/SGD on CUDA by default), schedulers, `optimization_step(optimizer, values, losses_of)`, `scheduler_step`, `cleanup` (D4); `step_function` returns a `StepFunction` counting its `compilations` (D20) |
 | setup | import order, GPU memory growth unless configured by the user, precision (`apply_float32_precision`, `register_backend`, D8) |
 | `transfer` | `start(values, device)` returns a `Transfer` whose `result()` are the values on the device; `to` moves at once (D15) |
+| `profile` | `wait(values)`, `memory(device)`, `reset_peak(device)`, `is_out_of_memory(error)`, `environment(device)`: measuring for `qewton.analyzers` (analyzers PLAN D2) |
 
 The differential operators (gradient, laplacian, hessian, jacobian,
 divergence, rotation, symmetric gradient, normal derivative, partial) are
