@@ -5,12 +5,14 @@ from __future__ import annotations
 import math
 import zlib
 from collections.abc import Callable, Iterable, Mapping
+import contextlib
 import dataclasses
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from qewton.backends.base import ComputingBackend
 from qewton.backends.grad import DifferentiationMode
+from qewton.backends.profile import Component, Scope
 from qewton.config import dtypes as qd
 from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import InputPort, Node, Port
@@ -52,6 +54,28 @@ class Step:
     states: tuple[tuple[Place, Node], ...] = field(default=(), kw_only=True)
     random: int | None = field(default=None, kw_only=True)
     inputs: Place | None = field(default=None, kw_only=True)
+    #: The scope the step runs in: its node's component (a plain forward
+    #: step that of its owner, e.g. a step inside a constraint is
+    #: constraint work), labeled by the node inside its owner
+    #: (``fcn#3>linear#7``; the node alone where it is its own owner).
+    scope: Scope = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        label = self.node.scope_label
+        if self.owner is not self.node:
+            label = f"{self.owner.scope_label}>{label}"
+        component = self.node.component
+        if component is Component.FORWARD:
+            component = self.owner.component
+        object.__setattr__(self, "scope", Scope(component, label))
+
+    def scoped(self) -> contextlib.AbstractContextManager:
+        """The context the step runs in: its `scope` in its backend's
+        profiler; none for a node that computes in no backend."""
+        backend = self.node.backend
+        if issubclass(backend, ComputingBackend):
+            return backend.profile.scope(self.scope)
+        return contextlib.nullcontext()
 
 
 @dataclass(frozen=True)
@@ -364,10 +388,11 @@ class Plan:
 
     def _run(self, step: Step, values: dict[Place, Any], mode: EvaluationPhase, replaying: bool) -> None:
         step.node.set_mode(mode)
-        if isinstance(step, DerivativeStep):
-            result = _differentiate(step, values, mode, replaying)
-        else:
-            result = _call(step, values)
+        with step.scoped():
+            if isinstance(step, DerivativeStep):
+                result = _differentiate(step, values, mode, replaying)
+            else:
+                result = _call(step, values)
         outputs = (result,) if len(step.outputs) == 1 else (result if step.outputs else ())
         for place, value in zip(step.outputs, outputs):
             if not replaying and place in self.tracked:

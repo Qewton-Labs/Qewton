@@ -4,6 +4,7 @@ from qewton.backends import TensorType, Backend
 
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.profile import Component
 from qewton.graphs.nodes import Node, OutputPort
 from qewton.constraints.weight_functions import ConstraintWeightFunction
 from qewton.backends.selection import backend_or_in_use
@@ -41,6 +42,8 @@ class Constraint(Node):
         backend (type[Backend[TensorType]], optional): What backend to use.
             Defaults to the backend in use.
     """
+
+    component = Component.CONSTRAINT
 
     def __init__(
         self,

@@ -6,9 +6,10 @@ from qewton.analyzers.callbacks import (
     EvaluationTimeCallback,
     MeasuringCallback,
     MemoryCallback,
+    TraceCallback,
     TrainingTimeCallback,
 )
-from qewton.analyzers.measurements import Measurement, PeakMemory, Timing, UnitValues
+from qewton.analyzers.measurements import Measurement, PeakMemory, Timing, Trace, UnitValues
 from qewton.analyzers.report import Environment, ResourceReport
 
 __all__ = [
@@ -16,11 +17,13 @@ __all__ = [
     "EvaluationTimeCallback",
     "MeasuringCallback",
     "MemoryCallback",
+    "TraceCallback",
     "TrainingTimeCallback",
     "Measurement",
     "PeakMemory",
     "ResourceReport",
     "Timing",
+    "Trace",
     "UnitValues",
     "analyze",
     "sweep",

@@ -8,6 +8,8 @@ import tensorflow as tf
 
 from qewton.backends.lbfgs import LBFGS
 from qewton.backends.optim import OptimBackend, StepFunction
+from qewton.backends.profile import Component, Scope
+from qewton.backends.tensorflow.profile import TensorflowProfileBackend
 from qewton.backends.tensorflow.math import TensorflowMathBackend
 
 
@@ -121,6 +123,10 @@ def _gradient_of(losses_of: Callable) -> Callable:
     states and inputs (`GradientTape`)."""
 
     def evaluate(values: list, states: list, inputs) -> tuple:
+        with TensorflowProfileBackend.scope(Scope(Component.GRADIENT)):
+            return gradient(values, states, inputs)
+
+    def gradient(values: list, states: list, inputs) -> tuple:
         with tf.GradientTape() as tape:
             for value in values:
                 if value.dtype.is_floating or value.dtype.is_complex:
@@ -184,7 +190,8 @@ class TensorflowStep(StepFunction):
     def _run(self, states: list, inputs):
         values = [variable.read_value() for variable in self._variables]
         _, gradients, losses, states = self._evaluate(values, states, inputs)
-        new = self.optimizer.apply(values, gradients)
+        with TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
+            new = self.optimizer.apply(values, gradients)
         for variable, value in zip(self._variables, new):
             variable.assign(value)
         return losses, new, states
@@ -206,7 +213,8 @@ class TensorflowStep(StepFunction):
             losses, self._returned, states = self._step(list(states), inputs)
             return losses, list(self._returned), states
         _, gradients, losses, states = self._evaluate(list(values), list(states), inputs)
-        return losses, self.optimizer._update(list(values), gradients), states
+        with TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
+            return losses, self.optimizer._update(list(values), gradients), states
 
 
 class TensorflowLBFGSStep(StepFunction):
@@ -234,7 +242,8 @@ class TensorflowLBFGSStep(StepFunction):
             total, gradients, last["losses"], last["states"] = self._evaluate(unflat(flat), last["states"], inputs)
             return float(total), _flat(gradients)
 
-        values = unflat(self.optimizer.update(_flat(values), loss_and_grad))
+        with TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
+            values = unflat(self.optimizer.update(_flat(values), loss_and_grad))
         return last["losses"], values, last["states"]
 
 

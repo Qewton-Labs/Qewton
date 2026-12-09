@@ -16,7 +16,7 @@ quantity:
 |---|---|---|
 | `Timing` | wall time per unit, compile units apart | a clock read per unit, one synchronization per window of units |
 | `PeakMemory` | peak device memory per phase or call; in an eager run its split | a statistics read and reset per phase or call |
-| `Trace` | a window of units under the backend profiler: host and device intervals per component and node, idle gaps, variants | high within the window, none outside |
+| `Trace` | a few units per group under the backend profiler (after the skipped and one preparing unit): host and device intervals per component and node, device busy share | high within the window, none outside |
 
 Measuring is switched on by the user only (P1), in one of two ways, with
 the same measurement classes:
@@ -62,19 +62,25 @@ A new part `profile` of `ComputingBackend` (backends D1), protocol
 | `memory(device) -> MemoryStats` | bytes in use now and peak since the last reset; `None` where the backend does not report it |
 | `reset_peak(device) -> bool` | start a new peak; False where the backend cannot (JAX) |
 | `is_out_of_memory(error)` | whether an error says the device memory ran out (ends a sweep) |
-| `scope(name)` | context naming the work inside it, on the host and, at trace time, in compiled functions |
+| `scope(Scope)` | context naming the work inside it (`component:label`), on the host and, while tracing a compiled function, in its program |
 | `trace(device) -> DeviceTrace` | context running the backend profiler; its events after it closes |
 | `environment(device) -> dict` | device model, library and CUDA versions |
 
 | Backend | `memory` / `reset_peak` | `scope` | `trace` |
 |---|---|---|---|
-| torch | `memory_allocated`, `max_memory_allocated` (held by tensors), `reset_peak_memory_stats` | `record_function`, only while the backend's trace runs (else 7.8 µs per scope) | `torch.profiler` |
-| JAX | `device.memory_stats()`; no reset: a phase reports its peak only where it rose | `jax.named_scope` (names at trace time) + `TraceAnnotation` (host) | `jax.profiler.trace`; the trace file jaxlib writes (gzipped JSON) read with `gzip`/`json` |
-| TF | `get_memory_info`, `reset_memory_stats` | `tf.name_scope` (names at trace time) + `profiler.experimental.Trace` (host) | `tf.profiler.experimental`, XPlane read with TF's own `xplane_pb2` (no new dependency) |
-| NumPy | `None` | no-op | host intervals only |
+| torch | `memory_allocated`, `max_memory_allocated` (held by tensors), `reset_peak_memory_stats` | `record_function`, only while the backend's trace runs (else 7.8 µs per scope) | `torch.profiler`; with a GPU present, the first trace keeps CUPTI for the process: JAX and TF record no kernels after it (`Trace` warns) |
+| JAX | `device.memory_stats()`; no reset: a phase reports its peak only where it rose | `TraceAnnotation` (host) + `jax.named_scope` only while JAX traces | `jax.profiler.trace`; the trace file jaxlib writes (gzipped JSON) read with `gzip`/`json` |
+| TF | `get_memory_info`, `reset_memory_stats` | `profiler.experimental.Trace` (host) + `tf.name_scope` only inside `tf.function` | `tf.profiler.experimental` at its default levels (TF 2.20 ignores `ProfilerOptions`), XPlane read with TF's own `xplane_pb2` (no new dependency) |
+| NumPy | `None` | host interval while a trace runs | host intervals only |
 
-Events are intervals: lane (host thread, device stream), start, end,
-name, scope path. Reading the profiler output is backend code. No reader needs a dependency beyond the backend library itself.
+Name scopes are stacks restored on exit; they are entered only where they
+name something (tracing), so a scope may end out of order (a unit opened
+in one callback hook, closed in another). Events (`backends/profile.py`)
+are intervals: lane (host or device stream), start, end, name,
+attributions (scope path, backward). A scope's path holds the scopes that
+contain it (`ScopeIntervals`), not those it only overlaps. Reading the
+profiler output is backend code (`xla_profile.py` shared by JAX and TF).
+No reader needs a dependency beyond the backend library itself.
 
 ### D3 Scopes in the shared code (R3, "no magic")
 
@@ -83,56 +89,62 @@ wrapped or replaced:
 
 | Where | Scope |
 |---|---|
-| `Trainer.run`: callbacks, logging | `CALLBACK`, `LOGGING` |
+| `BaseTrainer`: callback hooks of a step | `CALLBACK:<class>#<place>` |
 | `OptimizationPhase.do_optimization_step`: inputs, step function, `finish`, scheduler | `RUN_INPUTS`, `STEP`, `FINISH`, `SCHEDULER` |
-| `Plan._run`: each step | node name, the step's `component` |
-| `_GraphPart.losses`: each constraint | `CONSTRAINT` + name |
-| backend `step_function`: gradient, update | `DERIVATIVE`, `OPTIMIZER` |
-| `DataLoader.step_inputs` | `DATA` |
+| `Plan._run`, step inputs of a node: each plan step | `Step.scope` |
+| backend step functions: gradient, update | `GRADIENT`, `OPTIMIZER` |
 
-`Component` is an enum. A plan step answers its component itself
-(`Step.component`, overridden by `DerivativeStep`); no type switch. The
-scope path (`STEP/forward/<node>`) is how `Trace` attributes intervals.
+`Component` (`backends/profile.py`) is an enum. A node names its
+component (`Node.component`: `FORWARD`; `Constraint`: `CONSTRAINT`,
+`DifferentialOperator`: `DERIVATIVE`, `DataNode`: `DATA`); a plain
+forward step inside a GraphNode takes its owner's (the steps of an
+`MSEConstraint` are constraint work). The label is the node inside its
+owner, `owner#id>node#id` (names need not be unique). No type switch.
+A torch step calls its closure before the update (L-BFGS: inside it), so
+the gradient is not inside `OPTIMIZER`.
 
 Outside a trace, a scope costs nothing in compiled steps (JAX, TF: only
 names at trace time; torch CUDA graphs: no Python at all) and little in
 eager ones (torch: no-op without trace; JAX/TF: an annotation without a
 running profiler). T3 checks it.
 
-### D4 Attribution inside compiled steps (R4)
+### D4 Attribution (R4)
 
-Verified per backend (A0) on a compiled MLP step with scopes for nodes,
-constraint, derivative and optimizer:
+A kernel gets the scopes open on the host thread that launched it
+(correlation id of the launch); within a compiled program also those of
+its instruction:
 
-- **JAX, TF**: the scopes become the `op_name` metadata of the
-  instructions in the compiled program (HLO). A device event is mapped
-  to its instruction, the instruction to the scope paths of the ops it
-  contains (fusions: those of its computation). TF events name their
-  instruction (`hlo_op`); JAX runs the program as a CUDA graph (XLA
-  command buffer), so events are mapped by kernel name (`fusion_3` ↔
-  `fusion.3`) and library kernels (cuBLAS) by their place in the
-  program's order. The program text is read once per trace from the
-  compiled function (`lower(...).compile()`, `experimental_get_compiler_ir`).
-  All 14 kernels of the test step attributed in both.
-- **torch eager**: a kernel's scope is that of the operation that
-  launched it; backward kernels are launched by the autograd thread, they
-  get the scope of the forward operation with the same `sequence_nr`.
-- **torch CUDA graph**: a replay runs the same kernels in the same order
-  as the eager step it was recorded from. In a trace window the first
-  unit runs the eager step (`TorchGraphStep.eager`) with scopes; the
-  kernels of later replays are attributed by aligning their order with
-  it. The replays keep their real timings (P3).
-- **Backward** is recognizable in all three (JAX `transpose(...)`, TF
-  `gradient_tape/`, torch `sequence_nr`): a node's time splits into
-  forward and backward.
-- A fused kernel with several nodes' scopes is reported as shared, with
-  those nodes.
-- Host work inside a step (`numpy_call`, untraceable nodes, e.g. FEM on
-  the host) is a host interval of its node.
+- **JAX, TF (XLA)**: the scopes become the `op_name` metadata of the
+  instructions (HLO). A kernel is mapped to its instruction by name
+  (`fusion_3` ↔ `fusion.3`) or the profiler's `hlo_op`, the instruction
+  to the scope paths of the ops it contains (fusions: those of its
+  computation; several: a shared kernel). A library kernel (cuBLAS) of a
+  JAX command buffer (a CUDA graph, run in dependency order, not program
+  order) is mapped to the one library call none of whose producers runs
+  after it and none of whose users before; where several are possible it
+  stays with the enclosing scopes (measured: 82–85 % of a small JAX step's
+  device time attributed below the step, TF 93 %, others 100 %). The
+  program is read once per trace (JAX: `lower(...).compile().as_text()`
+  at the program's first call in the trace, `JaxProgram`; TF: the
+  `HloProto` in the XPlane).
+- **torch eager**: backward kernels are launched by autograd's thread;
+  they get the path of the forward op with the same `sequence_nr`
+  (accumulating gradients: the scopes of the thread waiting in
+  `backward()`, `ScopeIntervals.elsewhere`).
+- **torch CUDA graph**: in a trace, the first step of each recording
+  runs the recorded function eagerly (`TorchGraphStep._template`); the
+  kernels of later replays get the attributions of the template's kernels
+  they align with (difflib on kernel names). Replays keep their timings;
+  template kernels are reported as an eager step.
+- **Without XLA** (TF graph, TF eager backward): kernels run on executor
+  threads without scopes and get the scopes of the calling thread.
+- **Backward** is told apart by JAX (`transpose(...)`) and TF
+  (`gradient_tape/`) in compiled programs and by torch always; JAX and TF
+  eager report it under `GRADIENT` only.
 
 Cost of a scope outside a trace (one call, µs): torch 0 (no-op), JAX
-1.7, TF 2.9; only paid in eager steps; compiled steps pay at compile
-time only.
+1.9, TF 2.7; only paid in eager steps; compiled steps pay at trace time
+only.
 
 ### D5 Callbacks (R10, R12)
 
@@ -140,17 +152,18 @@ time only.
 |---|---|---|
 | `TrainingTimeCallback(window=100)` | `Timing` over training steps | `Time per step [ms]` (median over the phases), `Compile time [s]` |
 | `MemoryCallback` | `PeakMemory` per phase | `Peak memory [MiB]` (highest of the phases) |
-| `TraceCallback(steps, path)` | `Trace` over the given steps | — (saves the report) |
+| `TraceCallback(units=3, skip=1)` | `Trace` over a few steps per phase | `Device busy [%]` |
 | `EvaluationTimeCallback(f, units)` | `analyze(f, [Timing])` after training | `Evaluation time [ms]` |
 
-`TrainingTimeCallback` and `MemoryCallback` are `MeasuringCallback`s:
+`TrainingTimeCallback`, `MemoryCallback` and `TraceCallback` are `MeasuringCallback`s:
 a new measurement per training, a group per phase, the losses of a step
 as its values, the result in `report`.
 
 Each callback owns its measurement; they measure separate quantities
 and do not share state. Where they meet, the rule is in the measurement:
-`Timing` leaves out windows a `Trace` overlapped (the trainer state
-names the traced steps), and synchronizes only at the end of its windows.
+`Timing` marks windows a trace overlapped (`ProfileBackend.tracing`) and
+leaves them out of its median, and synchronizes only at the end of its
+windows.
 
 Compile units: every `StepFunction` (what `OptimBackend.step_function`
 returns) counts its `compilations`: JAX and TF when the step is traced
@@ -195,7 +208,7 @@ per row in a sweep.
 |---|---|
 | `Timing` | per window: group columns (phase or size), `units`, `seconds_per_unit`, `compile` |
 | `PeakMemory` | per phase or size: `device`, `in_use_bytes`, `peak_bytes` (None where unknown); in an eager run: parameters, optimizer state (`OptimBackend.state_size`), data, per node (in use after the node minus before), rest |
-| `Trace` | intervals: unit, lane, component, node, start, end, shared nodes; variant per unit |
+| `Trace` | per event and attribution: `unit`, `lane`, `on_device`, `name`, `start`, `end`, `component`, `label` (innermost scope), `path`, `backward`, `shared`, `compile` |
 
 `Serializable` (CSV tables + JSON), round trip tested;
 `export_trace(path)` writes the trace event format (JSON, standard library only); viewers such as ui.perfetto.dev or `chrome://tracing` open it in a browser, nothing is installed.
@@ -243,9 +256,9 @@ median per interval.
 | A0 | ~~Spike per backend~~: done 2026-12-09, results in D2, D4. |
 | A1 | ~~`ProfileBackend` `wait`, `memory`, `reset_peak`, `is_out_of_memory`, `environment`; `Timing`, `PeakMemory`, `UnitValues`; `analyze`, `sweep`; `ResourceReport`, `Environment`~~: done 2026-12-09, `tests/test_analyzers/test_matrix_measurements.py`. |
 | A2 | ~~`TrainingTimeCallback`, `MemoryCallback`, `EvaluationTimeCallback`; tuner records them~~: done 2026-12-09, `StepFunction.compilations`, `OptimizationPhase.compilations`; `tests/test_analyzers/test_matrix_training_callbacks.py`. |
-| A3 | `scope`, `trace`; scopes in the shared code; `Trace`, `TraceCallback`; attribution, variants. T1, T4. |
+| A3 | ~~`scope`, `trace`; scopes in the shared code; `Trace`, `TraceCallback`; attribution~~: done 2026-12-09, `tests/test_analyzers/test_matrix_trace.py` (T1). Variants, timeline and trace export (T4) moved to A5: they evaluate `Trace` rows. |
 | A4 | Memory split in eager runs. T5 split. |
-| A5 | `ResourceAnalyzer`; move `TuningAnalyzer`, `ModelParameterSizeCallback`. T6. |
+| A5 | `ResourceAnalyzer` (with variants, timeline, `export_trace` from `Trace` rows); `BarResult`/`BarPlot` start per bar; move `TuningAnalyzer`, `ModelParameterSizeCallback`. T4, T6. |
 | A6 | Overhead benchmark T3; backend benchmarks on `analyze`; acceptance: W17 gaps explained. |
 
 Tests are matrices: measurement × backend × compiled × unit kind

@@ -15,6 +15,7 @@ from typing import Annotated, Any, ClassVar
 
 from qewton.backends import TensorType
 from qewton.backends.base import Backend
+from qewton.backends.profile import Component
 from qewton.backends.grad import FIRST_ORDER_MODES, SECOND_ORDER_MODES, DifferentiationMode
 from qewton.config.axes import AxesDim, EllipsisAxes, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration as DC
@@ -35,6 +36,7 @@ class DifferentialOperator(Node[TensorType]):
         ValueError: If `differentiation` is no mode of this operator.
     """
 
+    component = Component.DERIVATIVE
     #: 1 for first derivatives, 2 for second derivatives.
     order: ClassVar[int] = 1
 

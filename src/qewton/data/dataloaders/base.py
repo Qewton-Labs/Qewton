@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from qewton.graphs.nodes import NodeState
 from qewton.graphs.node_properties import NodeProperty
 from qewton.backends import Backend, TensorType
+from qewton.backends.profile import Component
 from qewton.config.devices import Device, cpu
 
 from qewton.optim.base import EvaluationPhase
@@ -89,6 +90,7 @@ class DataNode(Node[TensorType]):
     """
 
     properties = frozenset({NodeProperty.STATEFUL})
+    component = Component.DATA
 
     def __init__(
         self,

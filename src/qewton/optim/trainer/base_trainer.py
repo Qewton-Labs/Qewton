@@ -10,6 +10,7 @@ The main training is controlled via callbacks.
 
 from typing import Any, Callable
 
+from qewton.backends.profile import Component, Scope
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.history import loss_history_plot
@@ -184,7 +185,8 @@ class Trainer:
         self.train_state.clear_data_dict()
 
         for cb in self.callbacks:
-            cb.training_step(idx, self.train_state)
+            with self._callback_scope(cb):
+                cb.training_step(idx, self.train_state)
 
     def on_training_step_end(self):
         """Finalize the current training iteration and update training state."""
@@ -192,7 +194,16 @@ class Trainer:
 
         self.train_state.iteration += 1  # global iteration counter
         for cb in self.callbacks:
-            cb.on_train_step_end(self.train_state)
+            with self._callback_scope(cb):
+                cb.on_train_step_end(self.train_state)
+
+    def _callback_scope(self, callback: Callback):
+        """The scope a callback runs in during a training step, labeled by
+        its class and its place among the callbacks (``TraceCallback#0``;
+        a profiler would read a bare class name as an op type)."""
+        backend = self.train_state.current_optimization_phase.optimizer.backend
+        label = f"{type(callback).__name__}#{self.callbacks.index(callback)}"
+        return backend.profile.scope(Scope(Component.CALLBACK, label))
 
     def on_optimization_phases_end(self):
         """Notify callbacks that the current optimization phase has finished."""

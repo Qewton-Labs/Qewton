@@ -111,7 +111,8 @@ class _GraphPart:
             step.node.set_mode(train)
             step.node.set_step(iteration)
             try:
-                node_fixed, node_varying = step.node.step_inputs()
+                with step.scoped():
+                    node_fixed, node_varying = step.node.step_inputs()
             finally:
                 step.node.set_step(None)
             fixed.append(list(node_fixed))

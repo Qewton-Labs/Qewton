@@ -253,7 +253,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
     # Factories
     @staticmethod
     def ones(shape: Any, dtype: Any = None, device: Device | str = cpu) -> jax.Array:
-        return jnp.ones(shape, _real(dtype), device=get_jax_device(device))
+        with _computing_on(device):
+            return jnp.ones(shape, _real(dtype), device=get_jax_device(device))
 
     @staticmethod
     def ones_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> jax.Array:
@@ -261,7 +262,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
 
     @staticmethod
     def zeros(shape: Any, dtype: Any = None, device: Device | str = cpu) -> jax.Array:
-        return jnp.zeros(shape, _real(dtype), device=get_jax_device(device))
+        with _computing_on(device):
+            return jnp.zeros(shape, _real(dtype), device=get_jax_device(device))
 
     @staticmethod
     def zeros_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> jax.Array:
@@ -270,7 +272,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
     @staticmethod
     def empty(shape: Any, dtype: Any = None, device: Device | str = cpu) -> jax.Array:
         # JAX has no uninitialized memory: zeros
-        return jnp.zeros(shape, _real(dtype), device=get_jax_device(device))
+        with _computing_on(device):
+            return jnp.zeros(shape, _real(dtype), device=get_jax_device(device))
 
     @staticmethod
     def empty_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> jax.Array:
@@ -283,7 +286,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
         dtype = DTYPES.native(dtype)
         if dtype is None and isinstance(fill_value, float):
             dtype = jnp.float32
-        return jnp.full(shape, fill_value, dtype, device=get_jax_device(device))
+        with _computing_on(device):
+            return jnp.full(shape, fill_value, dtype, device=get_jax_device(device))
 
     @staticmethod
     def full_like(
@@ -299,7 +303,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
         dtype: Any = None,
         device: Device | str = cpu,
     ) -> jax.Array:
-        return jnp.eye(N, M, k, _real(dtype), device=get_jax_device(device))
+        with _computing_on(device):
+            return jnp.eye(N, M, k, _real(dtype), device=get_jax_device(device))
 
     @staticmethod
     def linspace(
@@ -312,8 +317,9 @@ class JaxMathBackend(MathBackend[jax.Array]):
         axis: int = 0,
         device: Device | str = cpu,
     ) -> jax.Array:
-        return jnp.linspace(start, stop, num, endpoint, retstep, _real(dtype), axis,
-                            device=get_jax_device(device))
+        with _computing_on(device):
+            return jnp.linspace(start, stop, num, endpoint, retstep, _real(dtype), axis,
+                                device=get_jax_device(device))
 
     @staticmethod
     def logspace(
@@ -326,9 +332,10 @@ class JaxMathBackend(MathBackend[jax.Array]):
         axis: int = 0,
         device: Device | str = cpu,
     ) -> jax.Array:
-        return jax.device_put(
-            jnp.logspace(start, stop, num, endpoint, base, _real(dtype), axis), get_jax_device(device)
-        )
+        with _computing_on(device):
+            return jax.device_put(
+                jnp.logspace(start, stop, num, endpoint, base, _real(dtype), axis), get_jax_device(device)
+            )
 
     @staticmethod
     def arange(
@@ -341,7 +348,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
         dtype = DTYPES.native(dtype)
         if dtype is None and any(isinstance(v, float) for v in (start, stop, step)):
             dtype = jnp.float32
-        return jnp.arange(start, stop, step, dtype, device=get_jax_device(device))
+        with _computing_on(device):
+            return jnp.arange(start, stop, step, dtype, device=get_jax_device(device))
 
     @staticmethod
     def geomspace(
@@ -469,3 +477,10 @@ def _real(dtype: Any) -> Any:
 
 def _device_or_none(device: Device | str | None):
     return None if device is None else get_jax_device(device)
+
+
+def _computing_on(device: Device | str):
+    """The context a factory runs in: computing on `device`. Given only
+    ``device=``, JAX computes some factories (e.g. `arange`) on its default
+    device, a GPU, and copies the result."""
+    return jax.default_device(get_jax_device(device))

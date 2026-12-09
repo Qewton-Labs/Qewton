@@ -4,6 +4,7 @@ from typing import Any, Callable
 import time
 
 from qewton.backends import resolve_backend
+from qewton.backends.profile import Component, Scope
 import os
 
 from qewton.optim.trainer.optimizers.optimizers import Optimizer
@@ -281,21 +282,26 @@ class OptimizationPhase:
             step_idx (int): Index of the current step in this phase.
             train_state (TrainerState): Shared training state.
         """
-        inputs = training_step.inputs(train_state.iteration, step_idx, train_state)
+        scope = self.optimizer.backend.profile.scope
+        with scope(Scope(Component.RUN_INPUTS)):
+            inputs = training_step.inputs(train_state.iteration, step_idx, train_state)
         if training_step.layout != self._layout:  # e.g. a sampler serves a cache now
             self._earlier_compilations += self.step_function.compilations
             self._make_step_function(training_step)
-        losses, values, states = self.step_function(
-            self.parameters.values(), [node.value for node in self.state_nodes], inputs
-        )
-        self.parameters.assign(values)
-        for node, state in zip(self.state_nodes, states):
-            node.assign(state)
-        training_step.finish()
-        # the losses stay on the device; they become floats where read
-        train_state.losses[EvaluationPhase.TRAIN].update(losses)
+        with scope(Scope(Component.STEP)):
+            losses, values, states = self.step_function(
+                self.parameters.values(), [node.value for node in self.state_nodes], inputs
+            )
+        with scope(Scope(Component.FINISH)):
+            self.parameters.assign(values)
+            for node, state in zip(self.state_nodes, states):
+                node.assign(state)
+            training_step.finish()
+            # the losses stay on the device; they become floats where read
+            train_state.losses[EvaluationPhase.TRAIN].update(losses)
         if self.lr_scheduler is not None:
-            self.optimizer.backend.optim.scheduler_step(self.lr_scheduler_obj)
+            with scope(Scope(Component.SCHEDULER)):
+                self.optimizer.backend.optim.scheduler_step(self.lr_scheduler_obj)
 
     def cleanup(self) -> Callable[[], None]:
         """The function releasing the memory the backend keeps after this

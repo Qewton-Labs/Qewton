@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from qewton.analyzers.analyze import analyze
-from qewton.analyzers.measurements import Measurement, PeakMemory, Timing, UnitValues
+from qewton.analyzers.measurements import Measurement, PeakMemory, Timing, Trace, UnitValues
 from qewton.analyzers.report import Environment, ResourceReport
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.trainer.callbacks.base_callback import Callback
@@ -131,6 +131,33 @@ class MemoryCallback(MeasuringCallback):
     def info(self, measurement: PeakMemory) -> dict[str, Any]:
         peak = measurement.highest_peak()
         return {"Peak memory [MiB]": None if peak is None else peak / MIB}
+
+
+class TraceCallback(MeasuringCallback):
+    """Records what ran where in a few steps of each optimization phase
+    (:class:`Trace`), e.g. to see which nodes the time of a step goes to
+    and whether the device waits for the host.
+
+    `callback_info`: ``"Device busy [%]"`` (:meth:`Trace.device_busy`;
+    None without kernels, e.g. on the CPU).
+
+    Args:
+        units: Steps reported per phase.
+        skip: Steps of a phase before the trace starts (the first
+            compiles).
+        label, priority: As for :class:`MeasuringCallback`.
+    """
+
+    def __init__(self, units: int = 3, skip: int = 1, label: str = "", priority: int = 0) -> None:
+        super().__init__(label, priority)
+        self.units, self.skip = units, skip
+
+    def new_measurement(self) -> Trace:
+        return Trace(self.units, self.skip)
+
+    def info(self, measurement: Trace) -> dict[str, Any]:
+        busy = measurement.device_busy()
+        return {"Device busy [%]": None if busy is None else busy * 100}
 
 
 class EvaluationTimeCallback(Callback):

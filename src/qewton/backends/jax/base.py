@@ -24,7 +24,7 @@ from qewton.backends.jax.optim import JaxOptimBackend  # noqa: E402
 from qewton.backends.jax.param import JaxParameterBackend  # noqa: E402
 from qewton.backends.jax.random import JaxRandomBackend  # noqa: E402
 from qewton.backends.jax.transfer import JaxTransferBackend  # noqa: E402
-from qewton.backends.jax.profile import JaxProfileBackend  # noqa: E402
+from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram  # noqa: E402
 from qewton.backends.precision import Float32Precision  # noqa: E402
 from qewton.backends.selection import register_backend  # noqa: E402
 from qewton.config.devices import Device, cpu  # noqa: E402
@@ -195,7 +195,7 @@ class _Jitted:
 
     def __init__(self, function):
         self._function = function
-        self._jitted = jax.jit(self._run, static_argnums=1)
+        self._jitted = JaxProgram(self._run, "region", static_argnums=1)
 
     def _run(self, arrays: list, statics: tuple) -> list:
         inputs: list = list(arrays)

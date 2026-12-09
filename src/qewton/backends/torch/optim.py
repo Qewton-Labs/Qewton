@@ -5,8 +5,11 @@ from collections.abc import Callable
 from typing import Any
 
 import torch
+from torch.profiler import record_function
 
 from qewton.backends.optim import OptimBackend, RunInputs, StepFunction
+from qewton.backends.profile import Component, Scope
+from qewton.backends.torch.profile import TorchProfileBackend, TorchTrace, replay_scope, template_scope
 from qewton.backends.torch.random import TorchRandomBackend
 
 
@@ -68,7 +71,8 @@ class TorchStep(StepFunction):
     """A step of a torch optimizer, eagerly: the optimizer calls a closure
     evaluating the losses and differentiating their sum (`backward`);
     L-BFGS calls it repeatedly, every evaluation starting from the states
-    of the previous one. The optimizer updates its parameters in place;
+    of the previous one; other optimizers get it called before their
+    update. The optimizer updates its parameters in place;
     values given other than them (set from outside) are copied into them
     first (`hold`)."""
 
@@ -76,6 +80,7 @@ class TorchStep(StepFunction):
         super().__init__()
         self.optimizer, self.losses_of = optimizer, losses_of
         self.parameters = [p for group in optimizer.param_groups for p in group["params"]]
+        self._lbfgs = isinstance(optimizer, torch.optim.LBFGS)
 
     def hold(self, values: list) -> list:
         """The optimizer's parameters, holding `values`."""
@@ -91,16 +96,20 @@ class TorchStep(StepFunction):
         current = list(states)
 
         def closure() -> torch.Tensor:
-            self.optimizer.zero_grad()
-            losses, new_states = self.losses_of(values, current, inputs)
-            last.clear()
-            last.update(losses)
-            current[:] = [state.detach() for state in new_states]
-            total = sum(last.values())
-            total.backward(inputs=_differentiated(values))
+            with TorchProfileBackend.scope(Scope(Component.GRADIENT)):
+                self.optimizer.zero_grad()
+                losses, new_states = self.losses_of(values, current, inputs)
+                last.clear()
+                last.update(losses)
+                current[:] = [state.detach() for state in new_states]
+                total = sum(last.values())
+                total.backward(inputs=_differentiated(values))
             return total
 
-        self.optimizer.step(closure)
+        if not self._lbfgs:
+            closure()
+        with TorchProfileBackend.scope(Scope(Component.OPTIMIZER)):
+            self.optimizer.step(closure if self._lbfgs else None)
         return {name: loss.detach() for name, loss in last.items()}, values, current
 
 
@@ -135,6 +144,10 @@ class TorchGraphStep(StepFunction):
     The recording reads the optimizer's parameters; values given other than
     them are copied into them first (`TorchStep.hold`).
 
+    In a running trace, the first step of each recording runs eagerly, as
+    the template whose kernels the replays' kernels are attributed by
+    (`TorchTrace`).
+
     L-BFGS records the evaluation (losses and `backward`), which its loop
     calls as closure. A step that cannot be recorded (e.g. a NumPy node,
     which needs the host, or an input on the CPU) runs eagerly, with a
@@ -168,6 +181,19 @@ class TorchGraphStep(StepFunction):
         recording = self._recordings[signature]
         if recording is None:
             return self.eager(values, states, inputs)
+        trace = TorchTrace.running
+        if trace is None:
+            return self._replay(recording, values, states, inputs, varying)
+        if id(recording) not in trace.templated:
+            trace.templated.add(id(recording))
+            with record_function(template_scope(id(recording)).text):
+                return self._template(values, states, inputs)
+        with record_function(replay_scope(id(recording)).text):
+            return self._replay(recording, values, states, inputs, varying)
+
+    def _replay(self, recording: "_Recording", values: list, states: list, inputs: RunInputs,
+                varying: list) -> tuple[dict, list, list]:
+        """The step replayed from `recording`."""
         with torch.no_grad():  # inputs may be prepared for derivatives
             for index, value in enumerate(varying):
                 if recording.last[index] is not value:
@@ -190,12 +216,26 @@ class TorchGraphStep(StepFunction):
         losses = {name: loss.clone() for name, loss in recording.losses.items()}
         return losses, values, [state.clone() for state in recording.new_states]
 
+    def _template(self, values: list, states: list, inputs: RunInputs) -> tuple[dict, list, list]:
+        """The step as recorded, run eagerly (the same kernels in the same
+        order as a replay)."""
+        if self._lbfgs:
+            return self.eager(values, states, inputs)
+        losses, new_states, _ = self._evaluate(values, states, inputs)
+        self._update()
+        return losses, values, new_states
+
     def _evaluate(self, values: list, states: list, inputs) -> tuple[dict, list, torch.Tensor]:
-        self.optimizer.zero_grad(set_to_none=False)
-        losses, new_states = self.losses_of(values, states, inputs)
-        total = sum(losses.values())
-        total.backward(inputs=_differentiated(values))
+        with TorchProfileBackend.scope(Scope(Component.GRADIENT)):
+            self.optimizer.zero_grad(set_to_none=False)
+            losses, new_states = self.losses_of(values, states, inputs)
+            total = sum(losses.values())
+            total.backward(inputs=_differentiated(values))
         return {name: loss.detach() for name, loss in losses.items()}, [s.detach() for s in new_states], total.detach()
+
+    def _update(self) -> None:
+        with TorchProfileBackend.scope(Scope(Component.OPTIMIZER)):
+            self.optimizer.step()
 
     def _record(self, values: list, states: list, inputs: RunInputs, fixed: list,
                 varying: list) -> "_Recording | None":
@@ -220,7 +260,7 @@ class TorchGraphStep(StepFunction):
         def step():
             result = self._evaluate(values, state_buffers, structured)
             if update:
-                self.optimizer.step()
+                self._update()
             return result
 
         reset = _Reset(self.optimizer, values)

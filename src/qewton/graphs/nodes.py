@@ -27,6 +27,7 @@ from qewton.config.dtypes import element_dtype_in
 from qewton.graphs.node_properties import DEFAULT_PROPERTIES, NodeProperty
 from qewton.config.variables import Variable
 from qewton.backends import Backend, TensorType
+from qewton.backends.profile import Component
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.trainable_parameters import (
@@ -319,6 +320,9 @@ class Node(ABC, Serializable, Generic[TensorType]):
         properties (frozenset[NodeProperty]): What the node declares about
             itself (:class:`~qewton.graphs.node_properties.NodeProperty`);
             `TRACEABLE` and `REPLAYABLE` by default.
+        component (Component): What its evaluation is in a measured run
+            (see :class:`~qewton.backends.profile.Scope`); `FORWARD` by
+            default.
 
     Notes:
         Subclasses must implement :meth:`forward`. They may override
@@ -332,6 +336,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
     _tracking_phase: bool = False
 
     properties: frozenset[NodeProperty] = DEFAULT_PROPERTIES
+    component: Component = Component.FORWARD
     step: int | None = None
 
     def __init__(
@@ -362,6 +367,13 @@ class Node(ABC, Serializable, Generic[TensorType]):
     @name.setter
     def name(self, value: str):
         self._name = value
+
+    @property
+    def scope_label(self) -> str:
+        """The node in the scopes of a measured run: its name (``/``, which
+        separates scopes, as ``_``) and its `node_id`, since names need not
+        be unique."""
+        return f"{self.name.replace('/', '_')}#{self.node_id}"
 
     @classmethod
     def set_tracking(cls, set_active: bool):

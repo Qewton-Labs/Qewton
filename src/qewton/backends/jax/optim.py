@@ -11,7 +11,9 @@ import optax
 
 from qewton.backends.jax.math import JaxMathBackend
 from qewton.backends.lbfgs import LBFGS
+from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram
 from qewton.backends.optim import OptimBackend, StepFunction
+from qewton.backends.profile import Component, Scope
 
 
 class JaxOptimizer:
@@ -30,7 +32,7 @@ class JaxOptimizer:
         self.transformation = optax.inject_hyperparams(make, static_args=static)(learning_rate=lr, **options)
         self.state = self.transformation.init([_as_real(v) for v in values])
         self.base_lr = lr
-        self._update = jax.jit(self._apply)
+        self._update = JaxProgram(self._apply, "update")
 
     @property
     def learning_rate(self) -> float:
@@ -66,6 +68,13 @@ def _total_of(losses_of: Callable) -> Callable:
     return jax.value_and_grad(total, has_aux=True)
 
 
+def _computing_on(values: list):
+    """The context an eager step runs in: on the device of the parameter
+    `values`. Eagerly, JAX makes the seed of a gradient on its default
+    device, a GPU, and copies to and fro for a step on the CPU."""
+    return jax.default_device(next(iter(values[0].devices())))
+
+
 class JaxStep(StepFunction):
     """A step of a `JaxOptimizer`: the gradient of the summed losses
     (`jax.value_and_grad`) and the optax update. Compiled, the whole step
@@ -77,23 +86,29 @@ class JaxStep(StepFunction):
         super().__init__()
         self.optimizer = optimizer
         self._value_and_grad = _total_of(losses_of)
-        self._step = jax.jit(self.traced(self._run), donate_argnums=(0, 1)) if compiled else None
+        self._step = JaxProgram(self.traced(self._run), "step", donate_argnums=(0, 1)) if compiled else None
 
     def _run(self, values: list, state, states: list, inputs):
+        return self._parts(values, state, states, inputs, self.optimizer._apply)
+
+    def _parts(self, values: list, state, states: list, inputs, update: Callable):
+        """The step with the optimizer's `update` (compiled or not)."""
         reals = [_as_real(v) for v in values]
-        (_, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
-        reals, state = self.optimizer._apply(reals, gradients, state)
+        with JaxProfileBackend.scope(Scope(Component.GRADIENT)):
+            (_, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
+        with JaxProfileBackend.scope(Scope(Component.OPTIMIZER)):
+            reals, state = update(reals, gradients, state)
         return losses, [_like(r, v) for r, v in zip(reals, values)], state, states
 
     def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
         optimizer = self.optimizer
         if self._step is not None:
             losses, values, optimizer.state, states = self._step(values, optimizer.state, states, inputs)
-            return losses, values, states
-        reals = [_as_real(v) for v in values]
-        (_, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
-        reals, optimizer.state = optimizer._update(reals, gradients, optimizer.state)
-        return losses, [_like(r, v) for r, v in zip(reals, values)], states
+        else:
+            with _computing_on(values):
+                losses, values, optimizer.state, states = self._parts(
+                    values, optimizer.state, states, inputs, optimizer._update)
+        return losses, values, states
 
 
 class JaxLBFGSStep(StepFunction):
@@ -106,11 +121,16 @@ class JaxLBFGSStep(StepFunction):
         super().__init__()
         self.optimizer = optimizer
         self._value_and_grad = _total_of(losses_of)
-        self._evaluate = jax.jit(self.traced(self._run)) if compiled else self._run
+        self._evaluate = JaxProgram(self.traced(self._run), "evaluation") if compiled else self._eager
+
+    def _eager(self, flat: jax.Array, values: list, states: list, inputs):
+        with _computing_on(values):
+            return self._run(flat, values, states, inputs)
 
     def _run(self, flat: jax.Array, values: list, states: list, inputs):
         reals = _unflat(flat, [_as_real(v).shape for v in values])
-        (total, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
+        with JaxProfileBackend.scope(Scope(Component.GRADIENT)):
+            (total, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
         return total, _flat(gradients), losses, states
 
     def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
@@ -120,7 +140,8 @@ class JaxLBFGSStep(StepFunction):
             total, gradient, last["losses"], last["states"] = self._evaluate(flat, values, last["states"], inputs)
             return float(total), gradient
 
-        flat = self.optimizer.update(_flat([_as_real(v) for v in values]), loss_and_grad)
+        with JaxProfileBackend.scope(Scope(Component.OPTIMIZER)):
+            flat = self.optimizer.update(_flat([_as_real(v) for v in values]), loss_and_grad)
         reals = _unflat(flat, [_as_real(v).shape for v in values])
         return last["losses"], [_like(r, v) for r, v in zip(reals, values)], last["states"]
 
