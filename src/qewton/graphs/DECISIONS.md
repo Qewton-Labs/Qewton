@@ -9,14 +9,38 @@ heading names the requirements it serves.
 
 A node can take part in several graphs and at several places of one graph,
 with different connections and sizes. The graph therefore keeps the
-matched configuration and the value of every port per place; ports and
-nodes hold neither. A node occurs twice in one graph through `node.copy()`,
+value of every port per place and a `Matching` (see `config`) with the
+configuration of every port per place; ports and nodes hold neither. A node occurs twice in one graph through `node.copy()`,
 which shares its weights.
 
 ### Removing matches again from the declarations (SU1)
 
 Merging cannot be undone. Removing or replacing a node or an edge matches
 the graph again from the unchanged static configurations.
+
+A connection that fails does the same: a merge may have bound sizes
+before it found the contradiction, so every way of adding an edge
+restores the nodes and edges from before and matches again. Otherwise the
+failed connection would still constrain the graph without an edge, and a
+later valid connection would fail naming a node that is not connected.
+Like removing, this matches without the refinements of a setup; the next
+`setup` matches anew.
+
+### Inferred sizes follow the connections (SU1, PL3)
+
+A size inferred from a connection is stored in its HyperParameter
+(`HyperParameter.infer`). When a part of the graph is gone (an edge or node
+removed or replaced, a connection that failed), that size may have lost
+its source; kept, it would bind the node to a connection that no longer
+exists, and the node could only be connected to that size again. Matching
+again therefore first opens the inferred HyperParameters of the nodes not
+built yet (`HyperParameter.reopen`) and infers them anew from the remaining
+connections. A built node keeps them: its weights depend on them.
+
+`setup` does not open them: nothing is gone, and a node used in several
+graphs may have its size from another graph. Removing in one graph can
+still open a size inferred in another one; that graph infers it again when
+it is matched next.
 
 ### One incoming edge per input port
 
@@ -67,10 +91,9 @@ own.
 
 ## Visualization
 
-### Reference data in `Graph.visualize` is matched by Variable identity
-Plain reference data must be built from the exact same `Variable` instance
-as the visualized port; a reference port only needs a structurally equal
-Variable. Matching by name would silently accept unrelated quantities. The
+### Reference data in `Graph.visualize` is matched by Variable
+Reference data must be described by a Variable equal to the one of the
+visualized port (name, dim and children, see `config/DECISIONS.md`). The
 model is evaluated at the reference's own points, so no interpolation is
 needed for the comparison.
 

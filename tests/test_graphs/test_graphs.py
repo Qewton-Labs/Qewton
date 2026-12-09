@@ -196,12 +196,6 @@ class TestGraphs(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             super(MockNode, self.node).forward()
 
-    def test_copy_data_configs(self):
-        configs = self.node.copy_data_configs()
-        self.assertEqual(len(configs), 3)  # x, y, output_0
-        for port in self.node.input_ports:
-            self.assertIn(port, configs)
-
     def test_tracking_toggle(self):
         Node.set_tracking(True)
         self.assertTrue(Node._tracking_phase)
@@ -434,6 +428,18 @@ class TestGraphLogic(unittest.TestCase):
         self.graph.replace_node(self.n2, n3)
 
         self.assertIs(self.n2.input_ports[0].node, self.n2)
+
+    def test_replace_node_forgets_the_execution_order(self):
+        # A sorted graph must not keep the replaced node in its order.
+        n3 = MockNode(name="N3")
+        self.graph.connect(self.n1.output_ports[0], self.n2.input_ports[0])
+        self.graph.sort()
+
+        self.graph.replace_node(self.n2, n3)
+
+        self.assertFalse(self.graph.graph_was_sorted)
+        self.assertEqual(self.graph.sorted_nodes, [])
+        self.assertEqual(self.graph.sorted_incoming_edges, [])
 
 
 class TestNodeSetup(unittest.TestCase):
