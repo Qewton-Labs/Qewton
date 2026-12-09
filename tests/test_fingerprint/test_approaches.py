@@ -39,6 +39,7 @@ from qewton.fingerprint import (
     TaskFeature,
     recommend,
 )
+from qewton.fingerprint.approaches.builtin import FNOApproach
 
 x = eq.Variable("x", dim=2)
 
@@ -164,7 +165,7 @@ class TestApproaches:
         assert "FiniteElements" not in registry and registry["StrictFem"] is StrictFem
         assessment = recommend(poisson_task()).of(StrictFem)
         assert assessment.fit is Fit.SUITABLE
-        assert assessment.preferences[-1].points == -1 and assessment.score == 6
+        assert assessment.preferences[-1].points == -1 and assessment.score == 7
 
     @pytest.mark.usefixtures("registry")
     def test_an_approach_needs_a_title_and_a_family(self):
@@ -201,10 +202,11 @@ class TestRecommend:
         ]
         assert found.of(PhysicsInformedDeepOnet).score == 5
         pinn = found.of(PinnWithFcn)
-        assert pinn.fit is Fit.SUITABLE and pinn.preferences[0].points == -2
-        assert {a.approach for a in found.assessments[-2:]} == {
+        assert pinn.fit is Fit.SUITABLE and pinn.preferences[0].points == -3
+        assert {a.approach for a in found.assessments[-3:]} == {
             DataDrivenDeepOnet,
             PCANetApproach,
+            FNOApproach,
         }
 
     def test_learning_from_data_without_an_analysis(self):
@@ -225,7 +227,7 @@ class TestRecommend:
     def test_the_text_lists_the_reasons(self):
         text = str(recommend(poisson_task()))
         assert (
-            "Finite elements (FEMBackend) [classical numerics]: suitable, score +7.0 "
+            "Finite elements (FEMBackend) [classical numerics]: suitable, score +8.0 "
             "(6 of 6 preferences known)"
         ) in text
         assert "missing: task.varying is 0, needs at least 1" in text

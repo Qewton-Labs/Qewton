@@ -165,8 +165,9 @@ class TaskFeature(FeatureName):
     KIND = (
         "task.kind",
         FeatureKind.CATEGORY,
-        "What the task asks for: a learned mapping (made by `learn`), an inverse "
-        "problem (an unknown has observations), a parameter sweep (something "
+        "What the task asks for: a learned mapping (made by `learn`, or an unknown "
+        "has samples per instance of the varying inputs), an inverse problem (an "
+        "unknown has observations, not per instance), a parameter sweep (something "
         "varies) or a forward solve (none of these).",
         TaskKind,
     )

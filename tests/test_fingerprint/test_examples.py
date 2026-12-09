@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+import qewton.equations as eq
 from qewton.equations.analysis import AnalysisContext, TrainingMode
 from qewton.equations.model import TaskKind
 from qewton.fingerprint import (
@@ -22,8 +23,8 @@ EXAMPLES = PoissonExamples()
 SAMPLES, SIZE = 200, 32
 
 
-def ranked(example):
-    found = recommend(example.task, analysis=DataAnalysis())
+def ranked(task):
+    found = recommend(task, analysis=DataAnalysis())
     return [a.approach for a in found.assessments], found
 
 
@@ -76,14 +77,28 @@ class TestBatches:
         solver = DirichletPoissonSolver(SIZE)
         assert solver.residual(example.u[..., 0], example.f[..., 0]) < 1e-8
 
+    @pytest.mark.parametrize("make", ["few_modes", "moving_sources"])
+    def test_samples_per_instance_rank_as_a_learned_mapping(self, make):
+        learned = getattr(EXAMPLES, make)(samples=SAMPLES, size=SIZE)
+        domain = eq.domain(learned.geometry)
+        task = EXAMPLES.problem(domain).task(
+            unknown={EXAMPLES.u: eq.FunctionData(learned.u, on=domain)},
+            varying={EXAMPLES.f: eq.FunctionData(learned.f, on=domain)},
+        )
+        assert task.kind is TaskKind.LEARNED_MAPPING
+        order, found = ranked(task)
+        assert order == ranked(learned.task)[0]
+        assert all(a.fit is Fit.SUITABLE for a in found.assessments)
+        assert order.index(PinnWithFcn) > order.index(FNOApproach)
+
     def test_few_modes_suit_pca_net(self):
-        order, found = ranked(EXAMPLES.few_modes(samples=SAMPLES, size=SIZE))
+        order, found = ranked(EXAMPLES.few_modes(samples=SAMPLES, size=SIZE).task)
         assert order.index(PCANetApproach) < order.index(FNOApproach)
         assert found.fingerprint[PodFeature.OUTPUTS_MODES] == len(PoissonExamples.MODES)
         assert found.fingerprint[ManifoldFeature.OUTPUTS_CURVED] is False
 
     def test_moving_sources_suit_fno(self):
-        order, found = ranked(EXAMPLES.moving_sources(samples=SAMPLES, size=SIZE))
+        order, found = ranked(EXAMPLES.moving_sources(samples=SAMPLES, size=SIZE).task)
         assert order.index(FNOApproach) < order.index(PCANetApproach)
         assert found.fingerprint[ManifoldFeature.OUTPUTS_CURVED] is True
 

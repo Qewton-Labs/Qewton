@@ -503,8 +503,10 @@ from.
   dimensionless numbers, and the residual. A `KnowledgeBase` (F8) of results
   later calibrates the weights.
 - **Kinds of inverse problems.** `task.kind` is inverse as soon as an unknown has
-  data, and `task.training_modes` tells data on the whole domain (data driven) from
-  data on a part (hybrid). Within that, approaches would need to know which
+  data that is not one sample per instance (samples per instance of the varying
+  inputs make a learned mapping, `Task.observed_per_instance`), and
+  `task.training_modes` tells data on the whole domain (data driven) from data on a
+  part (hybrid). Within that, approaches would need to know which
   problem it is: the equations determine the unknowns and the data adds
   observations (state estimation, `equations.conditions_missing == 0`); the data
   replaces missing conditions (data completion, ill-posed); or an unknown without

@@ -89,7 +89,9 @@ class Task:
     `varies(set)` tells.
 
     An unknown with data is observed; it is still an unknown. `mapping`, for a task
-    made by `learn`, says which outputs are learned from which inputs.
+    made by `learn`, says which outputs are learned from which inputs. Unknowns
+    observed once per instance of the varying inputs (`observed_per_instance`) make
+    a task learn a mapping as well, from the varying inputs to them.
     """
 
     problem: Problem
@@ -183,6 +185,19 @@ class Task:
         """The data of the unknowns that have some: their observations."""
         return {u: d for u, d in self.data.items() if self.roles[u] is Role.UNKNOWN}
 
+    @property
+    def observed_per_instance(self) -> tuple[FunctionSymbol, ...]:
+        """The unknowns whose samples are stored along a batch axis, in order of
+        name: one sample per instance of the varying inputs, so the samples pair
+        inputs with outputs."""
+        matcher = BatchMatcher(self)
+        found = [
+            u
+            for u, data in self.observed.items()
+            if data.samples is not None and matcher.stored(u) > 0
+        ]
+        return tuple(sorted(found, key=lambda u: u.name))
+
     def per_instance(self, function: FunctionSymbol) -> bool:
         """Whether array data of `function` without a DataConfiguration has one entry
         per instance along its first axis: for a varying function, and for an
@@ -255,8 +270,9 @@ class Task:
     # region Kind
     @property
     def kind(self) -> TaskKind:
-        """What the task asks for: a learned mapping (made by `learn`), an inverse
-        problem (observed unknowns), a parameter sweep (varying inputs) or a
+        """What the task asks for: a learned mapping (made by `learn`, or unknowns
+        observed per instance of the varying inputs), an inverse problem (unknowns
+        observed, not per instance), a parameter sweep (varying inputs) or a
         forward solve."""
         return self._kind()[0]
 
@@ -269,6 +285,10 @@ class Task:
         """The kind of the task, and why."""
         if self.mapping is not None:
             return TaskKind.LEARNED_MAPPING, f"learns {self.mapping}"
+        paired = self.observed_per_instance
+        if paired:
+            names = ", ".join(f.name for f in paired)
+            return TaskKind.LEARNED_MAPPING, f"samples of {names}, one per instance"
         if self.observed:
             names = ", ".join(sorted(f.name for f in self.observed))
             return TaskKind.INVERSE, f"samples of {names}"

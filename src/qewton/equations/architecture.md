@@ -151,7 +151,8 @@ inverse problem, learned mapping.
 
 **Learning from data.** `learn` builds an ordinary task: the inputs vary on one shared
 sample axis, the outputs are observed unknowns, and `Task.mapping` records the
-mapping. Without a problem it is a `Problem` of functions only. `Samples` is the only
+mapping. A task from `problem.task` whose unknowns have one sample per instance of
+its varying functions (`Task.observed_per_instance`) is a learned mapping as well. Without a problem it is a `Problem` of functions only. `Samples` is the only
 code that reads data, through the computing backends; the analysis reads shapes and
 sizes only, so data larger than memory works. Status and open points:
 [learning_from_data.md](learning_from_data.md).

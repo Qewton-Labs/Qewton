@@ -15,6 +15,7 @@ from qewton.equations import (
     Range,
     Samples,
     TaskError,
+    TaskKind,
     Variable,
     div,
     domain,
@@ -51,6 +52,24 @@ def errors(task):
 
 def names(task):
     return {key.name: str(axis.name) for key, axis in task.batch_axes.items()}
+
+
+class TestTaskKinds:
+    def test_samples_per_instance_make_a_learned_mapping(self):
+        task = diffusion.task(varying={f: fields(4)}, unknown={u: fields(4, seed=1)})
+        assert task.observed_per_instance == (u,)
+        assert task.kind is TaskKind.LEARNED_MAPPING
+
+    def test_one_observation_while_inputs_vary_is_an_inverse_problem(self):
+        task = diffusion.task(
+            varying={nu: np.ones(5)}, unknown={u: on_cloud(np.zeros(20))}
+        )
+        assert task.observed_per_instance == ()
+        assert task.kind is TaskKind.INVERSE
+
+    def test_observations_of_one_instance_are_an_inverse_problem(self):
+        task = diffusion.task(unknown={u: on_cloud(np.zeros(20))})
+        assert task.kind is TaskKind.INVERSE
 
 
 class TestSharedAxes:

@@ -45,14 +45,15 @@ VARYING_INPUTS = AtLeast(TaskFeature.VARYING, 1)
 
 
 class FiniteElements(Approach):
-    """A mesh-based solve of the weak form, once per instance."""
+    """A mesh-based solve of the weak form, once per instance. It takes no data of
+    the unknowns, so observations or output samples are left unused."""
 
     title = "Finite elements"
     family = Family.CLASSICAL
     component = FEMBackend
     requires = HAS_EQUATIONS + (AtMost(GeometryFeature.DIM, 3),)
     prefers = (
-        OneOf(TaskFeature.KIND, (TaskKind.FORWARD, TaskKind.PARAMETER_SWEEP), weight=2),
+        AtMost(TaskFeature.OBSERVED, 0, weight=3),
         Is(EquationFeature.LINEAR, True),
         LOCAL,
         NO_INEQUALITIES,
@@ -63,14 +64,16 @@ class FiniteElements(Approach):
 
 class PinnWithFcn(Approach):
     """A fully connected network trained on the residuals of the equations, for one
-    instance; observations enter as a data misfit."""
+    instance; observations enter as a data misfit. Varying inputs or samples per
+    instance mean training it again for each instance, so it prefers the tasks with
+    one instance: a forward solve or an inverse problem."""
 
     title = "PINN with a fully connected network"
     family = Family.PHYSICS_INFORMED
     component = FCN
     requires = HAS_EQUATIONS
     prefers = (
-        OneOf(TaskFeature.KIND, (TaskKind.FORWARD, TaskKind.INVERSE), weight=2),
+        OneOf(TaskFeature.KIND, (TaskKind.FORWARD, TaskKind.INVERSE), weight=3),
         NO_INEQUALITIES,
         LOCAL,
         ALL_CONDITIONS,

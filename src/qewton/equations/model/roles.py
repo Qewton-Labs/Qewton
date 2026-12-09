@@ -23,7 +23,8 @@ class Role(Enum):
 
 
 class TaskKind(Enum):
-    """What a task asks for, see `Task.kind`."""
+    """What a task asks for, see `Task.kind`: learning a mapping from samples of
+    inputs and outputs, an inverse problem, a parameter sweep or a forward solve."""
 
     LEARNED_MAPPING = "learned mapping"
     INVERSE = "inverse problem"
