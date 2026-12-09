@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from qewton.analyzers.analyze import analyze
-from qewton.analyzers.measurements import Measurement, PeakMemory, Timing, Trace, UnitValues
+from qewton.analyzers.measurements import Measurement, MemorySplit, PeakMemory, Timing, Trace, UnitValues
 from qewton.analyzers.report import Environment, ResourceReport
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.trainer.callbacks.base_callback import Callback
@@ -158,6 +158,53 @@ class TraceCallback(MeasuringCallback):
     def info(self, measurement: Trace) -> dict[str, Any]:
         busy = measurement.device_busy()
         return {"Device busy [%]": None if busy is None else busy * 100}
+
+
+class MemorySplitCallback(MeasuringCallback):
+    """Splits the device memory of a few steps of each optimization phase
+    (:class:`MemorySplit`) into the parameters, the optimizer state, the
+    data, what the nodes hold and the working memory; per node in an
+    eager training (``compile=False``), else warns.
+
+    `callback_info` (of the last reported step; None where not measured,
+    e.g. on the CPU): ``"Parameters [MiB]"``, ``"Optimizer state [MiB]"``
+    (of the last phase, :meth:`~qewton.backends.optim.OptimBackend.state_size`),
+    ``"Data [MiB]"``, ``"Held by nodes [MiB]"``, ``"Working memory [MiB]"``.
+
+    Args:
+        units: Steps reported per phase.
+        skip: Steps of a phase before the recording starts (the first
+            compiles and builds the optimizer state).
+        label, priority: As for :class:`MeasuringCallback`.
+    """
+
+    def __init__(self, units: int = 1, skip: int = 1, label: str = "", priority: int = 0) -> None:
+        super().__init__(label, priority)
+        self.units, self.skip = units, skip
+        self._parameters: int | None = None
+        self._optimizer_state: int | None = None
+
+    def new_measurement(self) -> MemorySplit:
+        return MemorySplit(self.units, self.skip)
+
+    def on_optimization_phases_end(self, state: TrainerState) -> None:
+        super().on_optimization_phases_end(state)
+        phase = state.current_optimization_phase
+        backend = phase.optimizer.backend
+        self._parameters = sum(backend.memory_consumption(value) for value in phase.parameters.values())
+        self._optimizer_state = backend.optim.state_size(phase.optimizer_obj)
+
+    def info(self, measurement: MemorySplit) -> dict[str, Any]:
+        split = measurement.split(self._parameters, self._optimizer_state)
+        last = split[-1] if split else {}
+        mib = lambda key: None if last.get(key) is None else last[key] / MIB  # noqa: E731
+        return {
+            "Parameters [MiB]": mib("parameters"),
+            "Optimizer state [MiB]": mib("optimizer_state"),
+            "Data [MiB]": mib("data"),
+            "Held by nodes [MiB]": mib("nodes"),
+            "Working memory [MiB]": mib("working"),
+        }
 
 
 class EvaluationTimeCallback(Callback):

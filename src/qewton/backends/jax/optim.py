@@ -218,6 +218,11 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
         scheduler.step()
 
     @staticmethod
+    def state_size(optimizer: JaxOptimizer | JaxLBFGS) -> int:
+        return sum(leaf.nbytes for leaf in jax.tree_util.tree_leaves(optimizer.state)
+                   if isinstance(leaf, jax.Array))
+
+    @staticmethod
     def cleanup() -> None:
         gc.collect()
         jax.clear_caches()

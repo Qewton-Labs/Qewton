@@ -146,7 +146,7 @@ class JaxProfileBackend(ProfileBackend[jax.Array]):
         return False
 
     @staticmethod
-    def scope(scope: Scope) -> contextlib.AbstractContextManager:
+    def _scope(scope: Scope) -> contextlib.AbstractContextManager:
         """`jax.named_scope` (names in compiled programs) and a
         `TraceAnnotation` (on the host)."""
         return _Named(scope.text)

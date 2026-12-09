@@ -268,7 +268,7 @@ class TorchProfileBackend(ProfileBackend[torch.Tensor]):
         return True
 
     @staticmethod
-    def scope(scope: Scope) -> contextlib.AbstractContextManager:
+    def _scope(scope: Scope) -> contextlib.AbstractContextManager:
         return contextlib.nullcontext() if TorchTrace.running is None else record_function(scope.text)
 
     @staticmethod

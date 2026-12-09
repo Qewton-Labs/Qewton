@@ -15,7 +15,8 @@ quantity:
 | Measurement | Measures | Cost |
 |---|---|---|
 | `Timing` | wall time per unit, compile units apart | a clock read per unit, one synchronization per window of units |
-| `PeakMemory` | peak device memory per phase or call; in an eager run its split | a statistics read and reset per phase or call |
+| `PeakMemory` | peak device memory per phase or call | a statistics read and reset per phase or call |
+| `MemorySplit` | a few units per group: memory held after each scope (node, data, gradient, update), split of the peak; per node in an eager run only | a memory read per scope within the units, none outside |
 | `Trace` | a few units per group under the backend profiler (after the skipped and one preparing unit): host and device intervals per component and node, device busy share | high within the window, none outside |
 
 Measuring is switched on by the user only (P1), in one of two ways, with
@@ -62,7 +63,7 @@ A new part `profile` of `ComputingBackend` (backends D1), protocol
 | `memory(device) -> MemoryStats` | bytes in use now and peak since the last reset; `None` where the backend does not report it |
 | `reset_peak(device) -> bool` | start a new peak; False where the backend cannot (JAX) |
 | `is_out_of_memory(error)` | whether an error says the device memory ran out (ends a sweep) |
-| `scope(Scope)` | context naming the work inside it (`component:label`), on the host and, while tracing a compiled function, in its program |
+| `scope(Scope)` | context naming the work inside it (`component:label`), on the host and, while tracing a compiled function, in its program; the base class reads the memory around it while a `MemoryRecording` runs (the backend's own context is `_scope`) |
 | `trace(device) -> DeviceTrace` | context running the backend profiler; its events after it closes |
 | `environment(device) -> dict` | device model, library and CUDA versions |
 
@@ -78,7 +79,13 @@ name something (tracing), so a scope may end out of order (a unit opened
 in one callback hook, closed in another). Events (`backends/profile.py`)
 are intervals: lane (host or device stream), start, end, name,
 attributions (scope path, backward). A scope's path holds the scopes that
-contain it (`ScopeIntervals`), not those it only overlaps. Reading the
+contain it (`ScopeIntervals`), not those it only overlaps.
+
+Memory at a scope's boundaries is read on the host without waiting: in
+torch, JAX and TF an eager operation allocates its result when it is
+issued (measured: three allocations of 64 MiB read as 192 MiB right
+after). So "held after the node" (in use after minus before) needs no
+synchronization; a peak within a node would, and is not split. Reading the
 profiler output is backend code (`xla_profile.py` shared by JAX and TF).
 No reader needs a dependency beyond the backend library itself.
 
@@ -153,9 +160,10 @@ only.
 | `TrainingTimeCallback(window=100)` | `Timing` over training steps | `Time per step [ms]` (median over the phases), `Compile time [s]` |
 | `MemoryCallback` | `PeakMemory` per phase | `Peak memory [MiB]` (highest of the phases) |
 | `TraceCallback(units=3, skip=1)` | `Trace` over a few steps per phase | `Device busy [%]` |
+| `MemorySplitCallback(units=1, skip=1)` | `MemorySplit` over a few steps per phase; parameters and `OptimBackend.state_size` at the end of each phase | `Parameters [MiB]`, `Optimizer state [MiB]`, `Data [MiB]`, `Held by nodes [MiB]`, `Working memory [MiB]` |
 | `EvaluationTimeCallback(f, units)` | `analyze(f, [Timing])` after training | `Evaluation time [ms]` |
 
-`TrainingTimeCallback`, `MemoryCallback` and `TraceCallback` are `MeasuringCallback`s:
+All but `EvaluationTimeCallback` are `MeasuringCallback`s:
 a new measurement per training, a group per phase, the losses of a step
 as its values, the result in `report`.
 
@@ -207,7 +215,8 @@ per row in a sweep.
 | Measurement | Table |
 |---|---|
 | `Timing` | per window: group columns (phase or size), `units`, `seconds_per_unit`, `compile` |
-| `PeakMemory` | per phase or size: `device`, `in_use_bytes`, `peak_bytes` (None where unknown); in an eager run: parameters, optimizer state (`OptimBackend.state_size`), data, per node (in use after the node minus before), rest |
+| `PeakMemory` | per phase or size: `device`, `in_use_bytes`, `peak_bytes` (None where unknown) |
+| `MemorySplit` | per unit and scope: `unit`, `path`, `component`, `label`, `in_use_bytes` (at its start), `held_bytes` (after minus before), `peak_bytes` (unit row). `split(parameters, optimizer_state)`: resident (in use at the start), data and nodes (held by the outermost data and node scopes), working (rest of the peak; below zero where the step frees what was resident, e.g. torch's last gradients). Units that compile are not reported: their scopes are those of the tracing |
 | `Trace` | per event and attribution: `unit`, `lane`, `on_device`, `name`, `start`, `end`, `component`, `label` (innermost scope), `path`, `backward`, `shared`, `compile` |
 
 `Serializable` (CSV tables + JSON), round trip tested;
@@ -257,7 +266,7 @@ median per interval.
 | A1 | ~~`ProfileBackend` `wait`, `memory`, `reset_peak`, `is_out_of_memory`, `environment`; `Timing`, `PeakMemory`, `UnitValues`; `analyze`, `sweep`; `ResourceReport`, `Environment`~~: done 2026-12-09, `tests/test_analyzers/test_matrix_measurements.py`. |
 | A2 | ~~`TrainingTimeCallback`, `MemoryCallback`, `EvaluationTimeCallback`; tuner records them~~: done 2026-12-09, `StepFunction.compilations`, `OptimizationPhase.compilations`; `tests/test_analyzers/test_matrix_training_callbacks.py`. |
 | A3 | ~~`scope`, `trace`; scopes in the shared code; `Trace`, `TraceCallback`; attribution~~: done 2026-12-09, `tests/test_analyzers/test_matrix_trace.py` (T1). Variants, timeline and trace export (T4) moved to A5: they evaluate `Trace` rows. |
-| A4 | Memory split in eager runs. T5 split. |
+| A4 | ~~Memory split in eager runs. T5 split~~: done 2026-12-09, `MemoryRecording`, `MemorySplit`, `MemorySplitCallback`, `OptimBackend.state_size`; `tests/test_analyzers/test_matrix_memory_split.py`. The compiled peak against the backend's statistics (T5) is `PeakMemory` (A1). |
 | A5 | `ResourceAnalyzer` (with variants, timeline, `export_trace` from `Trace` rows); `BarResult`/`BarPlot` start per bar; move `TuningAnalyzer`, `ModelParameterSizeCallback`. T4, T6. |
 | A6 | Overhead benchmark T3; backend benchmarks on `analyze`; acceptance: W17 gaps explained. |
 

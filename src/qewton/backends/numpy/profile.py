@@ -67,7 +67,7 @@ class NumpyProfileBackend(ProfileBackend[np.ndarray]):
         return False
 
     @staticmethod
-    def scope(scope: Scope) -> contextlib.AbstractContextManager:
+    def _scope(scope: Scope) -> contextlib.AbstractContextManager:
         trace = NumpyTrace.running
         return contextlib.nullcontext() if trace is None else trace.record(scope)
 

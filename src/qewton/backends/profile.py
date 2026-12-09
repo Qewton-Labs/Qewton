@@ -195,18 +195,97 @@ class MemoryStats:
     peak: int
 
 
+@dataclass
+class MemoryEntry:
+    """The memory held when a scope started and when it ended (None while
+    it runs), in bytes."""
+
+    path: tuple[Scope, ...]
+    before: int
+    after: int | None = None
+
+
+class MemoryRecording(AbstractContextManager):
+    """Reads the memory a backend holds on a device at the start and end of
+    every scope while the context is open (`ProfileBackend.scope`): in an
+    eager run, what each node, the data, the gradient and the update hold
+    afterwards. Scopes inside a compiled function run only while it is
+    traced; they are not read.
+
+    Args:
+        profile: The profiling part of the backend whose memory is read.
+        device: The device.
+    """
+
+    #: The recording running now, if any.
+    running: ClassVar[MemoryRecording | None] = None
+
+    def __init__(self, profile: type[ProfileBackend], device: Device) -> None:
+        self._profile, self._device = profile, device
+        #: One per scope, in the order they started.
+        self.entries: list[MemoryEntry] = []
+        self._open: list[Scope] = []
+
+    def __enter__(self) -> MemoryRecording:
+        if MemoryRecording.running is not None:
+            raise RuntimeError("A memory recording is already running.")
+        MemoryRecording.running = self
+        return self
+
+    def __exit__(self, *exc) -> None:
+        MemoryRecording.running = None
+
+    def around(self, scope: Scope, named: AbstractContextManager) -> AbstractContextManager:
+        """`named` (the backend's scope), with the memory read around it."""
+        return _Read(self, scope, named)
+
+    def in_use(self) -> int:
+        return self._profile.memory(self._device).in_use
+
+
+class _Read(AbstractContextManager):
+    """A scope whose memory a `MemoryRecording` reads; the path holds the
+    scopes open when it starts (one may end out of order)."""
+
+    def __init__(self, recording: MemoryRecording, scope: Scope, named: AbstractContextManager) -> None:
+        self._recording, self._scope, self._named = recording, scope, named
+        self._entry: MemoryEntry | None = None
+
+    def __enter__(self) -> None:
+        recording = self._recording
+        self._entry = MemoryEntry(tuple(recording._open) + (self._scope,), recording.in_use())
+        recording.entries.append(self._entry)
+        recording._open.append(self._scope)
+        self._named.__enter__()
+
+    def __exit__(self, *exc) -> None:
+        self._named.__exit__(*exc)
+        recording = self._recording
+        index = len(recording._open) - 1 - recording._open[::-1].index(self._scope)
+        del recording._open[index]
+        self._entry.after = recording.in_use()
+
+
 class ProfileBackend(Backend[TensorType], protocol=True):
     """Measures the work of a backend: waits for it, reads the memory it
     holds on a device, names parts of a computation, records what runs
     where and names the environment it runs in."""
 
-    @staticmethod
-    @abstractmethod
-    def scope(scope: Scope) -> AbstractContextManager:
+    @classmethod
+    def scope(cls, scope: Scope) -> AbstractContextManager:
         """The context naming the work inside it: in a running trace (on the
         host) and in the programs compiled while it is open (their
-        kernels). Costs nothing in a compiled function once it is compiled;
+        kernels); in a running `MemoryRecording`, the memory is read around
+        it. Costs nothing in a compiled function once it is compiled;
         outside a trace, a host scope costs a few microseconds at most."""
+        named = cls._scope(scope)
+        recording = MemoryRecording.running
+        return named if recording is None else recording.around(scope, named)
+
+    @staticmethod
+    @abstractmethod
+    def _scope(scope: Scope) -> AbstractContextManager:
+        """The backend's context naming the work inside it (`scope`)."""
 
     @staticmethod
     @abstractmethod

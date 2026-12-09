@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from qewton.backends import registered_backends
-from qewton.backends.profile import Component, DeviceTrace, Event, MemoryStats, Scope
+from qewton.backends.profile import Component, DeviceTrace, Event, MemoryRecording, MemoryStats, Scope
 from qewton.config.devices import Device, cpu
 
 
@@ -403,6 +403,153 @@ class Trace(Measurement):
                 last = max(last, kernel_end)
             busy += covered
         return busy / span if span > 0 else None
+
+
+
+class MemorySplit(Measurement):
+    """Where the device memory of a few units of each group goes, read
+    around the scopes of the unit (`MemoryRecording`): what each node, the
+    data, the gradient and the update hold when they are done, and the
+    peak of the unit.
+
+    The memory is read on the host, without waiting for the device, after
+    the backend allocated (in an eager run every operation allocates its
+    result when it is issued). So the split is that of an eager run: in a
+    compiled function the scopes inside run only while it is traced, and a
+    unit without node scopes warns. Reading costs microseconds per scope;
+    the peak and the timing of a recorded unit stand apart from a run
+    without it.
+
+    The recording starts once `skip` units of the group ended (they
+    compile and build the optimizer state); the next `units` that do not
+    compile are reported (a compile unit runs the scopes of what it
+    traces). Rows: ``unit``, ``path`` (the scopes, ``/``-separated;
+    ``""`` for the unit itself), ``component`` and ``label`` (of the
+    innermost scope), ``in_use_bytes`` (when it started), ``held_bytes``
+    (in use when it ended, minus when it started; below zero where the
+    scope freed more than it kept), ``peak_bytes`` (of the unit, in its
+    row; None where not known: a backend that cannot reset its peak, JAX,
+    knows it only if it rose).
+
+    Args:
+        units: Units reported per group.
+        skip: Units of a group before the recording starts; at least 1,
+            the backend is known from a unit's values.
+    """
+
+    name = "memory_split"
+
+    def __init__(self, units: int = 1, skip: int = 1) -> None:
+        if units < 1 or skip < 1:
+            raise ValueError(f"A memory split reports at least one unit after at least one skipped, got {units}, {skip}.")
+        super().__init__()
+        self.units, self.skip = units, skip
+        self._group: dict[str, Any] = {}
+        self._ended = self._reported = 0
+        self._last = UnitValues((), None, None)
+        self._recording: MemoryRecording | None = None
+        self._before: MemoryStats | None = None
+        self._reset = False
+        self._held: list[dict[str, Any]] = []
+
+    def start_group(self, group: dict[str, Any]) -> None:
+        self._group = group
+        self._ended = self._reported = 0
+
+    def unit_started(self) -> None:
+        backend, device = self._last.backend, self._last.device
+        if backend is None or self._ended < self.skip or self._reported >= self.units:
+            return
+        self._last.wait()
+        self._reset = backend.profile.reset_peak(device)
+        self._before = backend.profile.memory(device)
+        if self._before is None:
+            return
+        self._recording = MemoryRecording(backend.profile, device)
+        self._recording.__enter__()
+
+    def unit_ended(self, values: UnitValues, compile: bool) -> None:
+        unit = self._reported
+        self._ended += 1
+        self._last = values
+        recording, self._recording = self._recording, None
+        if recording is None:
+            return
+        recording.__exit__(None, None, None)
+        if compile:
+            return
+        self._reported += 1
+        values.wait()
+        after = values.backend.profile.memory(values.device)
+        known = self._reset or after.peak > self._before.peak
+        row = self._group | {
+            "unit": unit, "path": "", "component": None, "label": None,
+            "in_use_bytes": self._before.in_use, "held_bytes": after.in_use - self._before.in_use,
+            "peak_bytes": after.peak if known else None,
+        }
+        self.rows.append(row)
+        entries = [(tuple(s for s in e.path if s.component is not Component.UNIT), e) for e in recording.entries]
+        for path, entry in entries:
+            if path and entry.after is not None:
+                self.rows.append(self._group | {
+                    "unit": unit, "path": "/".join(scope.text for scope in path),
+                    "component": path[-1].component.value, "label": path[-1].label,
+                    "in_use_bytes": entry.before, "held_bytes": entry.after - entry.before, "peak_bytes": None,
+                })
+        outermost = [(path, entry) for path, entry in entries if path and entry.after is not None
+                     and path[-1].component in _NODES and not any(s.component in _NODES for s in path[:-1])]
+        data = sum(e.after - e.before for path, e in outermost if path[-1].component is Component.DATA)
+        nodes = sum(e.after - e.before for path, e in outermost if path[-1].component is not Component.DATA)
+        self._held.append(row | {"data": data, "nodes": nodes})
+        components = {path[-1].component for path, _ in entries if path}
+        if Component.STEP in components and not components & (_NODES - {Component.DATA}):
+            warnings.warn(
+                f"{values.backend.__name__} ran the nodes of the step compiled: its memory is split by node only "
+                "in an eager run (compile=False).",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+    def end_group(self, values: UnitValues) -> None:
+        self._last = values
+
+    def split(self, parameters: int | None = None, optimizer_state: int | None = None) -> list[dict[str, Any]]:
+        """The parts of the memory per reported unit (bytes): ``resident``
+        (in use when it started: the parameters, the optimizer state and
+        what else stays; ``other_resident`` without the parameters and the
+        optimizer state, if given), ``data`` and ``nodes`` (held by the
+        outermost data and node scopes when they ended), ``working`` (the
+        rest of the peak: gradients and intermediate values; None where
+        the peak is not known).
+
+        Args:
+            parameters: The bytes of the parameter values, if known.
+            optimizer_state: The bytes of the optimizer state, if known.
+        """
+        found = []
+        for unit in self._held:
+            group = {k: unit[k] for k in unit if k not in _MEMORY_SPLIT_COLUMNS + ("data", "nodes")}
+            resident, peak = unit["in_use_bytes"], unit["peak_bytes"]
+            known = [b for b in (parameters, optimizer_state) if b is not None]
+            found.append(group | {
+                "unit": unit["unit"],
+                "resident": resident,
+                "parameters": parameters,
+                "optimizer_state": optimizer_state,
+                "other_resident": resident - sum(known) if known else None,
+                "data": unit["data"],
+                "nodes": unit["nodes"],
+                "working": None if peak is None else peak - resident - unit["data"] - unit["nodes"],
+            })
+        return found
+
+
+#: The components of the scopes a memory split is told apart by: nodes and
+#: data.
+_NODES = {Component.FORWARD, Component.CONSTRAINT, Component.DERIVATIVE, Component.DATA}
+
+#: The columns of a `MemorySplit` row beyond those naming its group.
+_MEMORY_SPLIT_COLUMNS = ("unit", "path", "component", "label", "in_use_bytes", "held_bytes", "peak_bytes")
 
 
 #: The columns of a `Trace` row beyond those naming its group.

@@ -175,7 +175,7 @@ class TensorflowProfileBackend(ProfileBackend[tf.Tensor]):
         return True
 
     @staticmethod
-    def scope(scope: Scope) -> contextlib.AbstractContextManager:
+    def _scope(scope: Scope) -> contextlib.AbstractContextManager:
         return _Named(scope)
 
     @staticmethod

@@ -131,5 +131,11 @@ class OptimBackend(Backend[TensorType], protocol=True):
 
     @staticmethod
     @abstractmethod
+    def state_size(optimizer: Any) -> int:
+        """The bytes of the optimizer's state (moments, history), without
+        the parameter values."""
+
+    @staticmethod
+    @abstractmethod
     def cleanup() -> None:
         """Release memory the library keeps after an optimization phase."""

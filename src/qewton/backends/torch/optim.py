@@ -60,6 +60,18 @@ class TorchOptimBackend(OptimBackend[torch.Tensor]):
         scheduler.step()
 
     @staticmethod
+    def state_size(optimizer: torch.optim.Optimizer) -> int:
+        def size(state: Any) -> int:
+            if isinstance(state, torch.Tensor):
+                return state.nelement() * state.element_size()
+            if isinstance(state, dict):
+                return sum(size(v) for v in state.values())
+            if isinstance(state, (list, tuple)):
+                return sum(size(v) for v in state)
+            return 0
+        return size(list(optimizer.state.values()))
+
+    @staticmethod
     def cleanup() -> None:
         gc.collect()
         if torch.cuda.is_available():

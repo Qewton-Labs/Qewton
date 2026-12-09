@@ -305,6 +305,11 @@ class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
         scheduler.step()
 
     @staticmethod
+    def state_size(optimizer: TensorflowOptimizer | TensorflowLBFGS) -> int:
+        return sum(int(tf.size(leaf)) * leaf.dtype.size for leaf in tf.nest.flatten(vars(optimizer))
+                   if isinstance(leaf, (tf.Tensor, tf.Variable)))
+
+    @staticmethod
     def cleanup() -> None:
         gc.collect()
 
