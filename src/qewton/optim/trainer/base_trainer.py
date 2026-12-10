@@ -10,7 +10,9 @@ The main training is controlled via callbacks.
 
 from typing import Any, Callable
 
+from qewton.optim.base import EvaluationPhase
 from qewton.optim.trainer.callbacks.base_callback import Callback
+from qewton.optim.trainer.history import loss_history_plot
 from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallback
 from qewton.optim.trainer.training_controllers import OptimizationPhase, TrainerState
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
@@ -89,6 +91,16 @@ class Trainer:
                 parameters to update during training.
         """
         self.trainable_parameters = parameters
+
+    def plot_history(self, phase: EvaluationPhase = EvaluationPhase.TRAIN):
+        """The losses recorded so far, as a plot (see
+        :func:`~qewton.optim.trainer.history.loss_history_plot`); recorded
+        only with ``enable_logging``, every ``log_interval`` iterations.
+
+        Example:
+            >>> Figure(trainer.plot_history()).show()
+        """
+        return loss_history_plot(self.train_state.history, phase)
 
     def run(self, show_progress=True):
         """Execute the full training loop across all configured phases.

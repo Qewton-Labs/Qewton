@@ -132,7 +132,8 @@ def log_ticks(lo: float, hi: float) -> tuple[list[float], list[str]]:
     """Ticks of a log scale: all leading digits times powers of ten within
     the range if 1, 2 and 5 give fewer than three; else the first of 1, 2
     and 5, 1 and 3, or only the powers of ten (thinned) that gives at most
-    six, so the labels fit an axis of the theme's plot size.
+    six, so the labels fit an axis of the theme's plot size. A range too
+    narrow for any of them gets one tick in its middle.
 
     Args:
         lo, hi: The range in log10 space.
@@ -153,6 +154,9 @@ def log_ticks(lo: float, hi: float) -> tuple[list[float], list[str]]:
         if len(values) <= _MAX_LOG_TICKS:
             break
         values = within(mantissas)
+    if not values:
+        # A range too narrow for any of them: one tick in its middle.
+        values = [float(f"{10 ** ((lo + hi) / 2):.2g}")]
     values = values[:: int(np.ceil(len(values) / _MAX_LOG_TICKS))]
     return [float(np.log10(v)) for v in values], [f"{v:g}" for v in values]
 

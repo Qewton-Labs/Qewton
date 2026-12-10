@@ -1,3 +1,4 @@
+from abc import abstractmethod
 from types import EllipsisType
 
 import numpy as np
@@ -57,6 +58,13 @@ class ContinuousGeometry(Geometry[TensorType]):
 
     def create_boundary(self):
         return ContinuousBoundaryGeometry(self)
+
+    # Every continuous geometry is of a concrete kind that knows its inside,
+    # which also makes `ContinuousGeometry` itself abstract.
+    @abstractmethod
+    def contains(self, points):
+        """Check for every point whether it lies inside the geometry (see
+        :meth:`Geometry.contains`)."""
 
     def __add__(self, other):
         from .domain_operations.union import UnionGeometry

@@ -29,8 +29,8 @@ class Interval(ContinuousGeometry[TensorType]):
     def __init__(
         self,
         variable: Variable,
-        lower_bound,
-        upper_bound,
+        lower_bound: float,
+        upper_bound: float,
         backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
     ):
         assert variable.dim == 1

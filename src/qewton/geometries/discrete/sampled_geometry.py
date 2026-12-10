@@ -47,6 +47,9 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
         super().__init__(
             shape=(n_points,), variable=geometry.variable, backend=geometry.backend
         )
+        # The points are a discretization of `geometry`, as the library's
+        # other discretizations record it.
+        self.discretization_of = geometry
 
     @property
     def discretization_points(self) -> TensorType:
@@ -103,7 +106,11 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
         return self._current_product.subproduct(factors)
 
     def to_numpy(self) -> None:
-        """Convert the current points and cells to numpy arrays in place."""
+        """Convert the current points and cells to numpy arrays in place;
+        a second call changes nothing (the values of one run may be drawn
+        more than once)."""
+        if self._is_numpy:
+            return
         if self._current_points is not None:
             self._current_points = self.backend.to_numpy(self._current_points)
         if self._current_cells is not None:

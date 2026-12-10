@@ -4,22 +4,43 @@ from qewton.config.saving.saving import Serializable
 
 
 class Variable(Serializable):
-    """A named quantity, e.g. ``u`` with 1 or ``x`` with 2 components.
+    """A named quantity of the data, e.g. ``u`` with 1 or ``x`` with 2
+    components; ports and axes refer to it by identity, not by name.
+
+    A Variable of several dims has a child per dim (`<name>_<i>`), or the
+    given children in order. Combining Variables (`x * t`) gives a composite
+    named after its parts. The placeholder for "no variable" is
+    :meth:`empty`, the only Variable without a name.
 
     Variables are values: two are equal if their names, dims and children
     are (``==``), and copies are equal to the original. Composing them
     (``u * p``) builds a new Variable and leaves its parts unchanged; the
     order of the children matters.
+
+    Args:
+        name: The name of the quantity; required and not empty.
+        dim: The number of dims (one child per dim), a tuple for several
+            axes, or None for a dim given by the children or open.
+        children: The parts of a composite, in order.
+        parent: The composite this Variable is a part of.
+
+    Raises:
+        ValueError: If the name is empty, or dims and children disagree.
     """
 
     def __init__(
         self,
-        name: str | None = None,
+        name: str,
         dim: int | tuple[int, ...] | None = None,
         children: list[Variable] | None = None,
         parent: Variable | None = None,
     ):
-        self.name = name
+        if not name:
+            raise ValueError(
+                "A Variable needs a name; Variable.empty() is the placeholder "
+                "for no variable."
+            )
+        self.name: str | None = name
         self.parent = parent
 
         if children is None:
@@ -68,8 +89,15 @@ class Variable(Serializable):
                 self.children = []
 
     @classmethod
-    def empty(cls):
-        return cls()
+    def empty(cls) -> Variable:
+        """The placeholder for "no variable", e.g. of a geometry without one:
+        no name, no dims, no children (see :attr:`is_empty`)."""
+        placeholder = cls.__new__(cls)
+        placeholder.name = None
+        placeholder.parent = None
+        placeholder.dim = None
+        placeholder.children = []
+        return placeholder
 
     @property
     def is_leaf(self):
@@ -175,7 +203,7 @@ class Variable(Serializable):
         children = []
         name = "("
         if len(data) == 0:
-            return cls()
+            return cls.empty()
         for k, v in data.items():
             if isinstance(v, (int, tuple)):
                 children.append(Variable(name=k, dim=v))
