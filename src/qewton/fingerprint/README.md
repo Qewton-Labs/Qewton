@@ -105,7 +105,9 @@ DeepONet from data (FCNDeepONet) [operator learning]: suitable, score +3.2 (4 of
 - Conditions (`approaches/conditions.py`): `Is`, `Has`, `AtLeast`, `AtMost`, `OneOf`,
   `Includes`, `Excludes`, the graded `Lower` and `Higher`, combined with `&`, `|`
   and `~` (`AllOf`, `AnyOf`, `Not`; the evidence of `AllOf` is the weakest of its
-  parts, of `AnyOf` the strongest). Values may be given as the enums of the analysis
+  parts, of `AnyOf` the strongest), and `When(condition, applies)`, which checks
+  `condition` only where `applies` holds and gives no evidence elsewhere (a
+  preference that matters in 3D only). Values may be given as the enums of the analysis
   (`TaskKind`, `PdeType`, ...). A feature a task does not have (no data, no
   equations) fails every requirement on it.
 - Requirements are neither graded nor weighted, and the weight of a combination is

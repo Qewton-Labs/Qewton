@@ -306,7 +306,7 @@ class EquationFeature(FeatureName):
     BATCH_MODES = (
         "equations.batch_modes",
         FeatureKind.CATEGORIES,
-        "How the varying functions enter the equations; empty if nothing varies.",
+        "How the varying functions enter the equations; absent if nothing varies.",
         BatchMode,
     )
 

@@ -32,6 +32,7 @@ from qewton.fingerprint.approaches.conditions import (
     Not,
     OneOf,
     Outcome,
+    When,
 )
 from qewton.fingerprint.approaches.recommend import Recommendation, recommend
 
@@ -68,6 +69,7 @@ __all__ = [
     "Not",
     "OneOf",
     "Outcome",
+    "When",
     "Recommendation",
     "recommend",
     "DataDrivenDeepOnet",

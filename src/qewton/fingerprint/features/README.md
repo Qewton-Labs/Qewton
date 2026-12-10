@@ -209,6 +209,7 @@ on features (`approaches/conditions.py`):
 | `Includes(feature, category)`, `Excludes(feature, category)` | `categories` | the set holds `category`, or does not |
 | `Lower(feature, good=, bad=)`, `Higher(feature, good=, bad=)` | `int`, `float` | graded: evidence +1 at `good` or beyond, −1 at `bad` or beyond, linear in between (in the logarithm if `good` and `bad` are positive and 10× apart, or as `log=` says); holds if the evidence is positive |
 | `a & b`, `a \| b`, `~a` | — | `AllOf` (evidence is the weakest), `AnyOf` (the strongest), `Not` (the opposite) |
+| `When(condition, applies)` | — | `condition` where `applies` holds; elsewhere no evidence, as for an unknown feature |
 
 - **Checked when made.** A condition that does not fit its feature raises at once.
   For example, `AtLeast` on a bool feature raises a TypeError, and a category that

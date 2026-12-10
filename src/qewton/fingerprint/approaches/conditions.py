@@ -13,7 +13,8 @@ condition that holds or not has evidence +1 or -1; a graded one (`Lower`, `Highe
 anything in between. A feature the fingerprint does not have fails every condition
 on it, with the reason, and gives no evidence (0). Values are compared the way
 features store them, so enums can be used directly. Conditions combine with `&`
-(`AllOf`), `|` (`AnyOf`) and `~` (`Not`).
+(`AllOf`), `|` (`AnyOf`) and `~` (`Not`); `When(condition, applies)` checks a
+condition only where another holds, e.g. a preference that matters in 3D only.
 
 As a preference of an approach, a condition adds its `weight` times its evidence to
 the approach's score (see `Approach`); the weight of a combination is set on the
@@ -36,7 +37,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from numbers import Real
 from typing import ClassVar
@@ -401,12 +402,7 @@ class Combination(Condition, ABC):
 
     def __post_init__(self):
         super().__post_init__()
-        weighted = [c for c in self.conditions if c.weight != 1]
-        if weighted:
-            raise ValueError(
-                f"Set the weight on the {type(self).__name__}, not on its parts: "
-                f"{weighted[0]!r}."
-            )
+        _check_unweighted(self, self.conditions)
 
     @property
     def graded(self) -> bool:
@@ -424,10 +420,10 @@ class AllOf(Combination):
         failed = [c for c in checks if not c]
         weakest = min((c.evidence for c in known), default=0.0)
         if any(not c for c in known):
-            return Check.of(False, "; ".join(c.reason for c in failed), weakest)
+            return Check.of(False, _joined(failed, "; "), weakest)
         if failed:
-            return Check.unknown("; ".join(c.reason for c in failed))
-        return Check.of(True, "; ".join(c.reason for c in checks), weakest)
+            return Check.unknown(_joined(failed, "; "))
+        return Check.of(True, _joined(checks, "; "), weakest)
 
 
 @dataclass(frozen=True)
@@ -442,7 +438,7 @@ class AnyOf(Combination):
         held = [c for c in checks if c]
         if held:
             return Check.of(True, held[0].reason, strongest)
-        reason = " or ".join(c.reason for c in checks)
+        reason = _joined(checks, " or ")
         if len(known) < len(checks):
             return Check.unknown(reason)
         return Check.of(False, reason, strongest)
@@ -464,3 +460,47 @@ class Not(Condition):
     @property
     def graded(self) -> bool:
         return self.condition.graded
+
+
+@dataclass(frozen=True)
+class When(Condition):
+    """`condition`, where `applies` holds. Where `applies` fails or is not known
+    the condition does not apply: it gives no evidence, as for a feature the
+    fingerprint does not have. A weight is set on `When`, not on its parts.
+
+        When(SAME_MATRIX, AtLeast(GeometryFeature.DIM, 3), weight=2)
+    """
+
+    condition: Condition
+    applies: Condition
+
+    def __post_init__(self):
+        super().__post_init__()
+        _check_unweighted(self, (self.condition, self.applies))
+
+    def check(self, fingerprint: Fingerprint) -> Check:
+        scope = self.applies.check(fingerprint)
+        if not scope.holds:
+            return Check.unknown(f"does not apply: {scope.reason}")
+        inner = self.condition.check(fingerprint)
+        return replace(inner, reason=f"{scope.reason}: {inner.reason}")
+
+    @property
+    def graded(self) -> bool:
+        return self.condition.graded
+
+
+def _joined(checks: list[Check], separator: str) -> str:
+    """The reasons of `checks`, each once, joined by `separator`."""
+    return separator.join(dict.fromkeys(c.reason for c in checks))
+
+
+def _check_unweighted(owner: Condition, parts: tuple[Condition, ...]) -> None:
+    """Raise a ValueError if one of `parts` of the condition `owner` has a weight:
+    the weight is set on `owner`."""
+    weighted = [c for c in parts if c.weight != 1]
+    if weighted:
+        raise ValueError(
+            f"Set the weight on the {type(owner).__name__}, not on its parts: "
+            f"{weighted[0]!r}."
+        )

@@ -6,7 +6,7 @@ import pytest
 
 import qewton.equations as eq
 from qewton.equations import fixtures
-from qewton.equations.model import TaskKind
+from qewton.equations import BatchMode, TaskKind
 from qewton.fingerprint import (
     AllOf,
     AnyOf,
@@ -23,6 +23,7 @@ from qewton.fingerprint import (
     Fingerprint,
     FiniteElements,
     Fit,
+    GeometryFeature,
     Has,
     Higher,
     Includes,
@@ -37,6 +38,7 @@ from qewton.fingerprint import (
     PinnWithFcn,
     PodFeature,
     TaskFeature,
+    When,
     recommend,
 )
 from qewton.fingerprint.approaches.builtin import FNOApproach
@@ -95,6 +97,14 @@ class TestConditions:
                 True,
             ),
             (~Is(TaskFeature.EQUATIONS, False), True),
+            (
+                When(AtMost(EquationFeature.SPACE_ORDER, 2), Has(TaskFeature.EQUATIONS)),
+                True,
+            ),
+            (
+                When(AtMost(EquationFeature.SPACE_ORDER, 1), Has(TaskFeature.EQUATIONS)),
+                False,
+            ),
         ],
     )
     def test_conditions_check_the_stored_values(self, condition, holds):
@@ -135,6 +145,21 @@ class TestConditions:
         ):
             check = condition.check(FINGERPRINT)
             assert not check and "data.samples is not known" in check.reason
+
+    def test_when_gives_no_evidence_where_it_does_not_apply(self):
+        order = AtMost(EquationFeature.SPACE_ORDER, 1)
+        for scope in (Is(TaskFeature.EQUATIONS, False), Has(DataFeature.SAMPLES)):
+            check = When(order, scope).check(FINGERPRINT)
+            assert not check.known and check.evidence == 0
+            assert check.reason.startswith("does not apply: ")
+        check = When(order, Has(TaskFeature.EQUATIONS)).check(FINGERPRINT)
+        assert check.reason == (
+            "task.equations is True: equations.space_order is 2, needs at most 1"
+        )
+
+    def test_the_weight_of_when_is_set_on_it(self):
+        with pytest.raises(ValueError, match="weight on the When"):
+            When(Has(TaskFeature.EQUATIONS, weight=2), Has(TaskFeature.EQUATIONS))
 
 
 @pytest.fixture(name="registry")
@@ -224,11 +249,29 @@ class TestRecommend:
         assert assessment.preferences[0].points == -1
         assert "-1.0  data.samples is 20 (good at 1000 or more" in str(assessment)
 
+    @pytest.mark.parametrize(("dim", "difference"), [(2, 4), (3, 8)])
+    def test_finite_elements_prefer_inputs_that_leave_the_matrix_unchanged(
+        self, dim, difference
+    ):
+        def score(mode):
+            fingerprint = Fingerprint(
+                (
+                    TaskFeature.OBSERVED.feature(0),
+                    EquationFeature.BATCH_MODES.feature({mode}),
+                    GeometryFeature.DIM.feature(dim),
+                )
+            )
+            return FiniteElements.assess(fingerprint).score
+
+        source = score(BatchMode.SOURCE_ONLY)
+        assert source - score(BatchMode.OPERATOR_NONLINEAR) == difference
+        assert source - score(BatchMode.OPERATOR_AFFINE) == difference
+
     def test_the_text_lists_the_reasons(self):
         text = str(recommend(poisson_task()))
         assert (
             "Finite elements (FEMBackend) [classical numerics]: suitable, score +8.0 "
-            "(6 of 6 preferences known)"
+            "(6 of 8 preferences known)"
         ) in text
         assert "missing: task.varying is 0, needs at least 1" in text
 

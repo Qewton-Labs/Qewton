@@ -35,12 +35,12 @@ class EquationFeatures(FeatureExtractor):
         yield from self._conditions(ctx)
         yield from self._spaces(ctx)
         entries = ctx.batching.entries
-        yield self.feature(
-            EquationFeature.BATCH_MODES,
-            {e.mode for e in entries},
-            "; ".join(f"{e.axis.name}: {e.mode.value}" for e in entries)
-            or "nothing varies",
-        )
+        if entries:
+            yield self.feature(
+                EquationFeature.BATCH_MODES,
+                {e.mode for e in entries},
+                "; ".join(f"{e.axis.name}: {e.mode.value}" for e in entries),
+            )
 
     def _types(self, ctx: AnalysisContext) -> Iterator[Feature]:
         """PDE types, coupled blocks and linearity."""

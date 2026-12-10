@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from qewton.algorithms import FCN, FCNDeepONet, PCANet, FNO
 from qewton.backends import FEMBackend
-from qewton.equations import Discretization, GridSpacing, TaskKind
+from qewton.equations import BatchMode, Discretization, GridSpacing, TaskKind
 from qewton.fingerprint.approaches.approach import Approach, Family
 from qewton.fingerprint.approaches.conditions import (
+    AllOf,
     AtLeast,
     AtMost,
     Has,
@@ -21,6 +22,7 @@ from qewton.fingerprint.approaches.conditions import (
     Lower,
     OneOf,
     Excludes,
+    When,
 )
 from qewton.fingerprint.features import (
     DataFeature,
@@ -42,11 +44,26 @@ NO_INEQUALITIES = Is(EquationFeature.INEQUALITIES, False)
 LOCAL = Is(EquationFeature.NONLOCAL, False)
 ALL_CONDITIONS = Is(EquationFeature.CONDITIONS_MISSING, 0)
 VARYING_INPUTS = AtLeast(TaskFeature.VARYING, 1)
+# The varying inputs leave the matrix of a discretization unchanged: they enter the
+# source only, not the operator or the geometry, so one factorization serves every
+# instance.
+SAME_MATRIX = tuple(
+    Excludes(EquationFeature.BATCH_MODES, mode)
+    for mode in (
+        BatchMode.OPERATOR_AFFINE,
+        BatchMode.OPERATOR_NONLINEAR,
+        BatchMode.GEOMETRY,
+    )
+)
+IN_3D = AtLeast(GeometryFeature.DIM, 3)
 
 
 class FiniteElements(Approach):
     """A mesh-based solve of the weak form, once per instance. It takes no data of
-    the unknowns, so observations or output samples are left unused."""
+    the unknowns, so observations or output samples are left unused. Over many
+    instances it is cheap while the matrix stays the same (one factorization for
+    all); varying inputs in the operator need a new factorization per instance,
+    which counts twice in 3D, where factorizations are costly."""
 
     title = "Finite elements"
     family = Family.CLASSICAL
@@ -54,6 +71,8 @@ class FiniteElements(Approach):
     requires = HAS_EQUATIONS + (AtMost(GeometryFeature.DIM, 3),)
     prefers = (
         AtMost(TaskFeature.OBSERVED, 0, weight=3),
+        AllOf(SAME_MATRIX, weight=2),
+        When(AllOf(SAME_MATRIX), IN_3D, weight=2),
         Is(EquationFeature.LINEAR, True),
         LOCAL,
         NO_INEQUALITIES,
