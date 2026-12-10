@@ -2,6 +2,7 @@ import qewton
 import numpy as np
 import sys
 import qewton.visualization as viz
+from load_mixer_data import load_data, load_all_data
 
 # Variables
 X = qewton.Variable("x", 3)
@@ -52,8 +53,61 @@ if False:
     app.server.start()
     sys.exit(0)
 
+# VTK mixer
+mixer = True
+single_time = True
+if mixer:
+    X2 = qewton.Variable("x", 2)
+    V = qewton.Variable("velocity", 2)
+    P = qewton.Variable("pressure", 1)
+    T = qewton.Variable("temperature", 1)
+    VO = qewton.Variable("vorticity", 1)
+    Time = qewton.Variable("time", 1)
+    path = "examples/Visualization/mixer_results"
+
+    if single_time:
+        mesh, d = load_data(path)
+        mesh_geo = qewton.geometries.MeshGeometry(variable=X2, mesh=mesh)
+        data = np.concat(
+            (d["p"][..., None], d["T"][..., None], d["vort"][..., None], d["v"]),
+            axis=-1,
+        )
+        geometry = qewton.GeometryAxes(mesh_geo)
+        fields = qewton.FeatureAxes(P * (T * (VO * V)))
+        dc = qewton.DataConfiguration(geometry, fields)
+    else:
+        meshes, data = load_all_data(path, num=3)
+        d = {k: np.concat(tuple(d[k][None, :] for d in data)) for k in data[0]}
+        # mesh_geo = qewton.geometries.MeshGeometry(variable=X2, mesh=meshes[0])
+        mesh_geo = [qewton.geometries.MeshGeometry(variable=X2, mesh=m) for m in meshes]
+        data = np.concat(
+            (d["p"][..., None], d["T"][..., None], d["vort"][..., None], d["v"]),
+            axis=-1,
+        )
+        # time = qewton.BatchAxes(Time)
+        time = qewton.BatchAxes(len(meshes))
+        geometry = qewton.GeometryAxes(mesh_geo)
+        fields = qewton.FeatureAxes(P * (T * (VO * V)))
+        dc = qewton.DataConfiguration(time, geometry, fields)
+        dc.shape
+
+    title = "Rotating Mixer"
+    port = 8081
+    color_presets = {
+        "velocity": "Blues",
+        "pressure": "Cool/Warm",
+        "vorticity": "Cool/Warm",
+        "temperature": "Heat (Reds)",
+    }
+    app = viz.TrameApplication.createMesh(
+        dc, data, title=title, color_presets=color_presets
+    )
+    app.server.start(port)
+    sys.exit(0)
+
+
 # Trame VTK figure 3D
-if False:
+if True:
     S = qewton.Variable("scalar_field", 1)
     data = np.concat((field, fem_velocity, fem_pressure), axis=1)
     scalar_fields = {
@@ -68,7 +122,8 @@ if False:
     geometry = qewton.GeometryAxes(mesh_geo)
     fields = qewton.FeatureAxes(S * U * P)
     dc = qewton.DataConfiguration(geometry, fields)
-    app = viz.TrameApplication.createMesh(dc, data)
+    title = "Flow in Pipe"
+    app = viz.TrameApplication.createMesh(dc, data, title=title)
     app.server.start()
     sys.exit(0)
 
@@ -118,15 +173,15 @@ if True:
     flat_coords = coords[0, :, :, :]
 
     X2 = qewton.Variable("x", 2)
-    # mesh_geo = qewton.geometries.GridGeometry(variable=X2, point_grid=flat_coords)
+    V = qewton.Variable("velocity", 2)
+    A = qewton.Variable("angle", 3)
+    mesh_geo = qewton.geometries.GridGeometry(variable=X2, point_grid=flat_coords)
     mesh = make_grid_mesh(flat_coords)
     mesh_geo = qewton.geometries.MeshGeometry(variable=X2, mesh=mesh)
 
-    A = qewton.Variable("angle", 3)
-    V = qewton.Variable("velocity", 2)
-    data = np.concat((angles.reshape(3, -1).T, velocities[0].reshape(-1, 2)), axis=1)
+    data = np.concat((velocities[0].reshape(-1, 2), angles.reshape(3, -1).T), axis=1)
     geometry = qewton.GeometryAxes(mesh_geo)
-    fields = qewton.FeatureAxes(A * V)
+    fields = qewton.FeatureAxes(V * A)
     dc = qewton.DataConfiguration(geometry, fields)
     app = viz.TrameApplication.createMesh(dc, data)
     app.server.start()

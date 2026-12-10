@@ -2,7 +2,7 @@ import qewton
 from qewton.visualization.applications.base import RenderApplication
 from qewton.visualization.plots.spec import PlotSpec, SliderSpec, SelectorSpec
 from enum import IntEnum
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dc_field
 
 # TRAME
 from trame.app import TrameApp
@@ -129,20 +129,46 @@ class VtkItem:
 @dataclass
 class LUTData:
     name: str
-    hue_range: tuple[float, float]
-    saturation_range: tuple[float, float]
-    value_range: tuple[float, float]
+    # HSV-based maps (hue/saturation/value). None if `colors` is set.
+    hue_range: tuple[float, float] | None = None
+    saturation_range: tuple[float, float] | None = None
+    value_range: tuple[float, float] | None = None
+    # Maps using multiple color stops, equally spaced
+    colors: list[str] | None = None
+    # Adjusts the range to be symmetric around 0
+    symmetric: bool = False
 
 
+# fmt: off
 lookup_tables = [
     LUTData("Rainbow", (0.666, 0.0), (1.0, 1.0), (1.0, 1.0)),
     LUTData("Inv Rainbow", (0.0, 0.666), (1.0, 1.0), (1.0, 1.0)),
+    LUTData("Blues", colors=["#eef4fd", "#b7d3f6", "#6da7ec", "#2a78d6", "#1c5cab", "#0d366b"]),
+    LUTData(
+        "Cool/Warm",
+        colors=["#0d366b", "#2a78d6", "#9ec5f4", "#f0efec", "#f1a3a2", "#e34948", "#8a1f1f"], 
+        symmetric=True,
+    ),
+    LUTData("Heat (Reds)", colors=["#fdf3e1", "#f9cf8f", "#f39a4a", "#d9622b", "#a83a1f", "#5e1a10"]),
+    LUTData("Inferno", colors=["#000004", "#160b39", "#420a68", "#6a176e", "#932667", "#bc3754",
+                               "#dd513a", "#f37819", "#fca50a", "#f6d746", "#fcffa4"]),
     LUTData("Greyscale", (0.0, 0.0), (0.0, 0.0), (0.0, 1.0)),
     LUTData("Inv Greyscale", (0.0, 0.0), (0.0, 0.0), (1.0, 0.0)),
     LUTData("Red", (0.0, 0.0), (1.0, 1.0), (1.0, 1.0)),
     LUTData("Green", (0.333, 0.333), (1.0, 1.0), (1.0, 1.0)),
     LUTData("Blue", (0.666, 0.666), (1.0, 1.0), (1.0, 1.0)),
+    LUTData("Yellow", (0.167, 0.0), (1.0, 1.0), (1.0, 1.0)),
+    LUTData("Magenta", (0.833, 0.333), (1.0, 1.0), (1.0, 1.0)),
+    LUTData("Cyan", (0.5, 0.666), (1.0, 1.0), (1.0, 1.0)),
 ]
+# fmt: on
+
+LUT_TABLE_SIZE = 256
+
+
+def _hex_to_rgb(h: str):
+    h = h.lstrip("#")
+    return tuple(int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
 
 
 @dataclass
@@ -150,6 +176,8 @@ class ColorState:
     field: dict | None = None
     component: VectorComponent = VectorComponent.Magnitude
     preset: int = 0
+    # Remembered colormap index per field name (components share one entry)
+    field_presets: dict[str, int] = dc_field(default_factory=dict)
 
 
 def extend_3d(values):
@@ -407,7 +435,7 @@ def _count_inside(locator, points):
     return sum(1 for p in points if locator.FindCell(p.tolist()) >= 0)
 
 
-def compute_seed_points(surface_mesh, volume_mesh, n_requested):
+def compute_seed_points(surface_mesh, volume_mesh, n_requested, norm_ofs):
     """Build streamline seed points from the cells of a boundary surface.
 
     Seeds are placed at the cell centers of ``surface_mesh`` and pushed slightly
@@ -420,6 +448,7 @@ def compute_seed_points(surface_mesh, volume_mesh, n_requested):
         surface_mesh: vtkPolyData of the boundary patch used as seed source.
         volume_mesh: Volume mesh (e.g. tetrahedral) used for integration.
         n_requested: Desired number of seeds.
+        norm_ofs: Offset to move seeds into surface normal direction
 
     Returns:
         Tuple ``(polydata, n_used, n_available)`` where ``polydata`` is the seed
@@ -439,17 +468,19 @@ def compute_seed_points(surface_mesh, volume_mesh, n_requested):
         return None, 0, 0
 
     # Cell normals: orientation is intentionally left undetermined
-    nrm_filter = vtkPolyDataNormals()
-    nrm_filter.SetInputData(surface_mesh)
-    nrm_filter.ComputePointNormalsOff()
-    nrm_filter.ComputeCellNormalsOn()
-    nrm_filter.SplittingOff()
-    nrm_filter.ConsistencyOn()
-    nrm_filter.AutoOrientNormalsOff()  # meaningless for open patches
-    nrm_filter.Update()
+    nrm = None
+    if norm_ofs > 0:
+        nrm_filter = vtkPolyDataNormals()
+        nrm_filter.SetInputData(surface_mesh)
+        nrm_filter.ComputePointNormalsOff()
+        nrm_filter.ComputeCellNormalsOn()
+        nrm_filter.SplittingOff()
+        nrm_filter.ConsistencyOn()
+        nrm_filter.AutoOrientNormalsOff()  # meaningless for open patches
+        nrm_filter.Update()
 
-    cell_normals = nrm_filter.GetOutput().GetCellData().GetNormals()
-    nrm = vtk_to_numpy(cell_normals) if cell_normals is not None else None
+        cell_normals = nrm_filter.GetOutput().GetCellData().GetNormals()
+        nrm = vtk_to_numpy(cell_normals) if cell_normals is not None else None
 
     # Deterministic subsampling to the requested seed count
     n_target = min(int(n_requested), n_available)
@@ -468,7 +499,7 @@ def compute_seed_points(surface_mesh, volume_mesh, n_requested):
         # No normals available: fall back to the unshifted cell centers.
         seeds = pts
     else:
-        offset = _bbox_diagonal(volume_mesh) * STREAMLINE_SEED_OFFSET_FACTOR
+        offset = _bbox_diagonal(volume_mesh) * norm_ofs
         cand_neg = pts - nrm * offset  # against the normals
         cand_pos = pts + nrm * offset  # along the normals
 
@@ -526,15 +557,58 @@ def update_representation(actor, mode):
         property.EdgeVisibilityOn()
 
 
+def resolve_preset_index(name: str) -> int:
+    """Resolve a colormap name (case-insensitive) to its index in `lookup_tables`."""
+    for i, table in enumerate(lookup_tables):
+        if table.name.lower() == str(name).lower():
+            return i
+    valid = ", ".join(t.name for t in lookup_tables)
+    raise ValueError(f"Unknown colormap '{name}'. Available: {valid}")
+
+
 def apply_lut_preset(lut, preset):
     """Configure a lookup table from the preset table."""
     if lut is None:
         return
     table = lookup_tables[int(preset)]
-    lut.SetHueRange(*table.hue_range)
-    lut.SetSaturationRange(*table.saturation_range)
-    lut.SetValueRange(*table.value_range)
-    lut.Build()
+    lut.SetNumberOfTableValues(LUT_TABLE_SIZE)
+
+    if table.colors is None:
+        # HSV-based map: set the ranges and force the table to be regenerated.
+        # Without ForceBuild(), VTK keeps the entries previously written via
+        # SetTableValue() (from a multi-stop map) and ignores the new ranges.
+        lut.SetHueRange(*table.hue_range)
+        lut.SetSaturationRange(*table.saturation_range)
+        lut.SetValueRange(*table.value_range)
+        lut.SetAlphaRange(1.0, 1.0)
+        lut.SetRampToLinear()
+        lut.ForceBuild()
+        lut.Modified()
+        return
+
+    # Multi-stop map: sample a color transfer function into the table
+    ctf = vtkColorTransferFunction()
+    ctf.SetColorSpaceToRGB()  # or SetColorSpaceToLab() for perceptually smoother ramps
+    n = len(table.colors)
+    for i, c in enumerate(table.colors):
+        ctf.AddRGBPoint(i / (n - 1), *_hex_to_rgb(c))
+
+    lut.Build()  # initialize the table; must come before SetTableValue
+    for i in range(LUT_TABLE_SIZE):
+        r, g, b = ctf.GetColor(i / (LUT_TABLE_SIZE - 1))
+        lut.SetTableValue(i, r, g, b, 1.0)
+    lut.Modified()
+
+
+def _effective_range(rng, preset):
+    """Return the scalar range, made symmetric around 0 if the preset requires it."""
+    lo, hi = float(rng[0]), float(rng[1])
+    if lookup_tables[int(preset)].symmetric:
+        m = max(abs(lo), abs(hi))
+        if m == 0.0:
+            m = 1.0
+        return (-m, m)
+    return (lo, hi)
 
 
 def apply_color_state(mapper, state: ColorState, lut):
@@ -555,12 +629,14 @@ def apply_color_state(mapper, state: ColorState, lut):
     mapper.InterpolateScalarsBeforeMappingOn()
 
     if field["type"] == "scalar":
-        mapper.SetScalarRange(*field["range"])
+        mapper.SetScalarRange(*_effective_range(field["range"], state.preset))
         lut.SetVectorModeToComponent()
         lut.SetVectorComponent(0)
     else:
         comp = state.component
-        mapper.SetScalarRange(*field["component_ranges"][comp])
+        mapper.SetScalarRange(
+            *_effective_range(field["component_ranges"][comp], state.preset)
+        )
         if comp == VectorComponent.Magnitude:
             lut.SetVectorModeToMagnitude()
         else:
@@ -582,7 +658,11 @@ class MeshScene:
         self.geo_dim: int = 3
 
     def build(
-        self, qmesh: "qewton.geometries.MeshGeometry", scalar_fields, vector_fields
+        self,
+        qmesh: "qewton.geometries.MeshGeometry",
+        scalar_fields,
+        vector_fields,
+        color_presets: dict[str, str] | None = None,
     ):
         self.geo_dim = qmesh.variable.dim
         self._init_cube_axes()
@@ -590,9 +670,10 @@ class MeshScene:
         tet_mesh = create_mesh(qmesh.mesh.vertices, qmesh.mesh.cells, cell_type)
         self._init_scalar_fields(tet_mesh, scalar_fields)
         self._init_vector_fields(tet_mesh, vector_fields)
-        self.vtk_color_fields = self.vtk_scalar_fields + self.vtk_vector_fields
+        # self.vtk_color_fields = self.vtk_scalar_fields + self.vtk_vector_fields
+        self.vtk_color_fields = self.vtk_vector_fields + self.vtk_scalar_fields
         self._init_meshes(qmesh, tet_mesh)
-        self._init_colors()
+        self._init_colors(color_presets)
         self._init_clip_slice()
         self._init_streamlines()
         self._init_scalar_bar()
@@ -649,8 +730,8 @@ class MeshScene:
             surface_mapper.SetInputData(surface_mesh)
             surface_actor = vtkActor()
             surface_actor.SetMapper(surface_mapper)
-            colors = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
-            surface_actor.GetProperty().SetColor(*colors[i % 3])
+            colors = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 1.0)]
+            surface_actor.GetProperty().SetColor(*colors[i % 4])
             self.actors.append(surface_actor)
             self.vtk_meshes.append(
                 VtkItem(surf_name, surface_actor, surface_mapper, surface_mesh)
@@ -708,16 +789,32 @@ class MeshScene:
     # Colors
     # -------------------------------------------------------------------------
 
-    def _init_colors(self):
+    def _init_colors(self, color_presets: dict[str, str] | None = None):
         """One authoritative color state per mesh; mesh 0 drives derived actors."""
+        initial = {
+            name: resolve_preset_index(preset)
+            for name, preset in (color_presets or {}).items()
+        }
+        known = {f["value"] for f in self.vtk_color_fields}
+        unknown = set(initial) - known
+        if unknown:
+            raise ValueError(f"Unknown fields in color_presets: {sorted(unknown)}")
+
+        default_name = self.vtk_color_fields[0]["value"]
         self.color_states = [ColorState() for _ in self.vtk_meshes]
         for mesh_id, state in enumerate(self.color_states):
+            state.field_presets = dict(initial)
+            state.preset = state.field_presets.get(default_name, state.preset)
             apply_lut_preset(
                 self.vtk_meshes[mesh_id].mapper.GetLookupTable(), state.preset
             )
 
-    def set_color_field(self, mesh_id, field, component=None):
-        """Select the colored field (and vector component) of a mesh."""
+    def set_color_field(self, mesh_id, field, component=None) -> int:
+        """Select the colored field (and vector component) of a mesh.
+
+        If a colormap was remembered for this field, it is restored.
+        Returns the preset index that is active afterwards.
+        """
         state = self.color_states[mesh_id]
         state.field = field
         state.component = (
@@ -725,12 +822,21 @@ class MeshScene:
             if component is not None
             else VectorComponent.Magnitude
         )
+        remembered = state.field_presets.get(field["value"])
+        if remembered is not None and remembered != state.preset:
+            state.preset = remembered
+            apply_lut_preset(
+                self.vtk_meshes[mesh_id].mapper.GetLookupTable(), state.preset
+            )
         self._apply_colors(mesh_id)
+        return state.preset
 
     def set_color_preset(self, mesh_id, preset):
-        """Select the colormap preset of a mesh."""
+        """Select the colormap preset of a mesh and remember it for the current field."""
         state = self.color_states[mesh_id]
         state.preset = int(preset)
+        if state.field is not None:
+            state.field_presets[state.field["value"]] = state.preset
         apply_lut_preset(self.vtk_meshes[mesh_id].mapper.GetLookupTable(), state.preset)
         self._apply_colors(mesh_id)
 
@@ -798,8 +904,9 @@ class MeshScene:
         self.vtk_seed_surfaces = [
             {"text": mesh.name, "value": idx}
             for idx, mesh in enumerate(self.vtk_meshes)
-            if idx != 0  # Don't include volume mesh itself
+            if idx != 0  # Don't include volume mesh here
         ]
+        self.vtk_seed_surfaces.append({"text": "interior", "value": 0})
 
     def _build_streamlines(self):
         """Create Tracer/Mapper/Actor once upon first use."""
@@ -836,8 +943,9 @@ class MeshScene:
 
         # Compute seeds
         surface_mesh = self.vtk_meshes[surface_id].mesh
+        norm_ofs = STREAMLINE_SEED_OFFSET_FACTOR if surface_id > 0 else 0
         seed_pd, n_used, n_available = compute_seed_points(
-            surface_mesh, volume_mesh, n_requested
+            surface_mesh, volume_mesh, n_requested, norm_ofs
         )
 
         sl.seed_polydata = seed_pd
@@ -920,20 +1028,27 @@ class TrameApplication(TrameApp, RenderApplication):
         self.state.setdefault("active_ui", None)
         self.geo_dim = 3
 
-    @staticmethod
-    def create(figure):
-        """Builds a Trame app displaying `figure`"""
-        # TODO: implement sliders / callbacks
-        app = TrameApplication()
+    # Interface for Figure support, to be done later
+    # @staticmethod
+    # def create(figure):
+    #    """Builds a Trame app displaying `figure`"""
+    #    # TODO: implement sliders / callbacks
+    #    app = TrameApplication()
+    #
+    #    app._build_figure_ui(figure)
+    #    # _build_ui._register_callbacks(figure)
+    #    return app
 
-        app._build_figure_ui(figure)
-        # _build_ui._register_callbacks(figure)
-        return app
-
     @staticmethod
-    def createMesh(data_conf: qewton.DataConfiguration, data: np.ndarray):
+    def createMesh(
+        data_conf: qewton.DataConfiguration,
+        data: np.ndarray,
+        server=None,
+        title="Mesh",
+        color_presets: dict[str, str] | None = None,
+    ):
         """Builds a Trame app displaying `mesh`, colored by `scalar_fields` or `vector_fields`"""
-        app = TrameApplication()
+        app = TrameApplication(server)
 
         assert data_conf.geometry_axes
         mesh = data_conf.geometry_axes.geometry
@@ -941,7 +1056,7 @@ class TrameApplication(TrameApp, RenderApplication):
         assert app.geo_dim == 2 or app.geo_dim == 3
 
         scalar_fields, vector_fields = app._fields_from_data_conf(data_conf, data)
-        app._build_mesh_ui(mesh, scalar_fields, vector_fields)
+        app._build_mesh_ui(mesh, scalar_fields, vector_fields, title, color_presets)
         return app
 
     def _fields_from_data_conf(
@@ -989,21 +1104,22 @@ class TrameApplication(TrameApp, RenderApplication):
                 )
                 pfig.update(figure.draw())
 
-    def _build_mesh_ui(self, mesh, scalar_fields, vector_fields):
+    def _build_mesh_ui(
+        self, mesh, scalar_fields, vector_fields, title, color_presets=None
+    ):
         self._init_vtk()
-        self._init_mesh(mesh, scalar_fields, vector_fields)
+        self._init_mesh(mesh, scalar_fields, vector_fields, color_presets)
         sc = self.scene
 
-        with SinglePageWithDrawerLayout(
-            self.server, theme=("theme", "light"), hide_footer=True
-        ) as self.ui:
+        with SinglePageWithDrawerLayout(self.server, theme=("theme", "light")) as self.ui:
+            # with SinglePageLayout(self.server, theme=("theme", "light")) as self.ui:
             self.state.vtk_field_types = {
                 f["value"]: f["type"] for f in sc.vtk_color_fields
             }
 
             self._hide_kitware_link()
-            title = "Mesh"  # mesh.title if mesh.title else "Mesh"
-            self.ui.title.set_text("Qewton VTK Viewer: " + title)
+            # title = "Mesh"  # mesh.title if mesh.title else "Mesh"
+            self.ui.title.set_text("Qewton Scene Viewer: " + title)
             self.state.trame__title = "Qewton"
 
             with self.ui.toolbar:
@@ -1012,8 +1128,9 @@ class TrameApplication(TrameApp, RenderApplication):
                 v3.VDivider(vertical=True, classes="mx-2")
                 self.standard_buttons()
 
-            with self.ui.footer as footer:
-                v3.VLabel("Qewton Viewer")
+            # with self.ui.footer as footer:
+            #    v3.VLabel("Qewton Viewer")
+            self.ui.footer.hide()
 
             with self.ui.content:
                 # content components
@@ -1040,9 +1157,11 @@ class TrameApplication(TrameApp, RenderApplication):
                         m.name,
                         i,
                         show_color=vol_mesh,
-                        show_streamlines=vol_mesh,
+                        show_streamlines=True,  # vol_mesh,
                         show_slice=(vol_mesh and self.geo_dim == 3),
                     )
+
+        self.actives_change([1])
 
     def _init_vtk(self):
         self.renderer, self.renderWindow = init_renderer()
@@ -1070,10 +1189,14 @@ class TrameApplication(TrameApp, RenderApplication):
         self.state.slice_nz = 1.0
 
     def _init_mesh(
-        self, qmesh: "qewton.geometries.MeshGeometry", scalar_fields, vector_fields
+        self,
+        qmesh: "qewton.geometries.MeshGeometry",
+        scalar_fields,
+        vector_fields,
+        color_presets,
     ):
         self.scene = MeshScene()
-        self.scene.build(qmesh, scalar_fields, vector_fields)
+        self.scene.build(qmesh, scalar_fields, vector_fields, color_presets)
         self.scene.cubeAxes.SetCamera(self.renderer.GetActiveCamera())
         self._init_streamlines_state()
         self._init_clip_slice_state()
@@ -1126,7 +1249,12 @@ class TrameApplication(TrameApp, RenderApplication):
     def update_mesh_color_array(
         self, mesh_id, mesh_color_field, mesh_color_component=None, **_
     ):
-        self.scene.set_color_field(mesh_id, mesh_color_field, mesh_color_component)
+        preset = self.scene.set_color_field(
+            mesh_id, mesh_color_field, mesh_color_component
+        )
+        # Reflect a restored colormap in the dropdown. The resulting preset
+        # callback is idempotent (same index, same field).
+        self.state[f"mesh_color_preset_{mesh_id + 1}"] = preset
         self.ctrl.view_update()
 
     @change(
@@ -1274,6 +1402,7 @@ class TrameApplication(TrameApp, RenderApplication):
             pipeline.append(p)
         trame.GitTree(
             sources=("pipeline", pipeline),
+            actives=("actives", ["1"]),
             actives_change=(self.actives_change, "[$event]"),
             visibility_change=(self.visibility_change, "[$event]"),
         )
@@ -1363,7 +1492,10 @@ class TrameApplication(TrameApp, RenderApplication):
                         # Color Map
                         v3.VSelect(
                             label="Colormap",
-                            v_model=(f"mesh_color_preset_{ui_id}", 0),
+                            v_model=(
+                                f"mesh_color_preset_{ui_id}",
+                                self.scene.color_states[mesh_id].preset,
+                            ),
                             items=(
                                 "colormaps",
                                 [
