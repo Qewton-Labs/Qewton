@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from qewton.analyzers.analyze import analyze
 from qewton.analyzers.measurements import Measurement, MemorySplit, PeakMemory, Timing, Trace, UnitValues
 from qewton.analyzers.report import Environment, ResourceReport
+from qewton.constraints.base import ConstraintObjective
+from qewton.graphs.nodes import Node
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.training_controllers import TrainerState
@@ -43,7 +45,7 @@ class MeasuringCallback(Callback):
         self._phase = -1
         self._compilations = 0
         self._first_step = True
-        self._values = UnitValues((), None, None)
+        self._values = UnitValues()
 
     @abstractmethod
     def new_measurement(self) -> Measurement:
@@ -75,7 +77,8 @@ class MeasuringCallback(Callback):
         compilations = state.current_optimization_phase.compilations
         compiled = self._first_step or compilations != self._compilations
         self._compilations, self._first_step = compilations, False
-        self._values = UnitValues.of(state.losses[EvaluationPhase.TRAIN])
+        # a tuple: the trainer refills the dict of losses in place
+        self._values = UnitValues(tuple(state.losses[EvaluationPhase.TRAIN].values()))
         self._measurement.unit_ended(self._values, compiled)
 
     def on_optimization_phases_end(self, state: TrainerState) -> None:
@@ -181,21 +184,21 @@ class MemorySplitCallback(MeasuringCallback):
     def __init__(self, units: int = 1, skip: int = 1, label: str = "", priority: int = 0) -> None:
         super().__init__(label, priority)
         self.units, self.skip = units, skip
-        self._parameters: int | None = None
-        self._optimizer_state: int | None = None
 
     def new_measurement(self) -> MemorySplit:
         return MemorySplit(self.units, self.skip)
 
     def on_optimization_phases_end(self, state: TrainerState) -> None:
-        super().on_optimization_phases_end(state)
         phase = state.current_optimization_phase
         backend = phase.optimizer.backend
-        self._parameters = sum(backend.memory_consumption(value) for value in phase.parameters.values())
-        self._optimizer_state = backend.optim.state_size(phase.optimizer_obj)
+        self._measurement.resident(
+            sum(backend.memory_consumption(value) for value in phase.parameters.values()),
+            backend.optim.state_size(phase.optimizer_obj),
+        )
+        super().on_optimization_phases_end(state)
 
     def info(self, measurement: MemorySplit) -> dict[str, Any]:
-        split = measurement.split(self._parameters, self._optimizer_state)
+        split = measurement.split()
         last = split[-1] if split else {}
         mib = lambda key: None if last.get(key) is None else last[key] / MIB  # noqa: E731
         return {
@@ -205,6 +208,37 @@ class MemorySplitCallback(MeasuringCallback):
             "Held by nodes [MiB]": mib("nodes"),
             "Working memory [MiB]": mib("working"),
         }
+
+
+class ModelParameterSizeCallback(Callback):
+    """Writes the size of the parameters of nodes to `callback_info` at
+    the start of the training, as ``"Parameter size [MB]"`` (or KB, GB),
+    to be minimized in a tuning.
+
+    Args:
+        parameter_nodes: The nodes whose parameters are counted.
+        memory_format: The unit of the size.
+        priority: As for :class:`~qewton.optim.trainer.callbacks.base_callback.Callback`.
+    """
+
+    def __init__(
+        self,
+        parameter_nodes: list[Node],
+        memory_format: Literal["KB", "MB", "GB"] = "MB",
+        priority: int = 0,
+    ) -> None:
+        self.parameter_nodes = parameter_nodes
+        self.memory_key = f"Parameter size [{memory_format}]"
+        self.memory_scale = 1024 ** {"KB": 1, "MB": 2, "GB": 3}[memory_format]
+        super().__init__(priority)
+
+    def add_callback_info_to_state(self, state: TrainerState) -> None:
+        state.callback_info[self.memory_key] = 0
+        state.callback_objectives[self.memory_key] = ConstraintObjective.MINIMIZE
+
+    def on_training_start(self, state: TrainerState) -> None:
+        total_size = sum(node.memory_consumption for node in self.parameter_nodes)
+        state.callback_info[self.memory_key] = round(total_size / self.memory_scale, 2)
 
 
 class EvaluationTimeCallback(Callback):

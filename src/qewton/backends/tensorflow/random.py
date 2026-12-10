@@ -105,7 +105,9 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
 
     @staticmethod
     def _fold_data(n: int):
-        return tf.constant(n, tf.int64)
+        # on the host: an int64 copied to the GPU waits until its queue drains
+        with tf.device("/CPU:0"):
+            return tf.constant(n, tf.int64)
 
     @staticmethod
     @contextlib.contextmanager

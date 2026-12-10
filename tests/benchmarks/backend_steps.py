@@ -15,11 +15,13 @@ on the GPU). The native steps are in `native_steps.py`.
 Variants per backend: Qewton (`GraphBasedTrainer`, Adam, the data in a
 DataLoader), Qewton compiled (`compile=True`), native, and for torch
 native with `torch.compile` of the model. Each measurement runs in its own
-process on one GPU: `warmup` steps, then the mean of `steps` steps,
-synchronized at both ends, and the peak device memory of the process
-(MB, as the backend's allocator counts it; data on the device included);
-for Qewton also the seconds of the first step, compiling included. Float32 matrix products in full precision
-unless `--tf32`.
+process on one GPU and is taken by `qewton.analyzers` (Qewton: its
+training callbacks, native: `analyze`): after `warmup` steps, the median
+time per step of windows of `WINDOW` steps (waiting for the device at the
+end of each), the peak device memory after the first step (MB, as the
+backend's allocator counts it; data on the device included) and the
+seconds of the windows that compiled. Float32 matrix products in full
+precision unless `--tf32`.
 
     python tests/benchmarks/backend_steps.py                 # all, as a table
     python tests/benchmarks/backend_steps.py --cases pinn mlp --backends jax
@@ -30,7 +32,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 import warnings
 from pathlib import Path
 
@@ -46,6 +47,8 @@ CASES = {
 }
 BACKENDS = ["torch", "jax", "tensorflow"]
 VARIANTS = ["qewton", "qewton-compiled", "native", "native-compiled"]
+#: Steps per timed window: the analyzer waits for the device at its end.
+WINDOW = 10
 
 
 # region Qewton side
@@ -93,7 +96,8 @@ def _qewton_case(case: str, sizes: dict, backend, device):
         data = qewton.DataLoader(qewton.ArrayLikeDataSet(
             [tensor((n, 64)), tensor((n, 1))],
             [config(n, qewton.FeatureAxes(X)), config(n, qewton.FeatureAxes(U))]), batch_size=batch)
-        model = qewton.FCN(in_neurons=X, hidden_neurons=1024, out_neurons=U, n_hidden_layers=6)
+        model = qewton.FCN(in_neurons=X, hidden_neurons=1024, out_neurons=U, n_hidden_layers=6,
+                           activation=qewton.bb.ReLU)
         return supervised(model, data, [data.get_output_port(X)], data.get_output_port(U))
     if case in ("fno", "cnn"):
         channels, grid = (1 if case == "fno" else 3), sizes["grid"]
@@ -159,84 +163,78 @@ def _qewton_case(case: str, sizes: dict, backend, device):
     raise ValueError(f"Unknown case {case!r}.")
 
 
-#: The seconds of the first step of a Qewton training (compiling included).
-FIRST_STEP: dict = {}
-
-
-def _time_qewton(case: str, backend_name: str, compiled: bool, warmup: int, steps: int) -> float:
+def qewton_trainer(case: str, backend_name: str, compiled: bool, steps: int, callbacks: list):
+    """The Qewton training of a case on the first GPU: `steps` Adam steps
+    with `callbacks`."""
     import qewton
-    from qewton.optim.trainer.callbacks.base_callback import Callback
 
     backend = qewton.backends.backend_named(backend_name)
     qewton.backends.set_seed(0)
     device = qewton.cuda(0)
-
-    def sync():
-        backend.to_numpy(backend.build_tensor([1.0], qewton.Float32, device) * 2.0)
-
-    class Timer(Callback):
-        def on_optimization_phases_start(self, state):
-            self.begin = time.perf_counter()
-
-        def on_train_step_end(self, state):
-            if state.iteration == 1:
-                sync()
-                FIRST_STEP["s"] = time.perf_counter() - self.begin
-            if state.iteration == warmup:
-                sync()
-                self.start = time.perf_counter()
-
-        def on_training_end(self, state):
-            sync()
-            self.seconds = (time.perf_counter() - self.start) / steps
-
     with qewton.backends.use_backend(backend):
         graph, constraint = _qewton_case(case, CASES[case], backend, device)
-    timer = Timer()
-    phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(backend=backend), 1e-3, warmup + steps)
-    trainer = qewton.optim.GraphBasedTrainer([phase], [graph], [constraint], callbacks=[timer], device=device,
-                                             enable_logging=False, compile=compiled,
-                                             save_path=str(Path(os.environ.get("TMPDIR", "/tmp")) / "qewton_bench"))
-    trainer.run(show_progress=False)
-    return timer.seconds
+    phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(backend=backend), 1e-3, steps)
+    return qewton.optim.GraphBasedTrainer([phase], [graph], [constraint], callbacks=callbacks, device=device,
+                                          enable_logging=False, compile=compiled,
+                                          save_path=str(Path(os.environ.get("TMPDIR", "/tmp")) / "qewton_bench"))
 
 
 # endregion
 
 
-def _time_native(case: str, backend_name: str, compiled: bool, warmup: int, steps: int) -> float:
+def _measure_qewton(case: str, backend_name: str, compiled: bool, warmup: int, steps: int) -> dict:
+    """Time per step (median of windows of `WINDOW` steps without compiling),
+    peak memory (`PeakMemory` after the first step) and compile time of a
+    Qewton training, measured by the analyzer's callbacks."""
+    from qewton.analyzers import MemoryCallback, PeakMemory, ResourceReport, Timing, TrainingTimeCallback
+
+    timing, memory = TrainingTimeCallback(window=WINDOW), MemoryCallback()
+    qewton_trainer(case, backend_name, compiled, warmup + steps, [timing, memory]).run(show_progress=False)
+    report = ResourceReport.joined([timing.report, memory.report])
+    return _result(report.table(Timing), report.table(PeakMemory), backend_name)
+
+
+def _measure_native(case: str, backend_name: str, compiled: bool, warmup: int, steps: int) -> dict:
+    """As `_measure_qewton`, for the native step, measured by `analyze`."""
     import qewton
     from native_steps import BUILDERS
 
+    from qewton.analyzers import PeakMemory, Timing, analyze
+
     # the backend's process settings (precision, memory growth) hold for native code too
     qewton.backends.backend_named(backend_name)
-
-    sizes = dict(CASES[case])
-    step, sync = BUILDERS[backend_name]()[case.removesuffix("-host")](**sizes, compiled=compiled)
-    for _ in range(warmup):
-        step()
-    sync()
-    start = time.perf_counter()
-    for _ in range(steps):
-        step()
-    sync()
-    return (time.perf_counter() - start) / steps
+    step, _ = BUILDERS[backend_name]()[case.removesuffix("-host")](**CASES[case], compiled=compiled)
+    report = analyze(step, [Timing(window=WINDOW), PeakMemory()], warmup=warmup, units=steps)
+    return _result(report.table(Timing), report.table(PeakMemory), backend_name)
 
 
-def _peak_memory_mb(backend_name: str) -> float:
+def _result(timing, peaks, backend_name: str) -> dict:
+    """ms per step, MB at the peak (where the backend cannot reset its
+    peak and it did not rise, the peak of the process, `since_start`),
+    seconds of the compile windows."""
+    measured = timing[~timing.compile]
+    peak = peaks.peak_bytes.iloc[0]
+    since_start = peak is None or peak != peak
+    return {"ms": float(measured.seconds_per_unit.median()) * 1e3,
+            "mb": (_process_peak_bytes(backend_name) if since_start else peak) / 2**20,
+            "since_start": bool(since_start),
+            "s": float((timing.seconds_per_unit * timing.units)[timing.compile].sum())}
+
+
+def _process_peak_bytes(backend_name: str) -> float:
     """The peak device memory of this process so far, as the backend's
     allocator counts it."""
     if backend_name == "torch":
         import torch
 
-        return torch.cuda.max_memory_allocated() / 2**20
+        return torch.cuda.max_memory_allocated()
     if backend_name == "jax":
         import jax
 
-        return jax.devices()[0].memory_stats()["peak_bytes_in_use"] / 2**20
+        return jax.devices()[0].memory_stats()["peak_bytes_in_use"]
     import tensorflow as tf
 
-    return tf.config.experimental.get_memory_info("GPU:0")["peak"] / 2**20
+    return tf.config.experimental.get_memory_info("GPU:0")["peak"]
 
 
 def _measure(args) -> None:
@@ -246,10 +244,9 @@ def _measure(args) -> None:
     if args.tf32:
         qewton.backends.set_float32_precision(qewton.backends.Float32Precision.TF32)
     compiled = args.variant.endswith("-compiled")
-    timing = _time_qewton if args.variant.startswith("qewton") else _time_native
+    measure = _measure_qewton if args.variant.startswith("qewton") else _measure_native
     try:
-        seconds = timing(args.case, args.backend, compiled, args.warmup, args.steps)
-        print(json.dumps({"ms": seconds * 1e3, "mb": _peak_memory_mb(args.backend), **FIRST_STEP}))
+        print(json.dumps(measure(args.case, args.backend, compiled, args.warmup, args.steps)))
     except NotImplementedError as error:
         print(json.dumps({"skipped": str(error)}))
 
@@ -300,10 +297,13 @@ def main() -> None:
             cells = []
             for variant in VARIANTS:
                 value = row.get(variant)
-                cells.append("-" if value is None else f"{value['ms']:.2f} | {value['mb']:.0f}" if "ms" in value
+                cells.append("-" if value is None
+                             else f"{value['ms']:.2f} | {value['mb']:.0f}{'*' if value['since_start'] else ''}"
+                             if "ms" in value
                              else "skipped" if "skipped" in value else "error")
             print(f"{case:10} {backend:11}" + "".join(f"{c:>17}" for c in cells), flush=True)
-    print("first step of Qewton (s, compiling included):")
+    print("* peak of the whole process (the backend cannot reset its peak and it did not rise after compiling)")
+    print("windows with compiling (s):")
     for key, row in results.items():
         firsts = [f"{v} {row[v]['s']:.1f}" for v in VARIANTS if "s" in row.get(v, {})]
         if firsts:

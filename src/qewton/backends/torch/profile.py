@@ -100,7 +100,8 @@ class TorchTrace(DeviceTrace):
             if not _marks_recording(scope):  # recording marks only serve the attribution
                 events.append(Event("host", False, e.name(), seconds(e.start_ns()), seconds(e.end_ns()),
                                     (Attribution(_unmarked(path)),)))
-        launches = {e.correlation_id(): e for e in host if e.activity_type() == "cuda_runtime"}
+        # kernels launched through the runtime (cudaLaunchKernel) or the driver (cuLaunchKernel, e.g. cutlass)
+        launches = {e.correlation_id(): e for e in host if e.activity_type() in ("cuda_runtime", "cuda_driver")}
         forward = _forward_paths(host, scopes, seconds)
         backward = _backward_functions(host, seconds)
         kernels = []

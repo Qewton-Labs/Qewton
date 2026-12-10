@@ -79,7 +79,7 @@ def sweep(
         ResourceReport: A table per measurement with a row group per size.
     """
     _check_run(measurements, warmup, units)
-    last = UnitValues((), None, None)
+    last = UnitValues()
     stopped = None
     for value in sizes:
         try:
@@ -93,7 +93,7 @@ def sweep(
             stopped = {size: value, "reason": "out of memory"}
             break
     return ResourceReport(
-        label, Environment.of(last.backend, last.device), _tables(measurements), accuracy, stopped
+        label, Environment.of(last.backend, last.device), _tables(measurements), accuracy, stopped, size
     )
 
 
@@ -114,12 +114,12 @@ def _measure_group(
     group; the values of the last unit."""
     for measurement in measurements:
         measurement.start_group(group)
-    values = UnitValues((), None, None)
+    values = UnitValues()
     for index in range(warmup + units):
         compile = index < warmup
         for measurement in measurements:
             measurement.unit_started()
-        values = UnitValues.of(f())
+        values = UnitValues(f())
         for measurement in measurements:
             measurement.unit_ended(values, compile)
     for measurement in measurements:

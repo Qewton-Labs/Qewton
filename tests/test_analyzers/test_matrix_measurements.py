@@ -115,7 +115,7 @@ def test_misuse_raises(backend):
     with pytest.raises(ValueError, match="one measurement of each kind"):
         analyze(f, [Timing(), Timing()], units=1)
     with pytest.raises(ValueError, match="several backends"):
-        UnitValues.of([backend.build_tensor(np.ones(2)), torch.ones(2), np.ones(2)])
+        UnitValues([backend.build_tensor(np.ones(2)), torch.ones(2), np.ones(2)]).backend
 
 
 def test_a_unit_without_backend_values_is_timed_on_the_host():

@@ -55,7 +55,7 @@ def tf_places_on_the_gpu(backend, device) -> bool:
     return backend.__name__ == "TensorflowBackend" and device == cpu and torch.cuda.is_available()
 
 
-def _trainer(backend, device, compile, optimizer, callbacks, tmp_path, enable_logging=False, lr=0.01):
+def _trainer(backend, device, compile, optimizer, callbacks, tmp_path, enable_logging=False, lr=0.01, steps=STEPS):
     """A data-driven FCN; `optimizer` is a name of `OPTIMIZERS` or an
     optimizer class."""
     backend.random.set_seed(0)
@@ -72,7 +72,7 @@ def _trainer(backend, device, compile, optimizer, callbacks, tmp_path, enable_lo
         graph.connect(loader.output_ports[0], model.input_ports[0])
         graph.connect(model.output_ports[0], constraint.input_1)
         graph.connect(loader.output_ports[1], constraint.input_2)
-    phases = [OptimizationPhase(optimizer=OPTIMIZERS.get(optimizer, optimizer)(backend=backend), lr=lr, max_iterations=STEPS)
+    phases = [OptimizationPhase(optimizer=OPTIMIZERS.get(optimizer, optimizer)(backend=backend), lr=lr, max_iterations=steps)
               for _ in range(PHASES)]
     return GraphBasedTrainer(phases, [graph], [constraint], callbacks=callbacks, device=device,
                              save_path=str(tmp_path), enable_logging=enable_logging, compile=compile), model

@@ -199,11 +199,11 @@ class Trainer:
 
     def _callback_scope(self, callback: Callback):
         """The scope a callback runs in during a training step, labeled by
-        its class and its place among the callbacks (``TraceCallback#0``;
-        a profiler would read a bare class name as an op type)."""
+        its class and its place among the callbacks (``TraceCallback#0``),
+        which tells callbacks of one class apart."""
         backend = self.train_state.current_optimization_phase.optimizer.backend
         label = f"{type(callback).__name__}#{self.callbacks.index(callback)}"
-        return backend.profile.scope(Scope(Component.CALLBACK, label))
+        return backend.profile.host_scope(Scope(Component.CALLBACK, label))
 
     def on_optimization_phases_end(self):
         """Notify callbacks that the current optimization phase has finished."""

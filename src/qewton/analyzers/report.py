@@ -67,6 +67,11 @@ class Environment(Serializable):
             deterministic=deterministic(),
         )
 
+    def hardware(self) -> dict[str, str | None]:
+        """The host's processor and the device's model (or the device, e.g.
+        ``"CPU()"``): measurements on other hardware are not comparable."""
+        return {"host": self.host, "device": self.libraries.get("device", self.device)}
+
     def describe(self) -> dict[str, Any]:
         """The environment as one flat mapping, e.g. for a table."""
         return {
@@ -107,6 +112,8 @@ class ResourceReport(Serializable):
         stopped: Why a sweep ended before its last size, with the size it
             ended at, e.g. ``{"size": 4096, "reason": "out of memory"}``;
             None if it ran every size.
+        size: The column of the size in the tables of a sweep (e.g.
+            ``"batch_size"``); None for another run.
     """
 
     def __init__(
@@ -116,12 +123,33 @@ class ResourceReport(Serializable):
         tables: dict[str, list[dict[str, Any]]],
         accuracy: float | None = None,
         stopped: dict[str, Any] | None = None,
+        size: str | None = None,
     ) -> None:
         self.label = label
         self.environment = environment
         self.tables = tables
         self.accuracy = accuracy
         self.stopped = stopped
+        self.size = size
+
+    @classmethod
+    def joined(cls, reports: list[ResourceReport], label: str = "") -> ResourceReport:
+        """One report of the reports of one run, e.g. of the callbacks of a
+        training (each measures one quantity and has its own report).
+
+        Raises:
+            ValueError: If the reports ran in different environments or
+                hold the table of one measurement twice.
+        """
+        environments = {tuple(sorted(r.environment.describe().items(), key=str)) for r in reports}
+        if len(environments) > 1:
+            raise ValueError("The reports ran in different environments; they are not of one run.")
+        names = [name for report in reports for name in report.tables]
+        if len(set(names)) < len(names):
+            raise ValueError(f"The reports hold a measurement twice: {sorted(names)}.")
+        first = reports[0]
+        tables = {name: rows for report in reports for name, rows in report.tables.items()}
+        return cls(label, first.environment, tables, first.accuracy, first.stopped, first.size)
 
     def table(self, measurement: type) -> pd.DataFrame:
         """The rows of `measurement` (a `Measurement` class, e.g. `Timing`).

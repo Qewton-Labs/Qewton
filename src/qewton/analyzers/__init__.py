@@ -7,11 +7,14 @@ from qewton.analyzers.callbacks import (
     MeasuringCallback,
     MemoryCallback,
     MemorySplitCallback,
+    ModelParameterSizeCallback,
     TraceCallback,
     TrainingTimeCallback,
 )
 from qewton.analyzers.measurements import Measurement, MemorySplit, PeakMemory, Timing, Trace, UnitValues
 from qewton.analyzers.report import Environment, ResourceReport
+from qewton.analyzers.resource_analyzer import ResourceAnalyzer
+from qewton.analyzers.tuning_analyzer import TuningAnalyzer
 
 __all__ = [
     "Environment",
@@ -19,14 +22,17 @@ __all__ = [
     "MeasuringCallback",
     "MemoryCallback",
     "MemorySplitCallback",
+    "ModelParameterSizeCallback",
     "TraceCallback",
     "TrainingTimeCallback",
     "Measurement",
     "MemorySplit",
     "PeakMemory",
+    "ResourceAnalyzer",
     "ResourceReport",
     "Timing",
     "Trace",
+    "TuningAnalyzer",
     "UnitValues",
     "analyze",
     "sweep",

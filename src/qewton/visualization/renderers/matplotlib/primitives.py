@@ -347,17 +347,22 @@ class MarkerArtist(MatplotlibArtist):
 
 
 class BarArtist(MatplotlibArtist):
-    """Draws a BarResult as ``bar``: bars 0.8 of the smallest spacing wide."""
+    """Draws a BarResult as ``bar`` (``barh`` for horizontal bars) from its
+    start: bars 0.8 of the smallest spacing of their places wide."""
 
     @classmethod
     def draw_into(cls, axes, result, theme) -> list:
         """See :meth:`MatplotlibArtist.draw_into`."""
-        x, heights = result.positions.T
-        spacing = np.diff(np.unique(x))
+        x, y = result.positions.T
+        places, ends = (y, x) if result.horizontal else (x, y)
+        start = np.zeros(len(places)) if result.start is None else result.start
+        spacing = np.diff(np.unique(places))
         width = 0.8 * (spacing.min() if spacing.size else 1.0)
-        bars = axes.bar(
-            x, heights, width=width, color=_colors(result, theme), alpha=result.opacity
-        )
+        style = dict(color=_colors(result, theme), alpha=result.opacity)
+        if result.horizontal:
+            bars = axes.barh(places, ends - start, height=width, left=start, **style)
+        else:
+            bars = axes.bar(places, ends - start, width=width, bottom=start, **style)
         return list(bars.patches)
 
 

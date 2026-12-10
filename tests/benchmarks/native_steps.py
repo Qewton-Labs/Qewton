@@ -3,7 +3,9 @@ way each library runs best: torch eager (and `torch.compile` of the
 model), JAX one jitted step, TensorFlow one `tf.function` with XLA.
 
 Each builder takes the case's sizes and returns `(step, sync)`: `step()`
-runs one Adam step on the GPU, `sync()` waits until the GPU is done. The
+runs one Adam step on the GPU and returns values it computed (the loss, or
+the new parameters in JAX) to wait for, `sync()` waits until the GPU is
+done. The
 models do the work of the Qewton models of `backend_steps.py`:
 
 - `pinn`: FCN 2→64×3→1 (tanh), loss mean((Δu + 1)²) on new uniform points
@@ -69,8 +71,10 @@ def torch_builders():
 
         def step():
             optimizer.zero_grad(set_to_none=True)
-            loss_of(run).backward()
+            loss = loss_of(run)
+            loss.backward()
             optimizer.step()
+            return loss.detach()
 
         return step, sync
 
@@ -239,6 +243,7 @@ def jax_builders():
 
         def step():
             state["params"], state["opt"], state["key"] = jitted(state["params"], state["opt"], state["key"])
+            return jax.tree_util.tree_leaves(state["params"])
 
         return step, sync_of(state)
 
@@ -389,6 +394,7 @@ def tensorflow_builders():
             with tf.GradientTape() as tape:
                 value = loss(params, *inputs)
             optimizer.apply_gradients(zip(tape.gradient(value, variables), variables))
+            return value
 
         step = tf.function(run, jit_compile=True)
 

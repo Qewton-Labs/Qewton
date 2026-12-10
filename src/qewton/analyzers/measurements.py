@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import time
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from qewton.backends import registered_backends
@@ -15,49 +15,63 @@ from qewton.backends.profile import Component, DeviceTrace, Event, MemoryRecordi
 from qewton.config.devices import Device, cpu
 
 
-@dataclass(frozen=True)
 class UnitValues:
     """The backend values a unit of a run computed (a training step's
     losses, the result of a call), to wait for them and to know the
     backend and device the unit ran on.
 
+    The values are looked up in the result when first asked for, so a
+    unit whose values no measurement needs costs no host time.
+
     Args:
-        values: The values, all of one backend.
-        backend: Their backend, or None if the unit returned none.
-        device: The device they are on: a GPU if one of them is on it,
-            else the CPU; None without values.
+        result: What the unit computed; its backend values are found also
+            inside lists, tuples and dicts, other items (e.g. Python
+            numbers) are left out.
     """
 
-    values: tuple
-    backend: type | None
-    device: Device | None
+    def __init__(self, result: Any = ()) -> None:
+        self._result = result
 
-    @classmethod
-    def of(cls, result: Any) -> UnitValues:
-        """The backend values in `result`, also inside lists, tuples and
-        dicts; other items (e.g. Python numbers) are left out.
+    @property
+    def values(self) -> tuple:
+        """The backend values, all of one backend.
 
         Raises:
             ValueError: If the values are of several backends or on
-                several GPUs.
+                several GPUs (also `backend` and `device`).
         """
-        found = list(_values_in(result))
-        backends = {backend for _, backend in found}
-        if len(backends) > 1:
-            names = ", ".join(sorted(backend.__name__ for backend in backends))
-            raise ValueError(f"A unit computed values of several backends ({names}); measure one backend per run.")
-        if not found:
-            return cls((), None, None)
-        (backend,) = backends
-        devices = {backend.device_of(value) for value, _ in found} - {cpu}
-        if len(devices) > 1:
-            raise ValueError(f"A unit computed values on several devices ({devices}); measure one device per run.")
-        return cls(tuple(value for value, _ in found), backend, devices.pop() if devices else cpu)
+        return self._found[0]
+
+    @property
+    def backend(self) -> type | None:
+        """The backend of the values, None if the unit computed none."""
+        return self._found[1]
+
+    @property
+    def device(self) -> Device | None:
+        """The device of the values: a GPU if one of them is on it, else
+        the CPU; None without values."""
+        return self._found[2]
 
     def wait(self) -> None:
         """Returns once the values are computed (see `ProfileBackend.wait`)."""
         if self.backend is not None:
             self.backend.profile.wait(list(self.values))
+
+    @functools.cached_property
+    def _found(self) -> tuple[tuple, type | None, Device | None]:
+        found = list(_values_in(self._result))
+        backends = {backend for _, backend in found}
+        if len(backends) > 1:
+            names = ", ".join(sorted(backend.__name__ for backend in backends))
+            raise ValueError(f"A unit computed values of several backends ({names}); measure one backend per run.")
+        if not found:
+            return (), None, None
+        (backend,) = backends
+        devices = {backend.device_of(value) for value, _ in found} - {cpu}
+        if len(devices) > 1:
+            raise ValueError(f"A unit computed values on several devices ({devices}); measure one device per run.")
+        return tuple(value for value, _ in found), backend, devices.pop() if devices else cpu
 
 
 def _values_in(result: Any):
@@ -91,6 +105,14 @@ class Measurement(ABC):
 
     #: The name of its table in a report.
     name: ClassVar[str]
+    #: The columns of its rows after those naming the group.
+    columns: ClassVar[tuple[str, ...]]
+
+    @classmethod
+    def group_columns(cls, table) -> list[str]:
+        """The columns of a table of the measurement that name its group
+        (e.g. ``phase``, a size), in their order."""
+        return [column for column in table.columns if column not in cls.columns]
 
     def __init__(self) -> None:
         #: The measured rows: the columns naming the group, then those of
@@ -139,6 +161,7 @@ class Timing(Measurement):
     """
 
     name = "timing"
+    columns = ("units", "seconds_per_unit", "compile", "traced")
 
     def __init__(self, window: int = 10) -> None:
         if window < 1:
@@ -207,11 +230,12 @@ class PeakMemory(Measurement):
     """
 
     name = "peak_memory"
+    columns = ("device", "in_use_bytes", "peak_bytes")
 
     def __init__(self) -> None:
         super().__init__()
         self._group: dict[str, Any] = {}
-        self._last = UnitValues((), None, None)
+        self._last = UnitValues()
         self._before: MemoryStats | None = None
         self._reset = False
         self._compiled = False
@@ -291,6 +315,8 @@ class Trace(Measurement):
     """
 
     name = "trace"
+    columns = ("unit", "lane", "on_device", "name", "start", "end", "component", "label", "path", "backward",
+               "shared", "compile")
 
     def __init__(self, units: int = 3, skip: int = 1) -> None:
         if units < 1 or skip < 1:
@@ -299,7 +325,7 @@ class Trace(Measurement):
         self.units, self.skip = units, skip
         self._group: dict[str, Any] = {}
         self._ended = 0
-        self._last = UnitValues((), None, None)
+        self._last = UnitValues()
         self._trace: DeviceTrace | None = None
         self._scope: AbstractContextManager | None = None
         self._compiled: list[bool] = []
@@ -387,23 +413,30 @@ class Trace(Measurement):
         busy = span = 0.0
         groups: dict[tuple, list[dict[str, Any]]] = {}
         for row in self.rows:
-            groups.setdefault(tuple((k, row[k]) for k in row if k not in _TRACE_COLUMNS), []).append(row)
+            groups.setdefault(tuple((k, row[k]) for k in row if k not in self.columns), []).append(row)
         for rows in groups.values():
-            kernels = sorted({(r["lane"], r["name"], r["start"], r["end"]) for r in rows if r["on_device"]},
-                             key=lambda kernel: kernel[2])
-            if not kernels:
-                continue
-            units = [r for r in rows if not r["on_device"] and r["path"] == ""]
-            start = min(r["start"] for r in units + rows)
-            end = max(r["end"] for r in units + rows)
-            span += end - start
-            covered, last = 0.0, start
-            for _, _, kernel_start, kernel_end in kernels:
-                covered += max(0.0, kernel_end - max(kernel_start, last))
-                last = max(last, kernel_end)
-            busy += covered
+            group_busy, group_span = self.busy_time(rows)
+            busy, span = busy + group_busy, span + group_span
         return busy / span if span > 0 else None
 
+    @staticmethod
+    def busy_time(rows: list[Mapping[str, Any]]) -> tuple[float, float]:
+        """The seconds the device computes in the rows of one group
+        (overlapping kernels counted once) and the span of its units, from
+        the first unit starting on the host to the last unit or kernel
+        ending; (0, 0) without kernels."""
+        kernels = sorted({(r["lane"], r["name"], r["start"], r["end"]) for r in rows if r["on_device"]},
+                         key=lambda kernel: kernel[2])
+        if not kernels:
+            return 0.0, 0.0
+        units = [r for r in rows if not r["on_device"] and r["path"] == ""]
+        start = min(r["start"] for r in units + rows)
+        end = max(r["end"] for r in units + rows)
+        covered, last = 0.0, start
+        for _, _, kernel_start, kernel_end in kernels:
+            covered += max(0.0, kernel_end - max(kernel_start, last))
+            last = max(last, kernel_end)
+        return covered, end - start
 
 
 class MemorySplit(Measurement):
@@ -423,13 +456,19 @@ class MemorySplit(Measurement):
     The recording starts once `skip` units of the group ended (they
     compile and build the optimizer state); the next `units` that do not
     compile are reported (a compile unit runs the scopes of what it
-    traces). Rows: ``unit``, ``path`` (the scopes, ``/``-separated;
-    ``""`` for the unit itself), ``component`` and ``label`` (of the
-    innermost scope), ``in_use_bytes`` (when it started), ``held_bytes``
-    (in use when it ended, minus when it started; below zero where the
-    scope freed more than it kept), ``peak_bytes`` (of the unit, in its
-    row; None where not known: a backend that cannot reset its peak, JAX,
-    knows it only if it rose).
+    traces).
+
+    Rows, per unit and scope: ``unit``, ``path`` (the scopes,
+    ``/``-separated; ``""`` for the unit itself), ``component`` and
+    ``label`` (of the innermost scope), ``in_use_bytes`` (when it
+    started), ``held_bytes`` (in use when it ended, minus when it started;
+    below zero where the scope freed more than it kept). The row of the
+    unit also has its parts (None in the rows of scopes):
+    ``peak_bytes`` (None where not known: a backend that cannot reset its
+    peak, JAX, knows it only if it rose), ``data_bytes`` and
+    ``nodes_bytes`` (held by the outermost data and node scopes),
+    ``parameters_bytes`` and ``optimizer_state_bytes`` (where given,
+    :meth:`resident`).
 
     Args:
         units: Units reported per group.
@@ -438,6 +477,8 @@ class MemorySplit(Measurement):
     """
 
     name = "memory_split"
+    columns = ("unit", "path", "component", "label", "in_use_bytes", "held_bytes", "peak_bytes", "data_bytes",
+               "nodes_bytes", "parameters_bytes", "optimizer_state_bytes")
 
     def __init__(self, units: int = 1, skip: int = 1) -> None:
         if units < 1 or skip < 1:
@@ -446,15 +487,16 @@ class MemorySplit(Measurement):
         self.units, self.skip = units, skip
         self._group: dict[str, Any] = {}
         self._ended = self._reported = 0
-        self._last = UnitValues((), None, None)
+        self._last = UnitValues()
         self._recording: MemoryRecording | None = None
         self._before: MemoryStats | None = None
         self._reset = False
-        self._held: list[dict[str, Any]] = []
+        self._group_units: list[dict[str, Any]] = []
 
     def start_group(self, group: dict[str, Any]) -> None:
         self._group = group
         self._ended = self._reported = 0
+        self._group_units = []
 
     def unit_started(self) -> None:
         backend, device = self._last.backend, self._last.device
@@ -482,26 +524,28 @@ class MemorySplit(Measurement):
         values.wait()
         after = values.backend.profile.memory(values.device)
         known = self._reset or after.peak > self._before.peak
+        entries = [(tuple(s for s in e.path if s.component is not Component.UNIT), e) for e in recording.entries
+                   if e.after is not None]
+        entries = [(path, entry) for path, entry in entries if path]
+        outermost = [(path, entry) for path, entry in entries
+                     if path[-1].component in _NODES and not any(s.component in _NODES for s in path[:-1])]
         row = self._group | {
             "unit": unit, "path": "", "component": None, "label": None,
             "in_use_bytes": self._before.in_use, "held_bytes": after.in_use - self._before.in_use,
             "peak_bytes": after.peak if known else None,
+            "data_bytes": sum(e.after - e.before for path, e in outermost if path[-1].component is Component.DATA),
+            "nodes_bytes": sum(e.after - e.before for path, e in outermost if path[-1].component is not Component.DATA),
+            "parameters_bytes": None, "optimizer_state_bytes": None,
         }
         self.rows.append(row)
-        entries = [(tuple(s for s in e.path if s.component is not Component.UNIT), e) for e in recording.entries]
+        self._group_units.append(row)
         for path, entry in entries:
-            if path and entry.after is not None:
-                self.rows.append(self._group | {
-                    "unit": unit, "path": "/".join(scope.text for scope in path),
-                    "component": path[-1].component.value, "label": path[-1].label,
-                    "in_use_bytes": entry.before, "held_bytes": entry.after - entry.before, "peak_bytes": None,
-                })
-        outermost = [(path, entry) for path, entry in entries if path and entry.after is not None
-                     and path[-1].component in _NODES and not any(s.component in _NODES for s in path[:-1])]
-        data = sum(e.after - e.before for path, e in outermost if path[-1].component is Component.DATA)
-        nodes = sum(e.after - e.before for path, e in outermost if path[-1].component is not Component.DATA)
-        self._held.append(row | {"data": data, "nodes": nodes})
-        components = {path[-1].component for path, _ in entries if path}
+            self.rows.append(self._group | dict.fromkeys(self.columns) | {
+                "unit": unit, "path": "/".join(scope.text for scope in path),
+                "component": path[-1].component.value, "label": path[-1].label,
+                "in_use_bytes": entry.before, "held_bytes": entry.after - entry.before,
+            })
+        components = {path[-1].component for path, _ in entries}
         if Component.STEP in components and not components & (_NODES - {Component.DATA}):
             warnings.warn(
                 f"{values.backend.__name__} ran the nodes of the step compiled: its memory is split by node only "
@@ -513,48 +557,54 @@ class MemorySplit(Measurement):
     def end_group(self, values: UnitValues) -> None:
         self._last = values
 
-    def split(self, parameters: int | None = None, optimizer_state: int | None = None) -> list[dict[str, Any]]:
-        """The parts of the memory per reported unit (bytes): ``resident``
+    def resident(self, parameters: int | None, optimizer_state: int | None) -> None:
+        """Notes the bytes of the parameter values and of the optimizer
+        state in the units of the group running now (they are known to the
+        trainer, not to the measurement)."""
+        for row in self._group_units:
+            row["parameters_bytes"], row["optimizer_state_bytes"] = parameters, optimizer_state
+
+    @staticmethod
+    def parts(unit: Mapping[str, Any]) -> dict[str, int | None]:
+        """The parts of the memory of a unit (its row; bytes): ``resident``
         (in use when it started: the parameters, the optimizer state and
         what else stays; ``other_resident`` without the parameters and the
-        optimizer state, if given), ``data`` and ``nodes`` (held by the
+        optimizer state, where known), ``data`` and ``nodes`` (held by the
         outermost data and node scopes when they ended), ``working`` (the
         rest of the peak: gradients and intermediate values; None where
-        the peak is not known).
+        the peak is not known; below zero where the unit freed what was
+        resident, e.g. torch's last gradients)."""
+        resident, peak = unit["in_use_bytes"], _known(unit["peak_bytes"])
+        parameters, state = _known(unit["parameters_bytes"]), _known(unit["optimizer_state_bytes"])
+        known = [b for b in (parameters, state) if b is not None]
+        data, nodes = unit["data_bytes"], unit["nodes_bytes"]
+        return {
+            "resident": resident,
+            "parameters": parameters,
+            "optimizer_state": state,
+            "other_resident": resident - sum(known) if known else None,
+            "data": data,
+            "nodes": nodes,
+            "working": None if peak is None else peak - resident - data - nodes,
+        }
 
-        Args:
-            parameters: The bytes of the parameter values, if known.
-            optimizer_state: The bytes of the optimizer state, if known.
-        """
-        found = []
-        for unit in self._held:
-            group = {k: unit[k] for k in unit if k not in _MEMORY_SPLIT_COLUMNS + ("data", "nodes")}
-            resident, peak = unit["in_use_bytes"], unit["peak_bytes"]
-            known = [b for b in (parameters, optimizer_state) if b is not None]
-            found.append(group | {
-                "unit": unit["unit"],
-                "resident": resident,
-                "parameters": parameters,
-                "optimizer_state": optimizer_state,
-                "other_resident": resident - sum(known) if known else None,
-                "data": unit["data"],
-                "nodes": unit["nodes"],
-                "working": None if peak is None else peak - resident - unit["data"] - unit["nodes"],
-            })
-        return found
+    def split(self) -> list[dict[str, Any]]:
+        """The parts of the memory (:meth:`parts`) of each reported unit,
+        with the columns naming its group and ``unit``."""
+        return [{k: v for k, v in row.items() if k not in self.columns} | {"unit": row["unit"]} | self.parts(row)
+                for row in self.rows if row["path"] == ""]
+
+
+def _known(value: Any) -> Any:
+    """`value`, None for a missing one (None or NaN, as in a table read
+    back)."""
+    return None if value is None or value != value else value
 
 
 #: The components of the scopes a memory split is told apart by: nodes and
 #: data.
 _NODES = {Component.FORWARD, Component.CONSTRAINT, Component.DERIVATIVE, Component.DATA}
 
-#: The columns of a `MemorySplit` row beyond those naming its group.
-_MEMORY_SPLIT_COLUMNS = ("unit", "path", "component", "label", "in_use_bytes", "held_bytes", "peak_bytes")
-
-
-#: The columns of a `Trace` row beyond those naming its group.
-_TRACE_COLUMNS = ("unit", "lane", "on_device", "name", "start", "end", "component", "label", "path",
-                  "backward", "shared", "compile")
 
 
 def _in_unit(path: tuple[Scope, ...]) -> tuple[int | None, tuple[Scope, ...]]:

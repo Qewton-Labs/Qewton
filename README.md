@@ -36,7 +36,7 @@ pip install "qewton[torch,gmsh]"
 | `plotly`      | plotly, kaleido, shapely                   | the Plotly renderer and static image export              |
 | `dash`        | dash, plotly                               | interactive figures as a web app (`DashApplication`)     |
 | `widgets`     | ipywidgets, ipympl                         | interactive figures in Jupyter (`WidgetApplication`)     |
-| `tuning`      | optuna, pandas                             | `OptunaTuner` and `TuningAnalyzer`                       |
+| `tuning`      | optuna, pandas                             | `OptunaTuner` and `qewton.analyzers`                     |
 | `tensorboard` | tensorboard                                | `TensorboardLogger` (together with `torch`)              |
 | `hdf5`        | h5py                                       | `HDF5DataSet`                                            |
 | `all`         | all of the above                           |                                                          |

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import bisect
 from abc import ABC, abstractmethod
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import ClassVar
@@ -281,6 +281,15 @@ class ProfileBackend(Backend[TensorType], protocol=True):
         named = cls._scope(scope)
         recording = MemoryRecording.running
         return named if recording is None else recording.around(scope, named)
+
+    @classmethod
+    def host_scope(cls, scope: Scope) -> AbstractContextManager:
+        """`scope` around work that only runs on the host and is never
+        compiled (e.g. a callback): it names the work while a trace or a
+        `MemoryRecording` runs and costs nothing otherwise."""
+        if DeviceTrace.open == 0 and MemoryRecording.running is None:
+            return nullcontext()
+        return cls.scope(scope)
 
     @staticmethod
     @abstractmethod

@@ -42,9 +42,9 @@ backend scope (D3). It holds no measurement and does nothing else for it.
 
 | Module | Content |
 |---|---|
-| `measurements.py` | `Measurement` (ABC), `Timing`, `PeakMemory`, `Trace`, `Component` |
+| `measurements.py` | `UnitValues`, `Measurement` (ABC), `Timing`, `PeakMemory`, `Trace`, `MemorySplit` |
 | `analyze.py` | `analyze`, `sweep` |
-| `callbacks.py` | `TrainingTimeCallback`, `MemoryCallback`, `TraceCallback`, `EvaluationTimeCallback`, `ModelParameterSizeCallback` (moved) |
+| `callbacks.py` | `MeasuringCallback`, `TrainingTimeCallback`, `MemoryCallback`, `TraceCallback`, `MemorySplitCallback`, `EvaluationTimeCallback`, `ModelParameterSizeCallback` (moved) |
 | `report.py` | `ResourceReport` (`Serializable`), `Environment` |
 | `resource_analyzer.py` | `ResourceAnalyzer` |
 | `tuning_analyzer.py` | `TuningAnalyzer` (moved from `optim/tuner/results/analyzer.py`) |
@@ -113,7 +113,9 @@ the gradient is not inside `OPTIMIZER`.
 Outside a trace, a scope costs nothing in compiled steps (JAX, TF: only
 names at trace time; torch CUDA graphs: no Python at all) and little in
 eager ones (torch: no-op without trace; JAX/TF: an annotation without a
-running profiler). T3 checks it.
+running profiler, ~2 µs). Callbacks run on the host only and never in a
+compiled function: their scopes (`ProfileBackend.host_scope`) are opened
+only while a trace or a `MemoryRecording` runs. T3 checks it.
 
 ### D4 Attribution (R4)
 
@@ -196,7 +198,8 @@ without objective), and the `TuningAnalyzer` weighs them with the losses.
 accuracy=None) -> ResourceReport`: calls `f()` `warmup` times (compile
 units), then `units` times; the backend values in the result of each
 call (`UnitValues`: also inside lists, tuples, dicts; of one backend and
-one GPU) are waited for where a measurement needs it. An evaluation is
+one GPU; looked up only when a measurement needs them) are waited for
+where a measurement needs it. An evaluation is
 `lambda: graph.run(compiled=True)`, a native step or a classical solver
 likewise; no wrapper type.
 
@@ -209,41 +212,52 @@ runs out of device memory is recorded and ends the sweep.
 
 `ResourceReport`: the result table of each measurement (pandas), the
 `Environment` (from `profile.environment` plus Qewton settings: backend,
-dtype, precision, compiled, determinism), `label`, `accuracy`, `size`
-per row in a sweep.
+dtype, precision, compiled, determinism), `label`, `accuracy`; a sweep
+names its size column (`size`) and where it stopped (`stopped`).
 
 | Measurement | Table |
 |---|---|
-| `Timing` | per window: group columns (phase or size), `units`, `seconds_per_unit`, `compile` |
+| `Timing` | per window: group columns (phase or size), `units`, `seconds_per_unit`, `compile`, `traced` |
 | `PeakMemory` | per phase or size: `device`, `in_use_bytes`, `peak_bytes` (None where unknown) |
-| `MemorySplit` | per unit and scope: `unit`, `path`, `component`, `label`, `in_use_bytes` (at its start), `held_bytes` (after minus before), `peak_bytes` (unit row). `split(parameters, optimizer_state)`: resident (in use at the start), data and nodes (held by the outermost data and node scopes), working (rest of the peak; below zero where the step frees what was resident, e.g. torch's last gradients). Units that compile are not reported: their scopes are those of the tracing |
+| `MemorySplit` | per unit and scope: `unit`, `path`, `component`, `label`, `in_use_bytes` (at its start), `held_bytes` (after minus before); the unit row also `peak_bytes`, `data_bytes`, `nodes_bytes`, `parameters_bytes`, `optimizer_state_bytes` (noted by the callback, `resident`), so a report holds the whole split. `parts(unit row)`: resident (in use at the start), data and nodes (held by the outermost data and node scopes), working (rest of the peak; below zero where the step frees what was resident, e.g. torch's last gradients). Units that compile are not reported: their scopes are those of the tracing |
 | `Trace` | per event and attribution: `unit`, `lane`, `on_device`, `name`, `start`, `end`, `component`, `label` (innermost scope), `path`, `backward`, `shared`, `compile` |
 
-`Serializable` (CSV tables + JSON), round trip tested;
-`export_trace(path)` writes the trace event format (JSON, standard library only); viewers such as ui.perfetto.dev or `chrome://tracing` open it in a browser, nothing is installed.
+`Serializable` (`qewton.save`/`load`), round trip tested;
+`ResourceAnalyzer.export_trace(path)` writes the trace event format (JSON, standard library only); viewers such as ui.perfetto.dev or `chrome://tracing` open it in a browser, nothing is installed.
 
 ### D8 Analyzer (R5, R7, R8)
 
-`ResourceAnalyzer(reports)` or a directory; tables are pandas, plots are
-the existing classes of `qewton.visualization` in a `Figure`, as in
-`TuningAnalyzer`:
+`ResourceAnalyzer(reports)` (labels unique), `ResourceAnalyzer.load(*paths)`
+and `save(path)` (`qewton.save` of the list of reports); tables are pandas
+with a row per report (`report`) and group, plots are the table plots of
+`qewton.visualization` in a `Figure`, as in `TuningAnalyzer`. Each table is
+computed per report and then stacked: reports differ in their group
+columns (`phase`, a size, none). Each measurement names its own columns
+(`Measurement.columns`); the others name the group.
 
 | Method | Output |
 |---|---|
-| `summary()` | table per report and phase/size |
-| `components()` | table: time per component and node, host/device |
-| `components_plot()` | `BarPlot` per component |
-| `variants()` | table: variants, frequency, duration |
-| `timeline_plot(variant)` | lanes host/device with intervals and idle gaps (Q4) |
-| `memory()`, `memory_plot()` | table; `BarPlot` of the split |
-| `sweep_plot(column)` | `TableLine`: time, time per sample, throughput or peak over size, one line per report |
-| `compare(a, b)` | table: difference per component and memory part |
-| `tradeoff_plot()` | `TableScatter`: time over accuracy, Pareto front highlighted |
+| `table(measurement)` | the rows of a measurement of all reports |
+| `filter(**columns)` | reports with the rows of given values (`phase`, `unit`, `report`, a size, `variant`) |
+| `summary()` | per report and group: median time per unit, compile time, peak (`PeakMemory`), device busy share, accuracy |
+| `variants()` | per report and group: variants, units, share, median time, compile, scope sequence |
+| `components(variant)`, `components_plot` | time per unit per component and node: host time exclusive (outside inner scopes; `unit` outside every scope), so the parts add up to the unit; device time of the attributed kernels; `TableBar` per component |
+| `timeline(variant)`, `timeline_plot` | the typical unit of a variant (median host time): host lanes per scope depth (`host 0` the unit), device streams, device idle times as lane `idle`; `TableBar` from start to end |
+| `export_trace(path)` | trace event JSON (a process per report and group, a thread per lane) |
+| `memory()`, `memory_plot()` | peak of the real run and per recorded unit the parts (`MemorySplit.parts`); stacked `TableBar` |
+| `sweep()`, `sweep_plot(column)` | per sweep report (`ResourceReport.size` names the size column) and size: time per unit, per sample, throughput, peak; `TableLine`, a line per report |
+| `compare(a, b)` | per component and node (host, device seconds) and memory part: a, b, difference |
+| `tradeoff()`, `tradeoff_plot()` | time over accuracy with `on_front` (Pareto); `TableScatter` |
 
-Reports from different environments give a warning (`logging`) in
-`compare`, `sweep_plot`, `tradeoff_plot`. Variants: the sequence of
-scope paths of a unit's host intervals; the timeline of a variant is the
-median per interval.
+`compare`, `sweep`, `tradeoff` warn (`logging`) when the reports ran on
+different hardware (`Environment.hardware`: host processor, device
+model); other backends on the same hardware are comparable. Variants:
+units with the same sequence of host scope paths and compile flag,
+numbered by frequency. The timeline shows one real unit rather than a
+median per interval: its intervals stay consistent with each other.
+A unit of a training holds the hooks of the callbacks before the
+measuring callback in the list (it starts and ends in that callback's
+hooks).
 
 ## Changes per module
 
@@ -255,7 +269,7 @@ median per interval.
 | `data/dataloaders` | scope in `step_inputs` |
 | `optim/tuner` | `TuningAnalyzer` moved to `analyzers` (hard cut) |
 | `optim/trainer/callbacks` | `ModelParameterSizeCallback` moved to `analyzers` (hard cut) |
-| `visualization` | `BarResult`/`BarPlot`: a start per bar, horizontal (Q4) |
+| `visualization` | `TableBar` (a bar per row from a start column, horizontal); `BarResult` with `start`, `horizontal` (Q4) |
 | benchmarks | native and Qewton cases through `analyze` |
 
 ## Order of work
@@ -267,8 +281,8 @@ median per interval.
 | A2 | ~~`TrainingTimeCallback`, `MemoryCallback`, `EvaluationTimeCallback`; tuner records them~~: done 2026-12-09, `StepFunction.compilations`, `OptimizationPhase.compilations`; `tests/test_analyzers/test_matrix_training_callbacks.py`. |
 | A3 | ~~`scope`, `trace`; scopes in the shared code; `Trace`, `TraceCallback`; attribution~~: done 2026-12-09, `tests/test_analyzers/test_matrix_trace.py` (T1). Variants, timeline and trace export (T4) moved to A5: they evaluate `Trace` rows. |
 | A4 | ~~Memory split in eager runs. T5 split~~: done 2026-12-09, `MemoryRecording`, `MemorySplit`, `MemorySplitCallback`, `OptimBackend.state_size`; `tests/test_analyzers/test_matrix_memory_split.py`. The compiled peak against the backend's statistics (T5) is `PeakMemory` (A1). |
-| A5 | `ResourceAnalyzer` (with variants, timeline, `export_trace` from `Trace` rows); `BarResult`/`BarPlot` start per bar; move `TuningAnalyzer`, `ModelParameterSizeCallback`. T4, T6. |
-| A6 | Overhead benchmark T3; backend benchmarks on `analyze`; acceptance: W17 gaps explained. |
+| A5 | ~~`ResourceAnalyzer` (with variants, timeline, `export_trace` from `Trace` rows); bars with a start; move `TuningAnalyzer`, `ModelParameterSizeCallback`. T4, T6~~: done 2026-12-10, `tests/test_analyzers/test_matrix_resource_analyzer.py`, `TableBar` in `tests/test_visualization/test_matrix_tables.py`. |
+| A6 | ~~Overhead benchmark T3; backend benchmarks on `analyze`; acceptance: W17 gaps explained~~: done 2026-12-10. T3 (`tests/benchmarks/analyzer_overhead.py`, median of 3): summary level 0.0–0.7 % on steps of 2 ms and more, 2.2–2.6 % on the smallest (JAX deeponet 0.64 ms, JAX/TF pinn, TF deeponet): 10–25 µs per step (two callbacks, the wait closing each window; spread between runs ±1 %). Made cheaper on the way: `UnitValues` looks its values up lazily, callback scopes only while recording (D3). `backend_steps.py` measures through `TrainingTimeCallback`/`MemoryCallback` and `analyze`; `step_reports.py` saves reports with `Trace` per case. Gaps and fixes: backends SPEC findings (A6), open in W17i, W17j. Found in the analyzer: torch kernels launched through the driver (cutlass, Triton) were dropped from traces (`test_trace_keeps_kernels_launched_through_the_driver`). |
 
 Tests are matrices: measurement × backend × compiled × unit kind
 (training step, function), implausible combinations listed with reason.
@@ -280,4 +294,4 @@ Tests are matrices: measurement × backend × compiled × unit kind
 | Q1 | ~~TF XPlane reading~~: TF's own `xplane_pb2` (D2). |
 | Q2 | ~~JAX peak memory~~: per-phase peaks only where they rise (D2). |
 | Q3 | ~~Window of `Timing`~~: fixed 100 units, adjustable. |
-| Q4 | ~~Timeline plot~~: `BarResult`/`BarPlot` generalized by a start per bar, horizontal (A5). |
+| Q4 | ~~Timeline plot~~: a new table plot `TableBar` (start column, horizontal); `BarPlot` (data plots) unchanged (A5). |

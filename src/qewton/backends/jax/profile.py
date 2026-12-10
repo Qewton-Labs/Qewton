@@ -97,10 +97,18 @@ class JaxTrace(DeviceTrace):
         for e in spans:
             process = processes.get(e["pid"], "")
             lane = e["tid"] if process.startswith("/host") else threads.get((e["pid"], e["tid"]), str(e["tid"]))
-            span = Span(lane, e["name"], (e["ts"] - origin) * 1e-6, (e["ts"] + e["dur"] - origin) * 1e-6,
+            span = Span(lane, _name_of(e), (e["ts"] - origin) * 1e-6, (e["ts"] + e["dur"] - origin) * 1e-6,
                         e.get("args", {}))
             (host if process.startswith("/host") else device).append(span)
         return events_of(host, device, self.programs)
+
+
+def _name_of(event: dict) -> str:
+    """The name of a trace event; for a scope its whole text: jaxlib
+    splits an annotation ``a:b`` whose ``b`` is a plain word into the name
+    ``b`` and the ``long_name`` ``a:b``."""
+    long_name = event.get("args", {}).get("long_name")
+    return long_name if long_name is not None and Scope.parse(long_name) is not None else event["name"]
 
 
 class _Named:

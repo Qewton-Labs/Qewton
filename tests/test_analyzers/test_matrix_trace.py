@@ -16,7 +16,8 @@ function is traced with `analyze`. Expected:
   where the backend records it (`BACKWARD`);
 - `device_busy` is a share in (0, 1] on a GPU, None on the CPU;
 - a function call is a unit with its kernels on a GPU; NumPy has host
-  scopes only;
+  scopes only; a torch kernel launched through the CUDA driver (a Triton
+  kernel of `torch.compile`) is in its unit too;
 - the trace starts after the skipped units; a run too short reports
   nothing;
 - `Timing` marks the windows a trace ran in and leaves them out of its
@@ -40,6 +41,7 @@ from backend_registry import BACKEND_PARAMS, DL_BACKEND_PARAMS
 from test_matrix_training_callbacks import PHASES, _trainer, tf_places_on_the_gpu
 
 from qewton.analyzers import Timing, Trace, TraceCallback, TrainingTimeCallback, analyze
+from qewton.backends import backend_named
 from qewton.config import dtypes as qd
 from qewton.config.devices import cpu, cuda
 
@@ -152,6 +154,20 @@ def check_function(backend, device) -> None:
         return
     assert not kernels.empty and set(kernels.unit) == set(range(UNITS))
     assert 0 < trace.device_busy() <= 1
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_trace_keeps_kernels_launched_through_the_driver():
+    in_own_process(check_driver_launch, backend_named("torch"))
+
+
+def check_driver_launch(backend) -> None:
+    x = torch.ones(1000, device="cuda")
+    f = torch.compile(lambda: torch.sin(x) * 2 + 1)
+    report = analyze(f, [Trace(units=UNITS)], units=3)
+    rows = report.table(Trace)
+    kernels = rows[rows.on_device & rows.name.str.startswith("triton")]
+    assert set(kernels.unit) == set(range(UNITS))
 
 
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
