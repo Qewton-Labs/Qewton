@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import statistics
 import time
 import warnings
 from abc import ABC, abstractmethod
@@ -10,7 +11,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from typing import Any, ClassVar
 
-from qewton.backends import registered_backends
+from qewton.backends import backend_of
 from qewton.backends.profile import Component, DeviceTrace, Event, MemoryRecording, MemoryStats, Scope
 from qewton.config.devices import Device, cpu
 
@@ -82,10 +83,9 @@ def _values_in(result: Any):
         for item in result:
             yield from _values_in(item)
         return
-    for backend in registered_backends():
-        if isinstance(result, backend.default_dtype):
-            yield result, backend
-            return
+    backend = backend_of(result)
+    if backend is not None:
+        yield result, backend
 
 
 class Measurement(ABC):
@@ -196,11 +196,8 @@ class Timing(Measurement):
     def median_seconds(self) -> float | None:
         """The median time per unit over the windows without compile unit
         and without trace; None if there are none."""
-        measured = sorted(row["seconds_per_unit"] for row in self.rows if not row["compile"] and not row["traced"])
-        if not measured:
-            return None
-        middle = len(measured) // 2
-        return measured[middle] if len(measured) % 2 else (measured[middle - 1] + measured[middle]) / 2
+        measured = [row["seconds_per_unit"] for row in self.rows if not row["compile"] and not row["traced"]]
+        return statistics.median(measured) if measured else None
 
     def compile_seconds(self) -> float:
         """The time of the windows with a compile unit."""
@@ -574,8 +571,8 @@ class MemorySplit(Measurement):
         rest of the peak: gradients and intermediate values; None where
         the peak is not known; below zero where the unit freed what was
         resident, e.g. torch's last gradients)."""
-        resident, peak = unit["in_use_bytes"], _known(unit["peak_bytes"])
-        parameters, state = _known(unit["parameters_bytes"]), _known(unit["optimizer_state_bytes"])
+        resident, peak = unit["in_use_bytes"], known_value(unit["peak_bytes"])
+        parameters, state = known_value(unit["parameters_bytes"]), known_value(unit["optimizer_state_bytes"])
         known = [b for b in (parameters, state) if b is not None]
         data, nodes = unit["data_bytes"], unit["nodes_bytes"]
         return {
@@ -595,7 +592,7 @@ class MemorySplit(Measurement):
                 for row in self.rows if row["path"] == ""]
 
 
-def _known(value: Any) -> Any:
+def known_value(value: Any) -> Any:
     """`value`, None for a missing one (None or NaN, as in a table read
     back)."""
     return None if value is None or value != value else value
@@ -604,7 +601,6 @@ def _known(value: Any) -> Any:
 #: The components of the scopes a memory split is told apart by: nodes and
 #: data.
 _NODES = {Component.FORWARD, Component.CONSTRAINT, Component.DERIVATIVE, Component.DATA}
-
 
 
 def _in_unit(path: tuple[Scope, ...]) -> tuple[int | None, tuple[Scope, ...]]:

@@ -7,7 +7,7 @@ import tensorflow as tf
 from tensorflow.compiler.xla.service import hlo_pb2
 from tensorflow.tsl.profiler.protobuf import xplane_pb2
 
-from qewton.backends.profile import DeviceTrace, Event, MemoryStats, ProfileBackend, Scope
+from qewton.backends.profile import DeviceTrace, Event, MemoryStats, NamedScope, ProfileBackend, Scope
 from qewton.backends.xla_profile import Instruction, Span, XlaProgram, events_of
 from qewton.config.devices import CUDA, Device
 
@@ -128,28 +128,6 @@ def _programs(plane) -> dict[str, XlaProgram]:
     return programs
 
 
-class _Named:
-    """A profiler annotation on the host and, while a `tf.function` is
-    traced, a name scope (in the op names of the graph and the XLA
-    program). The name scope is a stack restored on exit, so it is left
-    out eagerly, where it names nothing: there a scope may end out of
-    order (a unit opened in one callback hook, closed in another)."""
-
-    def __init__(self, scope: Scope) -> None:
-        self._annotation = tf.profiler.experimental.Trace(scope.text)
-        self._names = tf.name_scope(ScopeNames.name(scope)) if tf.inside_function() else None
-
-    def __enter__(self) -> None:
-        if self._names is not None:
-            self._names.__enter__()
-        self._annotation.__enter__()
-
-    def __exit__(self, *exc) -> None:
-        self._annotation.__exit__(*exc)
-        if self._names is not None:
-            self._names.__exit__(*exc)
-
-
 class TensorflowProfileBackend(ProfileBackend[tf.Tensor]):
     """Memory is that of TensorFlow's GPU allocator. A scope is a profiler
     annotation (on the host) and, while tracing, a `tf.name_scope` (names
@@ -176,7 +154,9 @@ class TensorflowProfileBackend(ProfileBackend[tf.Tensor]):
 
     @staticmethod
     def _scope(scope: Scope) -> contextlib.AbstractContextManager:
-        return _Named(scope)
+        # a name scope while a `tf.function` is traced
+        names = tf.name_scope(ScopeNames.name(scope)) if tf.inside_function() else None
+        return NamedScope(tf.profiler.experimental.Trace(scope.text), names)
 
     @staticmethod
     def trace(device: Device) -> TensorflowTrace:

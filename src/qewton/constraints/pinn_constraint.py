@@ -25,6 +25,13 @@ from qewton.constraints.base import Constraint
 from qewton.backends.selection import backend_or_in_use
 
 
+class AutogradResidual(FunctionWrappingNode):
+    """The residual of a `PINNConstraint` that is not tracked: a function that
+    differentiates its inputs with the library's autograd itself."""
+
+    properties = frozenset({NodeProperty.DIFFERENTIATES_INPUTS})
+
+
 class PINNConstraint(Constraint, GraphNode):
     """Physics-informed constraint defined by a residual function.
 
@@ -103,11 +110,8 @@ class PINNConstraint(Constraint, GraphNode):
             self.residual_node = residual
         else:
             assert callable(residual)
-            node_cls = FromFunctionNode if track_residual else FunctionWrappingNode
+            node_cls = FromFunctionNode if track_residual else AutogradResidual
             self.residual_node = node_cls(residual, backend=backend)
-            if not track_residual:
-                # the residual uses the library's autograd on its inputs
-                self.residual_node.properties = frozenset({NodeProperty.DIFFERENTIATES_INPUTS})
 
             sig = inspect.signature(residual).parameters.values()
             for var, p in zip(sig, self.residual_node.input_ports):

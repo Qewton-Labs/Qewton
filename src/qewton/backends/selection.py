@@ -146,6 +146,27 @@ def registered_backends() -> list[type[ComputingBackend]]:
     return list(_registered)
 
 
+def backend_of(value: Any) -> type[ComputingBackend] | None:
+    """The imported backend whose tensors `value` is one of, else None."""
+    for backend in _registered:
+        if isinstance(value, backend.default_dtype):
+            return backend
+    return None
+
+
+def resolve_backend(value: Any) -> type[ComputingBackend]:
+    """The imported backend whose tensors `value` is one of. Callers that
+    know their backend (e.g. of a node or geometry) use it instead.
+
+    Raises:
+        ValueError: If `value` is a tensor of no imported backend.
+    """
+    backend = backend_of(value)
+    if backend is None:
+        raise ValueError(f"No known backend recognizes tensors of type {type(value).__name__!r}.")
+    return backend
+
+
 def set_float32_precision(precision: Float32Precision) -> None:
     """Computes float32 matrix products and convolutions of every backend in
     `precision`; `Float32Precision.FULL` until set."""

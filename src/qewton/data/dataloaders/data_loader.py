@@ -1,6 +1,6 @@
 """The DataLoader: batches, shuffles and splits a DataSet for the graph."""
 
-from typing import Any
+from typing import Any, NamedTuple
 import math
 import numpy as np
 
@@ -55,7 +55,7 @@ class DataLoader(DataNode[TensorType]):
             the Test split when `test_data_set` is given. Defaults to
             (1.0, 0.0, 0.0).
         shuffle_data (bool | CategoricalHyperparameter, optional): Whether
-            to shuffle the indices at the start of an epoch.. Defaults to True.
+            to shuffle the indices at the start of an epoch. Defaults to True.
         shuffle_seed (int | None, optional): Seed of the order of the
             samples. None (default) draws it from the backend's generator
             when the loader is created, so `set_seed` determines it.
@@ -182,7 +182,7 @@ class DataLoader(DataNode[TensorType]):
             return shuffle_seed
         if backend is None:
             return int(np.random.SeedSequence().generate_state(1)[0])
-        return int(backend.to_numpy(backend.random.randint(0, 2**31 - 1)))
+        return backend.random.seed()
 
     def _set_permutation(self):
         """Resets the data permutation based on shuffling settings."""
@@ -274,19 +274,30 @@ class DataLoader(DataNode[TensorType]):
         last = self._last_batches.get(self.mode)
         if self.step is not None and last is not None and last[0] == self.step:
             return last[1]
-        end = self._end_of(split_indices)
-        if self._progress.get(self.mode, 0) >= end:
-            self._restart_split(split_indices)
-        started = self._start_batch(self._progress.get(self.mode, 0))
-        batch = started.result()
-        self._progress[self.mode] = self._progress.get(self.mode, 0) + len(started.indices)
-        if self._progress[self.mode] >= end:
-            self._restart_split(split_indices)
+        start = self._batch_start(split_indices)
+        started = self._start_batch(start)
+        batch = started.transfer.result()
+        self._batch_done(split_indices, start + len(started.indices))
         self._next_batches[self.mode] = self._start_batch(self._progress[self.mode])
         batch = tuple(batch) if len(batch) > 1 else batch[0]
         if self.step is not None:
             self._last_batches[self.mode] = (self.step, batch)
         return batch
+
+    def _batch_start(self, split_indices: np.ndarray) -> int:
+        """Where the next batch of the current split starts; at the end of
+        the split, the split starts again (reshuffled)."""
+        if self._progress.get(self.mode, 0) >= self._end_of(split_indices):
+            self._restart_split(split_indices)
+        return self._progress.get(self.mode, 0)
+
+    def _batch_done(self, split_indices: np.ndarray, stop: int) -> None:
+        """The batch up to `stop` is taken: the position moves there, and at
+        the end of the split the split starts again (reshuffled; a batch
+        must be taken from the order before)."""
+        self._progress[self.mode] = stop
+        if stop >= self._end_of(split_indices):
+            self._restart_split(split_indices)
 
     def _end_of(self, split_indices: np.ndarray) -> int:
         """Where the batches of the current split end: in training with
@@ -318,15 +329,10 @@ class DataLoader(DataNode[TensorType]):
         the position of the batch in it and the positions within a batch
         (varying); advances the position as :meth:`forward` does."""
         split_indices = self._permutation_splits[self.mode]
-        end = self._end_of(split_indices)
-        if self._progress.get(self.mode, 0) >= end:
-            self._restart_split(split_indices)
-        start = self._progress.get(self.mode, 0)
+        start = self._batch_start(split_indices)
         size = min(self.current_batch_size, len(split_indices) - start)
         order = self._order_on_device()
-        self._progress[self.mode] = start + size
-        if self._progress[self.mode] >= end:
-            self._restart_split(split_indices)
+        self._batch_done(split_indices, start + size)
         device = self.backend.device_of(order)
         return tuple(self._phase_data_sets[self.mode].arrays), (
             order, self._position(start, device), self._positions(size, device)
@@ -412,34 +418,13 @@ class DataLoader(DataNode[TensorType]):
         last step, the positions of a batch) is dropped and made anew on the
         new device."""
         if device != self._device:
-            self._next_batches = {}
-            self._last_batches = {}
-            self._placed_splits = {}
-            self._step_positions = {}
+            self.__dict__.update(_empty_device_state())
         super().to(device)
 
     def __getstate__(self):
         # a started batch is bound to its device stream and is started anew;
         # placed orders are placed anew
-        state = self.__dict__.copy()
-        state["_next_batches"] = {}
-        state["_last_batches"] = {}
-        state["_placed_splits"] = {}
-        state["_step_positions"] = {}
-        return state
-
-    def __setstate__(self, state):
-        # loaders saved before positions per phase
-        state.pop("_batch_progress", None)
-        state.pop("_next_batch", None)
-        state.setdefault("_progress", {})
-        state.setdefault("_next_batches", {})
-        state.setdefault("_last_batches", {})
-        # loaders saved before orders per phase
-        state.setdefault("_order_seed", int(state["_rng"].integers(2**31)))
-        state.setdefault("_phase_rngs", {})
-        state.setdefault("_step_positions", {})
-        self.__dict__.update(state)
+        return {**self.__dict__, **_empty_device_state()}
 
     def cache(self, n_batches=-1):
         return
@@ -460,14 +445,17 @@ class DataLoader(DataNode[TensorType]):
         return False
 
 
-class _StartedBatch:
+def _empty_device_state() -> dict:
+    """The state of a DataLoader bound to its device, empty: the started
+    next batches, the batches of the last steps, the placed orders and the
+    positions of a batch."""
+    return {"_next_batches": {}, "_last_batches": {}, "_placed_splits": {}, "_step_positions": {}}
+
+
+class _StartedBatch(NamedTuple):
     """A batch started by a DataLoader: its data set, its indices and the
     transfer bringing it to the device."""
 
-    def __init__(self, data_set: DataSet, indices: np.ndarray, transfer: Transfer):
-        self.data_set = data_set
-        self.indices = indices
-        self.transfer = transfer
-
-    def result(self) -> list:
-        return self.transfer.result()
+    data_set: DataSet
+    indices: np.ndarray
+    transfer: Transfer

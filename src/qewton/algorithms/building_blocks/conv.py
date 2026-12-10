@@ -48,7 +48,7 @@ class FunctionalConv(Node[TensorType]):
         backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
         backend = backend_or_in_use(backend)
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+        self.backend: type[DeepLearningBackend[TensorType]] = backend
         self.dim = dim
         self.conv_fn = self._pick_conv_fn()
         self.stride = stride if isinstance(stride, tuple) else (stride,) * dim
@@ -639,7 +639,7 @@ class PoolingNode(Node[TensorType]):
         backend: type[DeepLearningBackend[TensorType]] | None = None,
     ) -> None:
         backend = backend_or_in_use(backend)
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+        self.backend: type[DeepLearningBackend[TensorType]] = backend
         self.kernel_size = kernel_size
         self._declare_axes()
         super().__init__(name, state, backend)
@@ -1181,14 +1181,9 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         self.set_state(NodeState.UNINITIALIZED)
         return super().reset()
 
-    def _build_graph(
-        self,
-        backend: type[DeepLearningBackend] | None = None,
-        weight_node: ParameterNode | None = None,
-        bias_node: ParameterNode | None = None,
-    ):
-        """The inner graph, with new nodes; `weight_node` and `bias_node` are
-        used instead of new ones if given."""
+    def _build_graph(self, backend: type[DeepLearningBackend] | None = None, keep_parameters: bool = False):
+        """The inner graph, with new nodes; with `keep_parameters` with the
+        weight and bias nodes it has (e.g. loaded ones)."""
         backend = backend_or_in_use(backend)
         graph = Graph()
         self.functional_batch_norm = FunctionalBatchNorm(
@@ -1212,7 +1207,7 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         graph.connect(self.running_var, self.functional_batch_norm.input_ports[2])
         # Add optional arguments
         if self.weight:
-            self.weight_node = weight_node or ParameterNode(
+            self.weight_node = self.weight_node if keep_parameters else ParameterNode(
                 (self.num_features.current_value,),
                 initial_value=backend.math.ones((self.num_features.current_value,)),
                 name="weight",
@@ -1220,7 +1215,7 @@ class BatchNorm(GraphNode, Generic[TensorType]):
             )
             graph.connect(self.weight_node, self.functional_batch_norm.input_ports[3])
         if self.bias:
-            self.bias_node = bias_node or ParameterNode(
+            self.bias_node = self.bias_node if keep_parameters else ParameterNode(
                 (self.num_features.current_value,),
                 initial_value=backend.math.zeros((self.num_features.current_value,)),
                 name="bias",
@@ -1229,14 +1224,9 @@ class BatchNorm(GraphNode, Generic[TensorType]):
             graph.connect(self.bias_node, self.functional_batch_norm.input_ports[4])
         return graph
 
-    def build(self) -> None:
-        self.build_with()
-
-    def build_with(
-        self, weight_node: ParameterNode | None = None, bias_node: ParameterNode | None = None
-    ) -> None:
+    def build(self, keep_parameters: bool = False) -> None:
         """Builds the inner graph anew, see :meth:`_build_graph`."""
-        new_graph = self._build_graph(self.backend, weight_node, bias_node)  # type: ignore
+        new_graph = self._build_graph(self.backend, keep_parameters)  # type: ignore
         self.setup_graph(
             new_graph,
             input_ports=[self.functional_batch_norm.input_ports[0]],
@@ -1260,10 +1250,7 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         """
         if version < 3 and isinstance(self.running_mean, ParameterNode):
             mean, var = self.running_mean.forward(), self.running_var.forward()
-            self.build_with(
-                weight_node=getattr(self, "weight_node", None),
-                bias_node=getattr(self, "bias_node", None),
-            )
+            self.build(keep_parameters=True)
             self.running_mean.assign(self.backend.param.requires_grad(mean, False))
             self.running_var.assign(self.backend.param.requires_grad(var, False))
         super().upgrade(version)

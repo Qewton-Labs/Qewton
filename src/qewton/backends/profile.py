@@ -119,16 +119,25 @@ class DeviceTrace(AbstractContextManager, ABC):
     #: a time measured while one is open is not typical.
     open: ClassVar[int] = 0
 
+    #: The trace of a backend running now, if any, on the backend's class:
+    #: a backend's profiler runs once at a time.
+    running: ClassVar[DeviceTrace | None] = None
+
     def __init__(self) -> None:
         self.events: list[Event] = []
 
     def __enter__(self) -> DeviceTrace:
+        kind = type(self)
+        if kind.running is not None:
+            raise RuntimeError(f"A {kind.__name__} is already running.")
         self._start()
+        kind.running = self
         DeviceTrace.open += 1
         return self
 
     def __exit__(self, *exc) -> None:
         DeviceTrace.open -= 1
+        type(self).running = None
         self._stop()
 
     @abstractmethod
@@ -138,6 +147,32 @@ class DeviceTrace(AbstractContextManager, ABC):
     @abstractmethod
     def _stop(self) -> None:
         """Stops the profiler and reads its events into `events`."""
+
+
+class NamedScope(AbstractContextManager):
+    """A profiler annotation on the host and, while a backend traces a
+    compiled function, a name scope (in the op names of the compiled
+    program). The name scope is a stack restored on exit, so it is left out
+    eagerly, where it names nothing: there a scope may end out of order (a
+    unit opened in one callback hook, closed in another).
+
+    Args:
+        annotation: The backend's profiler annotation.
+        names: The backend's name scope, None eagerly.
+    """
+
+    def __init__(self, annotation: AbstractContextManager, names: AbstractContextManager | None) -> None:
+        self._annotation, self._names = annotation, names
+
+    def __enter__(self) -> None:
+        if self._names is not None:
+            self._names.__enter__()
+        self._annotation.__enter__()
+
+    def __exit__(self, *exc) -> None:
+        self._annotation.__exit__(*exc)
+        if self._names is not None:
+            self._names.__exit__(*exc)
 
 
 @dataclass

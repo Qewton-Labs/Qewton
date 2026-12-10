@@ -97,7 +97,7 @@ class DataNode(Node[TensorType]):
         batch_size: int | DiscreteHyperparameter | CategoricalHyperparameter,
         name: str = "DataNode",
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] | None | None = None,
+        backend: type[Backend[TensorType]] | None = None,
         validation_batch_size: (
             int | DiscreteHyperparameter | CategoricalHyperparameter | None
         ) = None,

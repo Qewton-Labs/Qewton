@@ -100,7 +100,7 @@ class Graph(Serializable):
         self._matching = Matching()
         self._waiting: list[tuple] = []
         self._values: dict[tuple, Any] = {}
-        self._steps: Plan | None = None
+        self._plan: Plan | None = None
         # The places the last run was asked to keep; None if it kept all.
         self._kept: frozenset | None = None
         # The keys of runs (`seed`): the seed of their first key, None until
@@ -109,7 +109,7 @@ class Graph(Serializable):
         self._runs: dict[EvaluationPhase, int] = {}
 
     #: Rebuilt from the structure when needed, never saved.
-    _TRANSIENT = ("_matching", "_waiting", "_values", "_steps", "_kept")
+    _TRANSIENT = ("_matching", "_waiting", "_values", "_plan", "_kept")
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
         keys = [k for k in self.__dict__ if k not in self._TRANSIENT]
@@ -117,11 +117,11 @@ class Graph(Serializable):
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
-        self._matching, self._waiting, self._values, self._steps = Matching(), [], {}, None
+        self._matching, self._waiting, self._values, self._plan = Matching(), [], {}, None
         self._kept = None
-        self.__dict__.setdefault("_seed", None)  # files saved before keys of runs
-        if not isinstance(self.__dict__.get("_runs"), dict):  # before steps per phase
-            self._runs = {}
+        # files saved before keys of runs
+        self.__dict__.setdefault("_seed", None)
+        self.__dict__.setdefault("_runs", {})
 
     def seed(self, seed: int | None) -> None:
         """Make the random nodes of the following runs draw from keys of
@@ -148,23 +148,17 @@ class Graph(Serializable):
         self._runs[mode] = step + 1
         return step
 
-    def _with_run_keys(self, plan: Plan, values: dict, mode: EvaluationPhase, step: int) -> dict:
-        """`values` with the key of the run of `step` in `mode` for each
-        backend of a random step of `plan`."""
-        backends = sorted(plan.random_backends, key=lambda b: b.__name__)
-        if not backends:
-            return values
-        values = dict(values)
-        for backend in backends:
-            values[run_key_place(backend)] = self.run_key(backend, mode, step)
-        return values
+    def _keys_of(self, plan: Plan, mode: EvaluationPhase, step: int) -> dict:
+        """The key of the run of `step` in `mode` for each backend of a
+        random step of `plan`, by place."""
+        return {run_key_place(backend): self.run_key(backend, mode, step) for backend in plan.random_backends}
 
     def run_key(self, backend: type, mode: EvaluationPhase, step: Any) -> Any:
         """The key of the run of `step` in `mode` for the random nodes of
         `backend` (see :meth:`seed`); `step` may be a number or a value of
         the backend (e.g. inside a compiled step, see `random.fold_data`)."""
         if self._seed is None:
-            self._seed = int(backend.to_numpy(backend.random.randint(0, 2**31 - 1)))
+            self._seed = backend.random.seed()
         random = backend.random
         return random.fold_in(random.fold_in(random.key(self._seed), mode.value), step)
 
@@ -173,7 +167,7 @@ class Graph(Serializable):
         step `step` of `mode` (None: the step after the last run), by
         place (see :meth:`seed`); the run is counted, so the next one
         follows it."""
-        return self._with_run_keys(plan, {}, mode, self._step_of(mode, step))
+        return self._keys_of(plan, mode, self._step_of(mode, step))
 
     def remember(self, values: dict) -> None:
         """Keep `values` (by place) as those of the last run, e.g. of a run
@@ -183,7 +177,7 @@ class Graph(Serializable):
         self._kept = None
 
     def _invalidate(self) -> None:
-        self._steps = None
+        self._plan = None
 
     # region: Places
 
@@ -289,7 +283,7 @@ class Graph(Serializable):
         """
         place = self.place_of(port, within)
         if place not in self._values and self._kept is not None:
-            if place in self._steps.unkept(self._kept):
+            if place in self._plan.unkept(self._kept):
                 raise ValueError(
                     f"The value of {port.name} of {port.node.name} was not kept by the last "
                     "compiled run; pass the port in `keep` of `run`, or run without compiling."
@@ -1046,24 +1040,24 @@ class Graph(Serializable):
         # A plan made during the setups (e.g. by run_to) may hold inner graphs
         # that nodes have rebuilt since.
         if plan:
-            self._plan()
+            self._make_plan()
         else:
-            self._steps = None
+            self._plan = None
 
     # region: Planning and running
 
     def _ensure_plan(self) -> None:
-        if self._steps is None:
-            self._plan()
+        if self._plan is None:
+            self._make_plan()
 
     @property
     def plan(self) -> Plan:
         """The evaluation steps of this graph in order, planned if needed
         (see :class:`~qewton.graphs.plan.Plan`)."""
         self._ensure_plan()
-        return self._steps
+        return self._plan
 
-    def _plan(self) -> None:
+    def _make_plan(self) -> None:
         """Match all configurations from the declarations and list the
         evaluation steps.
 
@@ -1073,7 +1067,7 @@ class Graph(Serializable):
         value (see :meth:`_source`).
         """
         self._rebuild(refine=True)
-        self._steps = plan_steps(
+        self._plan = plan_steps(
             self._list_steps(()), lambda place: self.config_of(place[1], within=place[0])
         )
 
@@ -1096,15 +1090,16 @@ class Graph(Serializable):
 
     def _execute(
         self, mode, owners=None, on_node_done=None, discretization=None, compiled=False, keep=None,
-        step=None,
+        step=None, given=None,
     ) -> None:
         """Evaluate the listed steps, only those of `owners` if given; call
         `on_node_done` with each owning node after its last step. Remember
         `discretization`, the mesh distance the samplers run with (None when
         they sample as usual). `compiled`, `keep` and `step` as in
-        :meth:`run`."""
+        :meth:`run`; `given`: values by place besides those of the last
+        run (e.g. at ports outside the graph)."""
         self._discretization = discretization
-        plan = self._steps if owners is None else self._steps.of(owners)
+        plan = self._plan if owners is None else self._plan.of(owners)
 
         def node_done(owner: Node, values: dict) -> None:
             self._values = dict(values)  # the owner's values for value_of
@@ -1116,11 +1111,11 @@ class Graph(Serializable):
         self._kept = None
         step = self._step_of(mode, step)
         self._values = plan.evaluate(
-            self._with_run_keys(plan, self._values, mode, step), mode,
+            {**self._values, **self._keys_of(plan, mode, step), **(given or {})}, mode,
             node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
         )
         self._kept = None if owners is not None else kept
-        _assign_states(plan, self._values)
+        plan.assign_states(self._values)
 
     def evaluate(
         self,
@@ -1143,11 +1138,7 @@ class Graph(Serializable):
             list: The value of each of `outputs` after the run.
         """
         self._ensure_plan()
-        step = self._step_of(mode, step)
-        given = self._with_run_keys(self._steps, self._values, mode, step)
-        given.update({((), port): value for port, value in inputs.items()})
-        self._values = self._steps.evaluate(given, mode, step=step)
-        _assign_states(self._steps, self._values)
+        self._execute(mode, step=step, given={((), port): value for port, value in inputs.items()})
         return [self._values.get(self._source((), port)) for port in outputs]
 
     # endregion
@@ -2351,9 +2342,3 @@ def _differential_operator(cls, differentiation):
     from qewton.backends.grad import DifferentiationMode
 
     return cls(differentiation=differentiation or DifferentiationMode.AUTO)
-
-
-def _assign_states(plan: Plan, values: dict) -> None:
-    """Assign each StateNode the run changed its last new value."""
-    for state, place in plan.state_updates.items():
-        state.assign(values[place])

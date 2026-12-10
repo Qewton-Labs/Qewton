@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from backend_registry import BACKEND_PARAMS
+from backend_registry import BACKEND_PARAMS, DL_BACKENDS
 
 from qewton.backends import TensorType, resolve_backend, set_seed, use_backend
 from qewton.config import dtypes as qd
@@ -193,3 +193,14 @@ def test_portable_graphs_draw_the_same_in_every_backend():
     assert len(draws) > 1
     for other in draws[1:]:
         np.testing.assert_allclose(other, draws[0], rtol=1e-6)
+
+
+def test_portable_initial_weights_are_the_same_in_every_backend():
+    set_seed(0, portable=True)
+    try:
+        weights = [backend.to_numpy(backend.param.initialize((3, 4))) for backend in DL_BACKENDS]
+    finally:
+        set_seed(0, portable=False)
+    assert len(weights) > 1
+    for other in weights[1:]:
+        np.testing.assert_allclose(other, weights[0], rtol=1e-6)

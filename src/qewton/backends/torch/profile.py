@@ -59,9 +59,6 @@ class TorchTrace(DeviceTrace):
     in place of a replay: its kernels are reported as those of an eager
     step."""
 
-    #: The trace running now, if any.
-    running: "TorchTrace | None" = None
-
     def __init__(self, cuda: bool) -> None:
         super().__init__()
         self._cuda = cuda
@@ -70,15 +67,11 @@ class TorchTrace(DeviceTrace):
         self.templated: set[int] = set()
 
     def _start(self) -> None:
-        if TorchTrace.running is not None:
-            raise RuntimeError("A torch trace is already running.")
         activities = [ProfilerActivity.CPU] + ([ProfilerActivity.CUDA] if self._cuda else [])
         self._profiler = profile(activities=activities, acc_events=True)
         self._profiler.start()
-        TorchTrace.running = self
 
     def _stop(self) -> None:
-        TorchTrace.running = None
         self._profiler.stop()
         self.events = self._events(self._profiler.profiler.kineto_results.events())
 

@@ -53,7 +53,7 @@ class Mesh(Serializable, Generic[TensorType]):
         # that. `device` is still needed below, for the boundary-facet
         # bookkeeping this constructor builds fresh either way.
         backend = backend_or_in_use(backend)
-        self.backend = backend_or_in_use(backend)
+        self.backend = backend
         self.vertices = backend.build_tensor(vertices, dtype=Float32, device=device)
         self.cells = backend.build_tensor(cells, dtype=Int32, device=device)
         self.cell_markers = (

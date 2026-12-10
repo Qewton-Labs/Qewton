@@ -341,7 +341,7 @@ class GraphBasedTrainer(Trainer):
             raise ValueError("Did not find any trainable parameters in this setup!")
         self.set_trainable_parameters(parameters=parameters)
         self.collect_state_nodes(self.all_nodes)
-        self.training_losses = GraphTrainingStep(
+        self.training_step = GraphTrainingStep(
             [graph for graph in self.graphs if graph in self.train_graphs],
             sorted(self.training_constraints, key=lambda c: c.node_id),
             parameters,

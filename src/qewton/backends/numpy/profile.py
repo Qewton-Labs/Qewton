@@ -13,9 +13,6 @@ class NumpyTrace(DeviceTrace):
     """The scopes on the host, timed by the host's clock: NumPy computes on
     the host, within its scopes."""
 
-    #: The trace running now, if any.
-    running: "NumpyTrace | None" = None
-
     def __init__(self) -> None:
         super().__init__()
         self._origin = 0.0
@@ -23,14 +20,10 @@ class NumpyTrace(DeviceTrace):
         self._scopes: list[tuple[float, float, Scope]] = []
 
     def _start(self) -> None:
-        if NumpyTrace.running is not None:
-            raise RuntimeError("A NumPy trace is already running.")
         self._origin = time.perf_counter()
         self._thread = threading.get_ident()
-        NumpyTrace.running = self
 
     def _stop(self) -> None:
-        NumpyTrace.running = None
         intervals = ScopeIntervals()
         for start, end, scope in sorted(self._scopes, key=lambda item: (item[0], -item[1])):
             path = intervals.add(self._thread, start, end, scope)

@@ -7,7 +7,7 @@ from typing import Any, Callable
 from qewton.backends import resolve_backend
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.training_controllers import TrainerState, OptimizationPhase
-from qewton.optim.trainer.training_step import IterationKeys
+from qewton.optim.trainer.training_step import NodeIterations
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs.graphs import Graph
 from qewton.constraints.base import Constraint
@@ -18,7 +18,8 @@ def _with_constant_parameters(state: TrainerState):
     """The context in which the parameters of the current optimization
     phase are constants (``grad.constant``): an evaluation keeps no
     derivatives with respect to them (e.g. autograd graphs in torch)."""
-    parameters = getattr(state.current_optimization_phase, "parameters", None)
+    phase = state.current_optimization_phase
+    parameters = None if phase is None else phase.parameters
     if parameters is None:
         return ExitStack()
     values = parameters.values()
@@ -180,7 +181,7 @@ class FunctionEvalCallback(Callback):
         self.evaluation_phase = evaluation_phase
         self.evaluation_interval = evaluation_interval
         self.nodes = nodes or []
-        self.keys = IterationKeys(self.nodes, evaluation_phase, seed)
+        self.iterations = NodeIterations(self.nodes, evaluation_phase, seed)
 
     def training_step(self, phase_idx: int, state: TrainerState):
         """Evaluate the functions and record their values, if the step is
@@ -194,15 +195,8 @@ class FunctionEvalCallback(Callback):
             ValueError: If two different functions have the same name.
         """
         if phase_idx % self.evaluation_interval == 0:
-            for node in self.nodes:
-                node.set_mode(self.evaluation_phase)
-                node.set_step(state.iteration)
-            try:
-                with self.keys.keyed(state.iteration), _with_constant_parameters(state):
-                    values = [fn(phase_idx, state) for fn in self.functions]
-            finally:
-                for node in self.nodes:
-                    node.set_step(None)
+            with self.iterations.at(state.iteration), _with_constant_parameters(state):
+                values = [fn(phase_idx, state) for fn in self.functions]
             _record_losses(
                 state,
                 self.evaluation_phase,

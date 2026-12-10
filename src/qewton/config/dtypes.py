@@ -90,6 +90,18 @@ ELEMENT_DTYPES = (
     UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Bool,
 )
 
+#: The element dtypes of floating values, real and complex.
+FLOATING_DTYPES = (BFloat16, Float16, Float32, Float64, Complex32, Complex64, Complex128)
+
+
+def is_not_floating(dtype: Any) -> bool:
+    """Whether `dtype` is an element dtype of integers or truth values; a
+    floating one, `Number` or anything else is not (compared by identity:
+    a dtype of a library may compare equal to anything)."""
+    return any(dtype is element for element in ELEMENT_DTYPES) and not any(
+        dtype is floating for floating in FLOATING_DTYPES
+    )
+
 
 def merge_dtypes(first: Any, second: Any) -> Any:
     """The dtype that data of both `first` and `second` has.

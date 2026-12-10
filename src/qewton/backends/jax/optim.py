@@ -12,7 +12,7 @@ import optax
 from qewton.backends.jax.math import JaxMathBackend
 from qewton.backends.lbfgs import LBFGS
 from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram
-from qewton.backends.optim import OptimBackend, StepFunction
+from qewton.backends.optim import OptimBackend, StepFunction, without_implementation
 from qewton.backends.profile import Component, Scope
 
 
@@ -32,7 +32,8 @@ class JaxOptimizer:
         self.transformation = optax.inject_hyperparams(make, static_args=static)(learning_rate=lr, **options)
         self.state = self.transformation.init([_as_real(v) for v in values])
         self.base_lr = lr
-        self._update = JaxProgram(self._apply, "update")
+        #: `apply` compiled, for steps that run eagerly.
+        self.update = JaxProgram(self.apply, "update")
 
     @property
     def learning_rate(self) -> float:
@@ -42,18 +43,10 @@ class JaxOptimizer:
     def learning_rate(self, lr: float) -> None:
         self.state.hyperparams["learning_rate"] = jnp.asarray(lr, self.state.hyperparams["learning_rate"].dtype)
 
-    def _apply(self, values, gradients, state):
+    def apply(self, values, gradients, state):
+        """The values and the state after a step with `gradients`."""
         updates, state = self.transformation.update(gradients, state, values)
         return optax.apply_updates(values, updates), state
-
-
-class JaxLBFGS(LBFGS):
-    """torch's L-BFGS (:class:`~qewton.backends.lbfgs.LBFGS`) on JAX
-    arrays; its evaluations run the graph as every other step, so the line
-    search traces nothing."""
-
-    def __init__(self, values: list, lr: float = 1.0, **options: Any) -> None:
-        super().__init__(JaxMathBackend, lr, **options)
 
 
 def _total_of(losses_of: Callable) -> Callable:
@@ -68,7 +61,7 @@ def _total_of(losses_of: Callable) -> Callable:
     return jax.value_and_grad(total, has_aux=True)
 
 
-def _computing_on(values: list):
+def _on_device_of(values: list):
     """The context an eager step runs in: on the device of the parameter
     `values`. Eagerly, JAX makes the seed of a gradient on its default
     device, a GPU, and copies to and fro for a step on the CPU."""
@@ -89,7 +82,7 @@ class JaxStep(StepFunction):
         self._step = JaxProgram(self.traced(self._run), "step", donate_argnums=(0, 1)) if compiled else None
 
     def _run(self, values: list, state, states: list, inputs):
-        return self._parts(values, state, states, inputs, self.optimizer._apply)
+        return self._parts(values, state, states, inputs, self.optimizer.apply)
 
     def _parts(self, values: list, state, states: list, inputs, update: Callable):
         """The step with the optimizer's `update` (compiled or not)."""
@@ -105,26 +98,27 @@ class JaxStep(StepFunction):
         if self._step is not None:
             losses, values, optimizer.state, states = self._step(values, optimizer.state, states, inputs)
         else:
-            with _computing_on(values):
+            with _on_device_of(values):
                 losses, values, optimizer.state, states = self._parts(
-                    values, optimizer.state, states, inputs, optimizer._update)
+                    values, optimizer.state, states, inputs, optimizer.update)
         return losses, values, states
 
 
 class JaxLBFGSStep(StepFunction):
-    """A step of `JaxLBFGS`: its loop runs on the host and calls the summed
-    losses and their gradient as a function of the flat parameters, one
-    `jax.jit` function when compiled. Every evaluation starts from the
-    states of the previous one."""
+    """A step of torch's L-BFGS (:class:`~qewton.backends.lbfgs.LBFGS`): its
+    loop runs on the host and calls the summed losses and their gradient as
+    a function of the flat parameters, one `jax.jit` function when
+    compiled, so the line search traces nothing. Every evaluation starts
+    from the states of the previous one."""
 
-    def __init__(self, optimizer: JaxLBFGS, losses_of: Callable, compiled: bool) -> None:
+    def __init__(self, optimizer: LBFGS, losses_of: Callable, compiled: bool) -> None:
         super().__init__()
         self.optimizer = optimizer
         self._value_and_grad = _total_of(losses_of)
         self._evaluate = JaxProgram(self.traced(self._run), "evaluation") if compiled else self._eager
 
     def _eager(self, flat: jax.Array, values: list, states: list, inputs):
-        with _computing_on(values):
+        with _on_device_of(values):
             return self._run(flat, values, states, inputs)
 
     def _run(self, flat: jax.Array, values: list, states: list, inputs):
@@ -144,20 +138,6 @@ class JaxLBFGSStep(StepFunction):
             flat = self.optimizer.update(_flat([_as_real(v) for v in values]), loss_and_grad)
         reals = _unflat(flat, [_as_real(v).shape for v in values])
         return last["losses"], [_like(r, v) for r, v in zip(reals, values)], last["states"]
-
-
-class JaxSchedule:
-    """A learning rate schedule of a `JaxOptimizer`: after `k` steps the
-    learning rate is `rate(base_lr, k)`."""
-
-    def __init__(self, optimizer: JaxOptimizer, rate: Callable[[float, int], float]):
-        self.optimizer = optimizer
-        self.rate = rate
-        self.steps = 0
-
-    def step(self) -> None:
-        self.steps += 1
-        self.optimizer.learning_rate = self.rate(self.optimizer.base_lr, self.steps)
 
 
 def _adam(learning_rate, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.0, amsgrad=False):
@@ -183,42 +163,24 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
 
     @staticmethod
     def adam(parameters: list, lr: float, **options: Any) -> JaxOptimizer:
-        return JaxOptimizer(_adam, parameters, lr, **options)
+        return JaxOptimizer(_adam, parameters, lr, **without_implementation(options))
 
     @staticmethod
     def sgd(parameters: list, lr: float, **options: Any) -> JaxOptimizer:
-        return JaxOptimizer(_sgd, parameters, lr, **options)
+        return JaxOptimizer(_sgd, parameters, lr, **without_implementation(options))
 
     @staticmethod
-    def lbfgs(parameters: list, lr: float, **options: Any) -> JaxLBFGS:
-        return JaxLBFGS(parameters, lr, **options)
+    def lbfgs(parameters: list, lr: float, **options: Any) -> LBFGS:
+        return LBFGS(JaxMathBackend, lr, **options)
 
     @staticmethod
-    def step_lr(optimizer: JaxOptimizer, step_size: int, gamma: float) -> JaxSchedule:
-        return JaxSchedule(optimizer, lambda lr, k: lr * gamma ** (k // step_size))
-
-    @staticmethod
-    def exponential_lr(optimizer: JaxOptimizer, gamma: float) -> JaxSchedule:
-        return JaxSchedule(optimizer, lambda lr, k: lr * gamma**k)
-
-    @staticmethod
-    def cosine_annealing_lr(optimizer: JaxOptimizer, T_max: int, eta_min: float = 0.0) -> JaxSchedule:
-        return JaxSchedule(
-            optimizer, lambda lr, k: eta_min + (lr - eta_min) * (1 + math.cos(math.pi * k / T_max)) / 2
-        )
-
-    @staticmethod
-    def step_function(optimizer: JaxOptimizer | JaxLBFGS, losses_of: Callable, compiled: bool) -> StepFunction:
-        if isinstance(optimizer, JaxLBFGS):
+    def step_function(optimizer: JaxOptimizer | LBFGS, losses_of: Callable, compiled: bool) -> StepFunction:
+        if isinstance(optimizer, LBFGS):
             return JaxLBFGSStep(optimizer, losses_of, compiled)
         return JaxStep(optimizer, losses_of, compiled)
 
     @staticmethod
-    def scheduler_step(scheduler: JaxSchedule) -> None:
-        scheduler.step()
-
-    @staticmethod
-    def state_size(optimizer: JaxOptimizer | JaxLBFGS) -> int:
+    def state_size(optimizer: JaxOptimizer | LBFGS) -> int:
         return sum(leaf.nbytes for leaf in jax.tree_util.tree_leaves(optimizer.state)
                    if isinstance(leaf, jax.Array))
 

@@ -1,3 +1,4 @@
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import Any, NamedTuple
@@ -52,6 +53,27 @@ class StepFunction(ABC):
         return counted
 
 
+class Schedule:
+    """A learning rate schedule of an optimizer with `learning_rate` and
+    `base_lr` (those of TensorFlow and JAX, :class:`~qewton.backends.lbfgs.LBFGS`):
+    after `k` steps the learning rate is `rate(base_lr, k)`."""
+
+    def __init__(self, optimizer: Any, rate: Callable[[float, int], float]) -> None:
+        self.optimizer = optimizer
+        self.rate = rate
+        self.steps = 0
+
+    def step(self) -> None:
+        self.steps += 1
+        self.optimizer.learning_rate = self.rate(self.optimizer.base_lr, self.steps)
+
+
+def without_implementation(options: dict[str, Any]) -> dict[str, Any]:
+    """`options` without torch's choices of implementation (`fused`,
+    `foreach`), which do not apply to other backends."""
+    return {k: v for k, v in options.items() if k not in ("fused", "foreach")}
+
+
 class OptimBackend(Backend[TensorType], protocol=True):
     """Optimizers, learning rate schedulers and the optimization step of a
     backend.
@@ -77,22 +99,24 @@ class OptimBackend(Backend[TensorType], protocol=True):
     def lbfgs(parameters: list, lr: float, **options: Any) -> Any:
         """An L-BFGS optimizer of the parameter values."""
 
+    # The schedules are torch's, as a `Schedule` unless a backend has its own.
+
     @staticmethod
-    @abstractmethod
     def step_lr(optimizer: Any, step_size: int, gamma: float) -> Any:
         """A schedule multiplying the learning rate by `gamma` every
         `step_size` steps."""
+        return Schedule(optimizer, lambda lr, k: lr * gamma ** (k // step_size))
 
     @staticmethod
-    @abstractmethod
     def exponential_lr(optimizer: Any, gamma: float) -> Any:
         """A schedule multiplying the learning rate by `gamma` every step."""
+        return Schedule(optimizer, lambda lr, k: lr * gamma**k)
 
     @staticmethod
-    @abstractmethod
     def cosine_annealing_lr(optimizer: Any, T_max: int, eta_min: float = 0.0) -> Any:
         """A schedule lowering the learning rate along a cosine to `eta_min`
         within `T_max` steps."""
+        return Schedule(optimizer, lambda lr, k: eta_min + (lr - eta_min) * (1 + math.cos(math.pi * k / T_max)) / 2)
 
     @staticmethod
     @abstractmethod
@@ -125,9 +149,9 @@ class OptimBackend(Backend[TensorType], protocol=True):
         """
 
     @staticmethod
-    @abstractmethod
     def scheduler_step(scheduler: Any) -> None:
         """Advance a learning rate schedule by one step."""
+        scheduler.step()
 
     @staticmethod
     @abstractmethod

@@ -56,10 +56,6 @@ class TorchOptimBackend(OptimBackend[torch.Tensor]):
         return TorchGraphStep(optimizer, losses_of, eager)
 
     @staticmethod
-    def scheduler_step(scheduler: Any) -> None:
-        scheduler.step()
-
-    @staticmethod
     def state_size(optimizer: torch.optim.Optimizer) -> int:
         def size(state: Any) -> int:
             if isinstance(state, torch.Tensor):
@@ -251,15 +247,11 @@ class TorchGraphStep(StepFunction):
 
     def _record(self, values: list, states: list, inputs: RunInputs, fixed: list,
                 varying: list) -> "_Recording | None":
-        outside = next(
-            (t for t in [*fixed, *states] if not (isinstance(t, torch.Tensor) and t.is_cuda)), None
-        ) or next(
-            (t for t in varying if not (isinstance(t, torch.Tensor) and t.is_cuda)), None
-        )
-        if outside is not None:
+        outside = [t for t in [*fixed, *states, *varying] if not (isinstance(t, torch.Tensor) and t.is_cuda)]
+        if outside:
             warnings.warn(
                 "The training step cannot be recorded as CUDA graph and runs eagerly: it reads "
-                f"an input that is no tensor on the GPU ({type(outside).__name__}).",
+                f"an input that is no tensor on the GPU ({type(outside[0]).__name__}).",
                 RuntimeWarning,
                 stacklevel=3,
             )
@@ -317,7 +309,9 @@ class _Recording:
     """A recorded step: the graph, the tensors it reads (the fixed inputs
     in place, a tensor per varying input, the states), the varying inputs
     last copied in, and the tensors it writes (losses, new states, the
-    summed losses)."""
+    summed losses). It holds the fixed inputs although it reads them in
+    place: the recordings are found by their `id`, which a new tensor
+    could take over once the old one is freed."""
 
     def __init__(self, graph, fixed, inputs, last, states, losses, new_states, total) -> None:
         self.graph, self.fixed, self.inputs, self.last, self.states = graph, fixed, inputs, last, states

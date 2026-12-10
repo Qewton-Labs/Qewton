@@ -75,14 +75,6 @@ class TorchRandomBackend(RandomBackend[torch.Tensor]):
         )
 
     @staticmethod
-    def _standard_normal(
-        shape: Any, dtype: Any = None, device: Device | str = cpu
-    ) -> torch.Tensor:
-        """Samples from a standard normal distribution (mean=0, std=1)."""
-        dtype = DTYPES.native(dtype)
-        return torch.randn(shape, device=get_torch_device(device), dtype=dtype)
-
-    @staticmethod
     def _uniform(
         shape: Any,
         low: float = 0.0,

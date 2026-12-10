@@ -1,20 +1,19 @@
 from __future__ import annotations
+
+import os
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
-import time
 
 from qewton.backends import resolve_backend
 from qewton.backends.profile import Component, Scope
-import os
-
-from qewton.optim.trainer.optimizers.optimizers import Optimizer
-from qewton.optim.trainer.training_step import TrainingStep
-from qewton.optim.trainer.optimizers.schedulers import LR_Scheduler
 from qewton.constraints.base import ConstraintObjective
 from qewton.optim.base import EvaluationPhase
-
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
+from qewton.optim.trainer.optimizers.optimizers import Optimizer
+from qewton.optim.trainer.optimizers.schedulers import LR_Scheduler
+from qewton.optim.trainer.training_step import TrainingStep
 
 
 @dataclass
@@ -204,7 +203,8 @@ class OptimizationPhase:
         self.max_iterations = HyperParameter.from_value(max_iterations, "Max Iterations")
         self.optimizer_args = optimizer_args if optimizer_args is not None else {}
         self.lr_scheduler = lr_scheduler
-        self.parameters: _TrainableParameterBase
+        #: The parameters it optimizes, set when the phase starts.
+        self.parameters: _TrainableParameterBase | None = None
         self.state_nodes: list = []
 
     def get_hyperparameter(self) -> set[HyperParameter]:
@@ -250,7 +250,7 @@ class OptimizationPhase:
         if self.lr_scheduler is not None:
             self.lr_scheduler_obj = self.lr_scheduler.build_scheduler(self.optimizer_obj)
         self._earlier_compilations = 0
-        self._make_step_function(trainer.training_losses)
+        self._make_step_function(trainer.training_step)
 
     def _make_step_function(self, training_step: TrainingStep) -> None:
         """The backend's step function of `training_step` (compiled at its
@@ -303,7 +303,7 @@ class OptimizationPhase:
             with scope(Scope(Component.SCHEDULER)):
                 self.optimizer.backend.optim.scheduler_step(self.lr_scheduler_obj)
 
-    def cleanup(self) -> Callable[[], None]:
+    def cleanup_function(self) -> Callable[[], None]:
         """The function releasing the memory the backend keeps after this
         phase."""
         return self.optimizer.backend.optim.cleanup

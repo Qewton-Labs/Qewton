@@ -96,13 +96,11 @@ class XlaProgram:
         for instructions in computations.values():
             for instruction in instructions:
                 for called in instruction.calls:
-                    program.op_names[instruction.name] |= program._ops_of(called, set())
+                    program.op_names[instruction.name] |= program._ops_of(called)
         return program
 
-    def _ops_of(self, computation: str, seen: set) -> set[str]:
-        if computation in seen:
-            return set()
-        seen.add(computation)
+    def _ops_of(self, computation: str) -> set[str]:
+        """The op names of the instructions of `computation`."""
         found: set[str] = set()
         for instruction in self.computations.get(computation, []):
             found |= self.op_names[instruction.name]

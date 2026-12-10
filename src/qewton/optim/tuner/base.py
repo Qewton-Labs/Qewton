@@ -58,7 +58,7 @@ def worker(
                 result_queue.put(
                     TrainResult(params=params, train_state=local_trainer.train_state)
                 )
-                gpu_cleanup_fn = local_trainer.cleanup()
+                gpu_cleanup_fn = local_trainer.cleanup_function()
                 del local_trainer
                 gc.collect()
                 gpu_cleanup_fn()
@@ -245,7 +245,7 @@ class Tuner:
                     if self.tuning_state.stop_tuning:
                         break
 
-                cleanup_fn = local_trainer.cleanup()
+                cleanup_fn = local_trainer.cleanup_function()
                 del local_trainer
                 gc.collect()
                 cleanup_fn()

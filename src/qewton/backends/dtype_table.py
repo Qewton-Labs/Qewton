@@ -35,23 +35,26 @@ class DTypeTable:
         """Whether the library has a type for the element dtype."""
         return dtype in self._types
 
-    def native(self, dtype: Any) -> Any:
+    def native(self, dtype: Any, default: Any = None) -> Any:
         """The library type for `dtype`.
 
         Args:
             dtype: An element dtype; `Number` or None (no specific type, the
                 library chooses); or already a type of the library (e.g. the
                 dtype of one of its tensors).
+            default: What `Number` and None give, e.g. the library's
+                float32 for a factory, which makes float32 where no dtype is
+                given, in every backend.
 
         Returns:
-            The library type, or None for `Number` and None.
+            The library type, or `default` for `Number` and None.
 
         Raises:
             ValueError: If `dtype` is an element dtype the library has no
                 type for, or none of the above.
         """
         if dtype is None or dtype is qd.Number:
-            return None
+            return default
         if _is_element_dtype(dtype):
             if dtype not in self._types:
                 raise ValueError(f"{self.backend_name} does not support the dtype {dtype.__name__}.")

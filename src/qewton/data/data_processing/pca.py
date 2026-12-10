@@ -51,7 +51,7 @@ class PCANode(DataProcessingNode[TensorType]):
         self.flattened_dim = AxesDim(None)
         super().__init__(data_source_node, name, backend)
 
-        self.backend: type[ComputingBackend[TensorType]] = backend_or_in_use(backend)
+        self.backend: type[ComputingBackend[TensorType]] = backend
         self.data_source_node: DataNode = data_source_node
 
         self.pca_u: TensorType

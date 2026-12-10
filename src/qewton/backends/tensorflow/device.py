@@ -1,5 +1,7 @@
 """TensorFlow's devices for Qewton's devices."""
 
+import contextlib
+
 import tensorflow as tf
 
 from qewton.config.devices import CPU, CUDA, Device, cpu, cuda
@@ -15,6 +17,16 @@ def get_tf_device(device: Device | str) -> str:
     if isinstance(device, CUDA):
         return f"/GPU:{device.index}"
     raise ValueError(f"TensorflowBackend does not support the device {device}.")
+
+
+def on_device_of(values: tuple | list) -> contextlib.AbstractContextManager:
+    """`tf.device` of the first tensor among `values` that has a device:
+    without, TensorFlow places operations on its first GPU, also for values
+    on the CPU (which XLA then cannot read)."""
+    for value in values:
+        if isinstance(value, tf.Tensor) and value.device:
+            return tf.device(value.device)
+    return contextlib.nullcontext()
 
 
 def qewton_device(name: str) -> Device:

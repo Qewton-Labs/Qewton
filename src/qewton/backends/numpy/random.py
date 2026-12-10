@@ -9,6 +9,7 @@ from qewton.config.devices import Device, cpu
 from qewton.backends.numpy.dtypes import DTYPES
 
 class NumpyRandomBackend(RandomBackend[np.ndarray]):
+    host_keys = True
 
     @staticmethod
     def _set_seed(seed: int):
@@ -48,15 +49,6 @@ class NumpyRandomBackend(RandomBackend[np.ndarray]):
         """Samples from a normal (Gaussian) distribution."""
         dtype = DTYPES.native(dtype)
         result = np.random.normal(loc=mean, scale=std, size=shape)
-        return result.astype(np.float32 if dtype is None else dtype)
-
-    @staticmethod
-    def _standard_normal(
-        shape: Any, dtype: Any = None, device: Device | str = cpu
-    ) -> np.ndarray:
-        """Samples from a standard normal distribution (mean=0, std=1)."""
-        dtype = DTYPES.native(dtype)
-        result = np.random.standard_normal(size=shape)
         return result.astype(np.float32 if dtype is None else dtype)
 
     @staticmethod

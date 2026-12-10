@@ -112,7 +112,7 @@ class FunctionBasedTrainer(Trainer):
             raise ValueError("Did not find any trainable parameters in this setup!")
         self.set_trainable_parameters(parameters=parameters)
         self.collect_state_nodes(self.model_nodes)
-        self.training_losses = FunctionTrainingStep(
+        self.training_step = FunctionTrainingStep(
             self.training_functions,
             self.model_nodes,
             parameters,

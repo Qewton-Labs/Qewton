@@ -1,18 +1,16 @@
 import gc
-import math
 import warnings
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 import tensorflow as tf
 
 from qewton.backends.lbfgs import LBFGS
-from qewton.backends.optim import OptimBackend, StepFunction
+from qewton.backends.optim import OptimBackend, StepFunction, without_implementation
 from qewton.backends.profile import Component, Scope
 from qewton.backends.tensorflow.profile import TensorflowProfileBackend
+from qewton.backends.tensorflow.device import on_device_of
 from qewton.backends.tensorflow.math import TensorflowMathBackend
-
 
 
 class TensorflowOptimizer:
@@ -32,7 +30,8 @@ class TensorflowOptimizer:
         self._lr = tf.Variable(lr, dtype=tf.float64, trainable=False)
         self.base_lr = lr
         self.steps = tf.Variable(0, dtype=tf.int64, trainable=False)
-        self._update = tf.function(self.apply, autograph=False)
+        #: `apply` compiled, for steps that run eagerly.
+        self.update = tf.function(self.apply, autograph=False)
 
     @property
     def learning_rate(self) -> float:
@@ -107,15 +106,6 @@ class TensorflowSGD(TensorflowOptimizer):
                 g = g + self.momentum * buffer if self.nesterov else buffer
             new.append(p - tf.cast(self._lr, p.dtype) * g)
         return new
-
-
-class TensorflowLBFGS(LBFGS):
-    """torch's L-BFGS (:class:`~qewton.backends.lbfgs.LBFGS`) on TensorFlow
-    tensors. Every evaluation of the losses, also in the line search,
-    passes its states on (as torch's closure)."""
-
-    def __init__(self, values: list, lr: float = 1.0, **options: Any) -> None:
-        super().__init__(TensorflowMathBackend, lr, **options)
 
 
 def _gradient_of(losses_of: Callable) -> Callable:
@@ -234,24 +224,24 @@ class TensorflowStep(StepFunction):
                 variable.assign(value)
 
     def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
-        with _on_device_of(values):
+        with on_device_of(values):
             if self._step is not None:
                 self._hold(list(values))
                 losses, self._returned, states = self._step(list(states), inputs)
                 return losses, list(self._returned), states
             _, gradients, losses, states = self._evaluate(list(values), list(states), inputs)
             with TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
-                return losses, self.optimizer._update(list(values), gradients), states
+                return losses, self.optimizer.update(list(values), gradients), states
 
 
 class TensorflowLBFGSStep(StepFunction):
-    """A step of `TensorflowLBFGS`: its loop runs on the host and calls the
-    summed losses and their gradient as a function of the parameter
-    values, compiled by XLA when compiled. Every evaluation, also in the
+    """A step of torch's L-BFGS (:class:`~qewton.backends.lbfgs.LBFGS`): its
+    loop runs on the host and calls the summed losses and their gradient as
+    a function of the parameter values, compiled by XLA when compiled. Every evaluation, also in the
     line search, starts from the states of the previous one (as torch's
     closure)."""
 
-    def __init__(self, optimizer: TensorflowLBFGS, losses_of: Callable, compiled: bool) -> None:
+    def __init__(self, optimizer: LBFGS, losses_of: Callable, compiled: bool) -> None:
         super().__init__()
         self.optimizer = optimizer
         evaluate = _gradient_of(losses_of)
@@ -269,30 +259,9 @@ class TensorflowLBFGSStep(StepFunction):
             total, gradients, last["losses"], last["states"] = self._evaluate(unflat(flat), last["states"], inputs)
             return float(total), _flat(gradients)
 
-        with _on_device_of(values), TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
+        with on_device_of(values), TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
             values = unflat(self.optimizer.update(_flat(values), loss_and_grad))
         return last["losses"], values, last["states"]
-
-
-def _on_device_of(values: list) -> AbstractContextManager:
-    """Places the ops of a step on the device of the parameter values:
-    without, TensorFlow places them on its first GPU, also for values on
-    the CPU (which XLA then cannot read)."""
-    return tf.device(values[0].device) if values else nullcontext()
-
-
-class TensorflowSchedule:
-    """A learning rate schedule of a `TensorflowOptimizer`: after `k` steps
-    the learning rate is `rate(base_lr, k)`."""
-
-    def __init__(self, optimizer: TensorflowOptimizer, rate: Callable[[float, int], float]):
-        self.optimizer = optimizer
-        self.rate = rate
-        self.steps = 0
-
-    def step(self) -> None:
-        self.steps += 1
-        self.optimizer.learning_rate = self.rate(self.optimizer.base_lr, self.steps)
 
 
 class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
@@ -303,58 +272,33 @@ class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
 
     @staticmethod
     def adam(parameters: list, lr: float, **options: Any) -> TensorflowAdam:
-        with _on_device_of(parameters):  # its state where the steps run
-            return TensorflowAdam(parameters, lr, **_without_implementation(options))
+        with on_device_of(parameters):  # its state where the steps run
+            return TensorflowAdam(parameters, lr, **without_implementation(options))
 
     @staticmethod
     def sgd(parameters: list, lr: float, **options: Any) -> TensorflowSGD:
-        with _on_device_of(parameters):  # its state where the steps run
-            return TensorflowSGD(parameters, lr, **_without_implementation(options))
+        with on_device_of(parameters):  # its state where the steps run
+            return TensorflowSGD(parameters, lr, **without_implementation(options))
 
     @staticmethod
-    def lbfgs(parameters: list, lr: float, **options: Any) -> TensorflowLBFGS:
-        with _on_device_of(parameters):  # its state where the steps run
-            return TensorflowLBFGS(parameters, lr, **options)
+    def lbfgs(parameters: list, lr: float, **options: Any) -> LBFGS:
+        return LBFGS(TensorflowMathBackend, lr, **options)
 
     @staticmethod
-    def step_lr(optimizer: TensorflowOptimizer, step_size: int, gamma: float) -> TensorflowSchedule:
-        return TensorflowSchedule(optimizer, lambda lr, k: lr * gamma ** (k // step_size))
-
-    @staticmethod
-    def exponential_lr(optimizer: TensorflowOptimizer, gamma: float) -> TensorflowSchedule:
-        return TensorflowSchedule(optimizer, lambda lr, k: lr * gamma**k)
-
-    @staticmethod
-    def cosine_annealing_lr(optimizer: TensorflowOptimizer, T_max: int, eta_min: float = 0.0) -> TensorflowSchedule:
-        return TensorflowSchedule(
-            optimizer, lambda lr, k: eta_min + (lr - eta_min) * (1 + math.cos(math.pi * k / T_max)) / 2
-        )
-
-    @staticmethod
-    def step_function(optimizer: TensorflowOptimizer | TensorflowLBFGS, losses_of: Callable,
+    def step_function(optimizer: TensorflowOptimizer | LBFGS, losses_of: Callable,
                       compiled: bool) -> StepFunction:
-        if isinstance(optimizer, TensorflowLBFGS):
+        if isinstance(optimizer, LBFGS):
             return TensorflowLBFGSStep(optimizer, losses_of, compiled)
         return TensorflowStep(optimizer, losses_of, compiled)
 
     @staticmethod
-    def scheduler_step(scheduler: TensorflowSchedule) -> None:
-        scheduler.step()
-
-    @staticmethod
-    def state_size(optimizer: TensorflowOptimizer | TensorflowLBFGS) -> int:
+    def state_size(optimizer: TensorflowOptimizer | LBFGS) -> int:
         return sum(int(tf.size(leaf)) * leaf.dtype.size for leaf in tf.nest.flatten(vars(optimizer))
                    if isinstance(leaf, (tf.Tensor, tf.Variable)))
 
     @staticmethod
     def cleanup() -> None:
         gc.collect()
-
-
-def _without_implementation(options: dict[str, Any]) -> dict[str, Any]:
-    """`options` without torch's choices of implementation (`fused`,
-    `foreach`), which do not apply."""
-    return {k: v for k, v in options.items() if k not in ("fused", "foreach")}
 
 
 def _as_real(value: tf.Tensor) -> tf.Tensor:

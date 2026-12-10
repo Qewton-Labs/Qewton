@@ -58,7 +58,7 @@ class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]
         )
         self._graph.setup(plan=False)
         self.data_source_node: DataNode = data_source_node
-        self.backend: type[ComputingBackend[TensorType]] = backend_or_in_use(backend)
+        self.backend: type[ComputingBackend[TensorType]] = backend
     def reset(self):
         self._state = NodeState.UNINITIALIZED
         self._set_port_values(None, None)

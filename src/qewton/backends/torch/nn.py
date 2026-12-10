@@ -42,7 +42,12 @@ class TorchNNBackend(NNBackend[torch.Tensor]):
     @staticmethod
     def batch_norm1d(x, running_mean, running_var, weight=None, bias=None, training=False,
                      momentum=0.1, eps=1e-5):
-        return _batch_norm(x, running_mean, running_var, weight, bias, training, momentum, eps)
+        # on copies of the running statistics, which F.batch_norm updates
+        # in training
+        if training and running_mean is not None:
+            running_mean, running_var = running_mean.clone(), running_var.clone()
+        out = torch.nn.functional.batch_norm(x, running_mean, running_var, weight, bias, training, momentum, eps)
+        return out, running_mean, running_var
 
     batch_norm2d = batch_norm1d
     batch_norm3d = batch_norm1d
@@ -60,14 +65,3 @@ class TorchNNBackend(NNBackend[torch.Tensor]):
         if mode in ("nearest", "area", "nearest-exact"):
             align_corners = None
         return torch.nn.functional.interpolate(x, size, scale_factor, mode, align_corners)
-
-
-def _batch_norm(x, running_mean, running_var, weight, bias, training, momentum, eps):
-    """`F.batch_norm` on copies of the running statistics, which it updates
-    in training; returned with the output."""
-    if training and running_mean is not None:
-        running_mean, running_var = running_mean.clone(), running_var.clone()
-    out = torch.nn.functional.batch_norm(
-        x, running_mean, running_var, weight, bias, training, momentum, eps
-    )
-    return out, running_mean, running_var

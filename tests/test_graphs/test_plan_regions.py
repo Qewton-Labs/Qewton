@@ -78,6 +78,14 @@ def test_compiled_regions_compute_the_same_and_compile_once_per_phase(counting):
     assert counts["compiled"] == 4
 
 
+def test_runs_until_a_node_compile_once(counting):
+    backend, counts = counting
+    graph, node = _graph(backend)
+    for _ in range(3):
+        graph.run(compiled=True, until=node)
+    assert counts == {"compiled": 2, "calls": 6}
+
+
 def test_an_uncompiled_run_runs_step_by_step(counting):
     backend, counts = counting
     graph, node = _graph(backend)
@@ -115,6 +123,14 @@ def test_a_value_not_kept_raises_until_a_run_keeps_it(counting):
     with pytest.raises(ValueError, match="not kept"):
         graph.value_of(node.output_ports[0])
     graph.run(compiled=True)
+    torch.testing.assert_close(graph.value_of(node.output_ports[0]), torch.sin(2.0 * torch.sin(X)))
+
+
+def test_an_evaluation_after_a_run_that_kept_nothing_gives_every_value(counting):
+    backend, _ = counting
+    graph, node = _graph(backend)
+    graph.run(compiled=True, keep=[])
+    graph.evaluate({}, [node.output_ports[0]])
     torch.testing.assert_close(graph.value_of(node.output_ports[0]), torch.sin(2.0 * torch.sin(X)))
 
 

@@ -58,7 +58,6 @@ class GridEmbeddingND(Node[TensorType]):
         self.batch_axes = BatchAxes(AxesDim(None))
         self.geo_axes = GeometryAxes(shape=tuple(AxesDim(None) for _ in range(dim)))
         super().__init__(name, backend=backend)
-        self.backend: type[Backend[TensorType]] = backend_or_in_use(backend)
         # the grid only depends on the boundaries and on the spatial shape, dtype and
         # device of the input
 

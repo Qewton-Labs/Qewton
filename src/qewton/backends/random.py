@@ -1,5 +1,6 @@
 import contextlib
 from abc import abstractmethod
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 import numpy as np
@@ -9,6 +10,15 @@ from qewton.config.devices import Device, cpu
 
 if TYPE_CHECKING:
     from qewton.backends.portable_random import PortableRandom
+
+
+def shape_of(shape: Any) -> tuple[int, ...]:
+    """A `shape` argument of a draw as tuple: None is (), a number one axis."""
+    if shape is None:
+        return ()
+    if isinstance(shape, Iterable):
+        return tuple(int(n) for n in shape)
+    return (int(shape),)
 
 
 class RandomBackend(Backend[TensorType], protocol=True):
@@ -87,17 +97,13 @@ class RandomBackend(Backend[TensorType], protocol=True):
     def _fold_in(key: Any, data: int) -> Any:
         """`fold_in` of the backend."""
 
-    @classmethod
-    def fold_data(cls, n: int) -> Any:
+    @staticmethod
+    def fold_data(n: int) -> Any:
         """`n` as data of `fold_in` passed into a compiled function, where
         keys are values of the backend (JAX, TF, see `keys_on_host`): a value
         of the backend, so the function derives its keys from it without
-        being compiled again for every `n`."""
-        return cls._fold_data(n)
-
-    @staticmethod
-    def _fold_data(n: int) -> Any:
-        """`fold_data` of the backend; `n` itself unless overridden."""
+        being compiled again for every `n`; `n` itself where keys live on
+        the host."""
         return n
 
     @classmethod
@@ -130,14 +136,7 @@ class RandomBackend(Backend[TensorType], protocol=True):
     @classmethod
     def standard_normal(cls, shape: Any, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """Samples from a standard normal distribution (mean=0, std=1)."""
-        if cls.portable is not None:
-            return cls.portable.standard_normal(shape, dtype, device)
-        return cls._standard_normal(shape, dtype, device)
-
-    @staticmethod
-    @abstractmethod
-    def _standard_normal(shape: Any, dtype: Any = None, device: Device | str = cpu) -> TensorType:
-        """`standard_normal` of the backend."""
+        return cls.normal(shape, 0.0, 1.0, dtype, device)
 
     @classmethod
     def uniform(cls, shape: Any, low: float = 0.0, high: float = 1.0, dtype: Any = None, device: Device | str = cpu) -> TensorType:
@@ -150,6 +149,12 @@ class RandomBackend(Backend[TensorType], protocol=True):
     @abstractmethod
     def _uniform(shape: Any, low: float = 0.0, high: float = 1.0, dtype: Any = None, device: Device | str = cpu) -> TensorType:
         """`uniform` of the backend."""
+
+    @classmethod
+    def seed(cls) -> int:
+        """A seed (31 bits) drawn from the global generator, so `set_seed`
+        determines it, e.g. of keys made later."""
+        return int(cls.randint(0, 2**31 - 1))
 
     @classmethod
     def randint(cls, low: int, high: Optional[int] = None, shape: Any = None, dtype: Any = None, device: Device | str = cpu) -> TensorType:

@@ -4,10 +4,10 @@ from pathlib import Path
 import numpy as np
 import tensorflow as tf
 
-from qewton.backends.base import DeepLearningBackend, _checked_outputs
+from qewton.backends.base import DeepLearningBackend, checked_outputs, load_array, save_array
 from qewton.backends.precision import Float32Precision
 from qewton.backends.selection import register_backend
-from qewton.backends.tensorflow.device import get_tf_device, qewton_device
+from qewton.backends.tensorflow.device import get_tf_device, on_device_of, qewton_device
 from qewton.backends.tensorflow.dtypes import DTYPES
 from qewton.backends.tensorflow.grad import TensorflowGradBackend
 from qewton.backends.tensorflow.linalg import TensorflowLinAlgBackend
@@ -63,11 +63,7 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
 
     @classmethod
     def placed(cls, values: tuple | list) -> contextlib.AbstractContextManager:
-        """`tf.device` of the first tensor among `values` that has a device."""
-        for value in values:
-            if isinstance(value, tf.Tensor) and value.device:
-                return tf.device(value.device)
-        return contextlib.nullcontext()
+        return on_device_of(values)
 
     @classmethod
     def on(cls, device: Device | str) -> contextlib.AbstractContextManager:
@@ -108,20 +104,11 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
 
     @classmethod
     def save_data(cls, data, path: str | Path):
-        """Saves `data` as `.npz` with its dtype; dtypes NumPy does not know
-        (bfloat16) are stored as their bits."""
-        path = Path(path).with_suffix(".npz")
-        array = data.numpy()
-        bits = array if array.dtype.isbuiltin else array.view(f"u{array.dtype.itemsize}")
-        np.savez(path, data=bits, dtype=data.dtype.name)
+        save_array(data.numpy(), path)
 
     @classmethod
     def load_data(cls, path: str | Path) -> tf.Tensor:
-        with np.load(Path(path).with_suffix(".npz")) as stored:
-            dtype = tf.as_dtype(str(stored["dtype"]))
-            array = stored["data"]
-        if array.dtype != dtype.as_numpy_dtype:
-            array = array.view(dtype.as_numpy_dtype)
+        array = load_array(path, lambda name: tf.as_dtype(name).as_numpy_dtype)
         with tf.device(get_tf_device(cpu)):
             return tf.constant(array)
 
@@ -144,7 +131,7 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
         dtypes = [DTYPES.native(dtype) for _, dtype in results]
 
         def on_host(*arrays):
-            outputs = _checked_outputs(f(*arrays), results)
+            outputs = checked_outputs(f(*arrays), results)
             return [output.astype(dtype.as_numpy_dtype) for output, dtype in zip(outputs, dtypes)]
 
         outputs = tf.numpy_function(on_host, list(args), dtypes, stateful=False)

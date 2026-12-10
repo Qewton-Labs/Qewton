@@ -115,13 +115,14 @@ class DifferentialOperator(Node[TensorType]):
 
     # Building blocks of the operators
 
-    def _unit(self, like: Any, feature_shape: tuple[int, ...], index: int) -> TensorType:
-        """The `index`-th unit vector of the flattened features, broadcast to
-        the shape of `like`."""
+    def _units(self, like: Any, feature_shape: tuple[int, ...]) -> list[TensorType]:
+        """The unit vectors of the flattened features in order, each
+        broadcast to the shape of `like`."""
         math = self.backend.math
         size = pymath.prod(feature_shape)
         eye = math.eye(size, dtype=self.backend.dtype_of(like), device=self.backend.device_of(like))
-        return math.broadcast_to(math.reshape(eye[index], feature_shape), tuple(math.shape(like)))
+        shape = tuple(math.shape(like))
+        return [math.broadcast_to(math.reshape(eye[index], feature_shape), shape) for index in range(size)]
 
     def _jacobian(self, f, u, x, mode: DifferentiationMode, u_feature_axes: int = 1, of: Callable | None = None) -> TensorType:
         """du/dx with the axes (*points, *features of u, components of x):
@@ -138,13 +139,12 @@ class DifferentialOperator(Node[TensorType]):
             u, pullback, *inner = grad.vjp(f, x, u, has_aux=of is not None)
             _computed(receiver, inner[0] if inner else u if evaluates else None)
             features = tuple(math.shape(u))[-u_feature_axes:]
-            rows = [pullback(self._unit(u, features, i)) for i in range(pymath.prod(features))]
+            rows = [pullback(unit) for unit in self._units(u, features)]
             jacobian = math.stack(rows, axis=-2)
             return math.reshape(jacobian, tuple(math.shape(jacobian))[:-2] + features + (math.shape(x)[-1],))
-        dim = math.shape(x)[-1]
         columns = []
-        for j in range(dim):
-            u, column, *inner = grad.jvp(f, x, self._unit(x, (dim,), j), has_aux=of is not None)
+        for unit in self._units(x, (math.shape(x)[-1],)):
+            u, column, *inner = grad.jvp(f, x, unit, has_aux=of is not None)
             _computed(receiver, inner[0] if inner else u)
             columns.append(column)
         return math.stack(columns, axis=-1)
@@ -334,15 +334,15 @@ class Laplacian(DifferentialOperator[TensorType]):
     def operator(self, f, u, x, *others, differentiation):
         math, grad = self.backend.math, self.backend.grad
         gradient, at_hand, outer = self._second_derivatives(f, u, x, differentiation)
-        dim = math.shape(x)[-1]
+        units = self._units(x, (math.shape(x)[-1],))
         if outer is DifferentiationMode.REVERSE:
             _, pullback, inner = grad.vjp(gradient, x, at_hand, has_aux=True)
             _computed(f, inner)
-            terms = [pullback(self._unit(x, (dim,), i))[..., i : i + 1] for i in range(dim)]
+            terms = [pullback(unit)[..., i : i + 1] for i, unit in enumerate(units)]
         else:
             terms = []
-            for i in range(dim):
-                _, column, inner = grad.jvp(gradient, x, self._unit(x, (dim,), i), has_aux=True)
+            for i, unit in enumerate(units):
+                _, column, inner = grad.jvp(gradient, x, unit, has_aux=True)
                 _computed(f, inner)
                 terms.append(column[..., i : i + 1])
         return sum(terms[1:], terms[0])

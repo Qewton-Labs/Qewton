@@ -81,20 +81,23 @@ def _has_gpu() -> bool:
 @pytest.mark.parametrize("library", list(GPU_MEMORY))
 def test_backend_reserves_gpu_memory_as_needed(library):
     """D8: TF grows its GPU memory, JAX does not preallocate, unless the
-    user configured it."""
+    user configured it. The share of the GPU taken while the process starts:
+    preallocated, TF takes about 95 %, JAX 75 %; grown, well below 1 %. The
+    free memory is that of the whole GPU, so a quarter leaves room for
+    other processes on it (e.g. other test workers)."""
     if library not in INSTALLED or not _has_gpu():
         pytest.skip(f"needs {library} and a GPU")
     code = (
         "from cuda.bindings import runtime\n"
-        "runtime.cudaSetDevice(0); before = runtime.cudaMemGetInfo()[1]\n"
+        "runtime.cudaSetDevice(0); _, before, total = runtime.cudaMemGetInfo()\n"
         f"{GPU_MEMORY[library]}"
-        "print((before - runtime.cudaMemGetInfo()[1]) / 1e9)\n"
+        "print((before - runtime.cudaMemGetInfo()[1]) / total)\n"
     )
     env = {k: v for k, v in os.environ.items() if k not in ("TF_FORCE_GPU_ALLOW_GROWTH", "XLA_PYTHON_CLIENT_PREALLOCATE")}
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                             env=dict(env, TF_CPP_MIN_LOG_LEVEL="3"), timeout=600)
     assert result.returncode == 0, result.stderr[-2000:]
-    assert float(result.stdout.split()[-1]) < 1.0
+    assert float(result.stdout.split()[-1]) < 0.25
 
 
 @pytest.mark.slow

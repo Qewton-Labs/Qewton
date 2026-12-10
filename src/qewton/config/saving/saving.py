@@ -136,7 +136,7 @@ class Serializer:
                     SavingKeys.KEY_MODULE: obj.__class__.__module__,
                     SavingKeys.KEY_VALUES: obj.value,
                 }
-            elif (backend := _backend_of_tensor(obj)) is not None:
+            elif (backend := _backend_of(obj)) is not None:
                 # a tensor of a backend: saved by it in a parameter file
                 param_extension = f"parameter_{self.file_counter}"
                 param_path = self.parameter_path / param_extension
@@ -144,7 +144,7 @@ class Serializer:
                 backend.save_data(obj, path=param_path)  # type: ignore
                 self.id_dictionary[obj_id] = {
                     SavingKeys.KEY_TYPE: SavingKeys.KEY_BACKEND_PARAMETER,
-                    SavingKeys.KEY_CLASS: _name_of(backend),
+                    SavingKeys.KEY_CLASS: _backend_name(backend),
                     SavingKeys.KEY_VALUES: param_extension,
                 }
 
@@ -301,17 +301,13 @@ class Serializable(Protocol):
             setattr(self, k, serializer.id_to_obj[v])
 
 
-def _backend_of_tensor(obj: Any):
-    """The imported backend whose tensors `obj` is one of, else None."""
-    from qewton.backends import registered_backends
+def _backend_of(obj: Any):
+    from qewton.backends import backend_of  # imported late: backends import config
 
-    for backend in registered_backends():
-        if isinstance(obj, backend.default_dtype):
-            return backend
-    return None
+    return backend_of(obj)
 
 
-def _name_of(backend) -> str:
+def _backend_name(backend) -> str:
     from qewton.backends import name_of
 
     return name_of(backend)

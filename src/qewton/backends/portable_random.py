@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+from qewton.backends.random import shape_of
 from qewton.config import dtypes as qd
 from qewton.config.devices import Device, cpu
 
@@ -98,12 +99,8 @@ class PortableRandom:
                 n = _count(shape)
                 real = self.backend.cast_dtype(parts[:n], dtype)
                 imaginary = self.backend.cast_dtype(parts[n:], dtype)
-                return self.backend.math.reshape(real + imaginary * 1j + mean, _shape(shape))
+                return self.backend.math.reshape(real + imaginary * 1j + mean, shape_of(shape))
             return self._cast(mean + std * self._normal(_count(shape), device), shape, dtype)
-
-    def standard_normal(self, shape: Any, dtype: Any = None, device: Device | str = cpu) -> Any:
-        with self.backend.on(device):
-            return self.normal(shape, 0.0, 1.0, dtype, device)
 
     def randint(self, low: int, high: int | None = None, shape: Any = None, dtype: Any = None,
                 device: Device | str = cpu) -> Any:
@@ -111,7 +108,7 @@ class PortableRandom:
             if high is None:
                 low, high = 0, low
             values = low + self._below(high - low, _count(shape), device)
-            return self.backend.cast_dtype(self.backend.math.reshape(values, _shape(shape)),
+            return self.backend.cast_dtype(self.backend.math.reshape(values, shape_of(shape)),
                                            qd.Int64 if dtype is None else dtype)
 
     def permutation(self, x: Any, device: Device | str = cpu) -> Any:
@@ -148,7 +145,7 @@ class PortableRandom:
                     # the largest weighted Gumbel scores: weighted, without replacement
                     scores = math_.log(weights) - math_.log(-math_.log(self._open_uniform(n, device)))
                     index = math_.argsort(-scores)[:count]
-            index = math_.reshape(self.backend.cast_dtype(index, qd.Int64), () if shape is None else _shape(shape))
+            index = math_.reshape(self.backend.cast_dtype(index, qd.Int64), () if shape is None else shape_of(shape))
             return index if population is None else math_.take(population, index, axis=0)
 
     def exponential(self, shape: Any, scale: float = 1.0, dtype: Any = None,
@@ -173,7 +170,7 @@ class PortableRandom:
         with self.backend.on(device):
             mean = np.asarray(self._numpy(mean), np.float64)
             factor = np.linalg.cholesky(np.asarray(self._numpy(cov), np.float64))
-            sample_shape = _shape(shape) + mean.shape
+            sample_shape = shape_of(shape) + mean.shape
             z = self.backend.math.reshape(self._normal(_count(sample_shape), device), sample_shape)
             to = lambda array: self.backend.build_tensor(array, qd.Float64, device)  # noqa: E731
             values = to(mean) + self.backend.math.einsum("...j,ij->...i", z, to(factor))
@@ -256,7 +253,7 @@ class PortableRandom:
     # endregion
 
     def _cast(self, values: Any, shape: Any, dtype: Any) -> Any:
-        values = self.backend.math.reshape(values, _shape(shape))
+        values = self.backend.math.reshape(values, shape_of(shape))
         return self.backend.cast_dtype(values, qd.Float32 if dtype is None else dtype)
 
     def _words(self, words: list[int], like: Any = None) -> Any:
@@ -270,7 +267,7 @@ class PortableRandom:
         return self.backend.math.zeros((n,), dtype=qd.Int64, device=self.backend.device_of(like))
 
     def _is_value(self, x: Any) -> bool:
-        return isinstance(x, self.backend.default_dtype) if isinstance(self.backend.default_dtype, type) else False
+        return isinstance(x, self.backend.default_dtype)
 
     def _numpy(self, x: Any) -> Any:
         return self.backend.to_numpy(x) if self._is_value(x) else x
@@ -279,16 +276,8 @@ class PortableRandom:
 _REJECTION = "Portable mode draws no {} numbers (their samplers reject and draw again); use the backend's generator."
 
 
-def _shape(shape: Any) -> tuple:
-    if shape is None:
-        return ()
-    if isinstance(shape, int):
-        return (shape,)
-    return tuple(int(n) for n in shape)
-
-
 def _count(shape: Any) -> int:
-    return math.prod(_shape(shape))
+    return math.prod(shape_of(shape))
 
 
 def _dtype_of(x: Any) -> Any:

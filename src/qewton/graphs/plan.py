@@ -7,6 +7,7 @@ import zlib
 from collections.abc import Callable, Iterable, Mapping
 import contextlib
 import dataclasses
+import functools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -171,38 +172,51 @@ class Plan:
     def __init__(self, steps: Iterable[Step], tracked: Mapping[Place, type] | None = None) -> None:
         self.steps: tuple[Step, ...] = tuple(steps)
         self.tracked: dict[Place, type] = dict(tracked or {})
-        self._regions: list[Region] | None = None
-        self._read_after: list[frozenset[Place]] | None = None
         self._compiled: dict[tuple[int, EvaluationPhase, tuple[Place, ...]], Callable] = {}
+        self._parts: dict[frozenset[Node], Plan] = {}
 
-    @property
+    @functools.cached_property
     def regions(self) -> list[Region]:
         """The steps grouped into regions, in order: maximal runs of
         `TRACEABLE` steps (compiled) and the other steps between them."""
-        if self._regions is None:
-            self._regions = _regions_of(self.steps)
-            read: set[Place] = set()
-            read_after = []
-            for region in reversed(self._regions):
-                read_after.append(frozenset(read))
-                read.update(region.reads)
-            self._read_after = read_after[::-1]
-        return self._regions
+        return _regions_of(self.steps)
 
-    @property
-    def random_backends(self) -> set[type]:
-        """The backends of the random steps, which read a key of the run."""
-        return {step.node.backend for step in self.steps if step.random is not None}
+    @functools.cached_property
+    def _read_after(self) -> list[frozenset[Place]]:
+        """For each region, the places the regions after it read."""
+        read: set[Place] = set()
+        read_after = []
+        for region in reversed(self.regions):
+            read_after.append(frozenset(read))
+            read.update(region.reads)
+        return read_after[::-1]
 
-    @property
+    @functools.cached_property
+    def random_backends(self) -> tuple[type, ...]:
+        """The backends of the random steps, which read a key of the run, in
+        order of their names (the order their keys are made in)."""
+        backends = {step.node.backend for step in self.steps if step.random is not None}
+        return tuple(sorted(backends, key=lambda backend: backend.__name__))
+
+    @functools.cached_property
     def state_updates(self) -> dict[Node, Place]:
         """For each StateNode the steps change, the place of its last new
         value: assigned to it after a run."""
         return {state: place for step in self.steps for place, state in step.states}
 
+    def assign_states(self, values: Mapping[Place, Any]) -> None:
+        """Assign each StateNode the steps change its last new value in
+        `values`."""
+        for state, place in self.state_updates.items():
+            state.assign(values[place])
+
     def of(self, owners: set[Node]) -> Plan:
-        """The steps that belong to `owners`, in order."""
-        return Plan((step for step in self.steps if step.owner in owners), self.tracked)
+        """The steps that belong to `owners`, in order; the same plan for the
+        same owners, with its compiled functions."""
+        key = frozenset(owners)
+        if key not in self._parts:
+            self._parts[key] = Plan((step for step in self.steps if step.owner in key), self.tracked)
+        return self._parts[key]
 
     def between(self, x: Place, u: Place) -> Plan:
         """The steps that depend on the value at `x` and that the value at
@@ -274,14 +288,7 @@ class Plan:
     def reads_from_outside(self) -> tuple[Place, ...]:
         """The places the steps read that none of them computes, in order
         of first reading (inputs of a function of the plan)."""
-        written = {place for step in self.steps for place in step.outputs}
-        reads = {
-            place: None
-            for step in self.steps
-            for place in _places_read(step)
-            if place not in written
-        }
-        return tuple(reads)
+        return _read_from_outside(self.steps)
 
     def evaluate(
         self,
@@ -324,23 +331,19 @@ class Plan:
         for place in self.tracked.keys() & values.keys():
             values[place] = self.tracked[place].grad.track(values[place])
         if on_node_done is not None or not compiled:
-            last_step = {id(step.owner): index for index, step in enumerate(self.steps)}
+            last_step = {step.owner: index for index, step in enumerate(self.steps)}
             for index, step in enumerate(self.steps):
                 self._run(step, values, mode, replaying=False)
-                if on_node_done is not None and last_step[id(step.owner)] == index:
+                if on_node_done is not None and last_step[step.owner] == index:
                     on_node_done(step.owner, values)
             return values
-        kept = None if keep is None else frozenset(keep) | frozenset(self.state_updates.values())
+        kept = None if keep is None else self._kept(keep)
         for index, region in enumerate(self.regions):
             if not region.compiled:
                 for step in region.steps:
                     self._run(step, values, mode, replaying=False)
                 continue
-            if kept is None:
-                returned = region.writes
-            else:
-                needed = self._read_after[index] | kept
-                returned = tuple(place for place in region.writes if place in needed)
+            returned = region.writes if kept is None else self._returned(index, kept)
             function = self._compiled_function(index, region, mode, returned)
             outputs = function([value_at(values, place) for place in region.reads])
             for place in region.writes:
@@ -351,14 +354,25 @@ class Plan:
     def unkept(self, keep: Iterable[Place]) -> frozenset[Place]:
         """The places a compiled evaluation with `keep` returns no value for:
         outputs of compiled regions that are neither read later nor kept."""
-        kept = frozenset(keep) | frozenset(self.state_updates.values())
+        kept = self._kept(keep)
         return frozenset(
             place
             for index, region in enumerate(self.regions)
             if region.compiled
             for place in region.writes
-            if place not in self._read_after[index] and place not in kept
+            if place not in self._returned(index, kept)
         )
+
+    def _kept(self, keep: Iterable[Place]) -> frozenset[Place]:
+        """`keep` and the new values of states, which are assigned after a
+        run."""
+        return frozenset(keep) | frozenset(self.state_updates.values())
+
+    def _returned(self, index: int, kept: frozenset[Place]) -> tuple[Place, ...]:
+        """The places compiled region `index` returns: those read after it
+        and those `kept`."""
+        needed = self._read_after[index] | kept
+        return tuple(place for place in self.regions[index].writes if place in needed)
 
     def _compiled_function(
         self, index: int, region: Region, mode: EvaluationPhase, returned: tuple[Place, ...]
@@ -471,41 +485,45 @@ def _compilable(step: Step) -> bool:
     return NodeProperty.TRACEABLE in step.node.properties and not _sourceless(step)
 
 
-def _differentiated_steps(steps: tuple[Step, ...]) -> set[int]:
-    """The ids of the steps whose values are differentiated with respect to
+def _differentiated_steps(steps: tuple[Step, ...]) -> set[Step]:
+    """The steps whose values are differentiated with respect to
     values: derivative steps, the steps on their paths, the steps of nodes
     differentiating their inputs and the steps those inputs depend on."""
-    ids = set()
+    found: set[Step] = set()
     producer = {place: step for step in steps for place in step.outputs}
     for step in steps:
         if isinstance(step, DerivativeStep):
-            ids.add(id(step))
-            ids.update(id(path_step) for path_step in step.path.steps)
+            found.add(step)
+            found.update(step.path.steps)
         elif NodeProperty.DIFFERENTIATES_INPUTS in step.node.properties:
             todo = [step]
             while todo:
                 current = todo.pop()
-                if id(current) not in ids:
-                    ids.add(id(current))
+                if current not in found:
+                    found.add(current)
                     todo.extend(producer[s] for s in current.sources if s in producer)
-    return ids
+    return found
 
 
-def _region(steps: tuple[Step, ...], differentiated: set[int]) -> Region:
+def _region(steps: tuple[Step, ...], differentiated: set[Step]) -> Region:
     backends = {step.node.backend for step in steps if issubclass(step.node.backend, ComputingBackend)}
     # compiled: traceable steps with inputs, of one backend
     compiled = _compilable(steps[0]) and len(backends) == 1
-    writes = tuple(place for step in steps for place in step.outputs)
-    written = set(writes)
-    reads = {place: None for step in steps for place in _places_read(step) if place not in written}
     return Region(
         steps,
         compiled,
         next(iter(backends)) if compiled else None,
-        tuple(reads),
-        writes,
-        differentiated=any(id(step) in differentiated for step in steps),
+        _read_from_outside(steps),
+        tuple(place for step in steps for place in step.outputs),
+        differentiated=any(step in differentiated for step in steps),
     )
+
+
+def _read_from_outside(steps: tuple[Step, ...]) -> tuple[Place, ...]:
+    """The places `steps` read that none of them computes, in order of
+    first reading."""
+    written = {place for step in steps for place in step.outputs}
+    return tuple({place: None for step in steps for place in _places_read(step) if place not in written})
 
 
 def _places_read(step: Step) -> list[Place]:
@@ -603,7 +621,7 @@ def _with_states(step: Step, latest: dict[Place, Place]) -> Step:
         states.append((place, state_place[1].node))
     if sources == step.sources and not states:
         return step
-    return Step(step.node, sources, step.outputs, step.owner, states=tuple(states))
+    return dataclasses.replace(step, sources=sources, states=tuple(states))
 
 
 def _derivative_step(step: Step, earlier: Plan, config_of: Callable[[Place], Any]) -> DerivativeStep:
@@ -660,7 +678,7 @@ def _components(config: Any) -> int | None:
 
 def _check_floating(node: Node, config: Any) -> None:
     element_dtype = None if config is None else config.element_dtype
-    if any(element_dtype is dtype for dtype in _NOT_FLOATING):
+    if qd.is_not_floating(element_dtype):
         raise ValueError(f"{node.name} differentiates with respect to {element_dtype.__name__} values; "
                          "derivatives need floating values.")
 
@@ -671,6 +689,3 @@ def _check_differentiates_values(node: Node) -> None:
             f"{node.name} differentiates its inputs itself, which {node.backend.__name__} cannot do "
             "on values; express the derivatives with differential operators in the graph."
         )
-
-
-_NOT_FLOATING = (qd.Bool, qd.Int8, qd.Int16, qd.Int32, qd.Int64, qd.UInt8, qd.UInt16, qd.UInt32, qd.UInt64)

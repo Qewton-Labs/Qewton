@@ -4,12 +4,8 @@ from typing import Any, Literal
 import numpy as np
 import tensorflow as tf
 
-from qewton.backends.nn import NNBackend
+from qewton.backends.nn import NNBackend, as_tuple, pool_padding
 from qewton.backends.tensorflow.dtypes import as_tensor
-
-
-def _tuple(value: Any, n: int) -> tuple:
-    return tuple(value) if isinstance(value, (tuple, list)) else (value,) * n
 
 
 def _last(x: tf.Tensor) -> tf.Tensor:
@@ -30,8 +26,8 @@ def _every(x: tf.Tensor, stride: tuple) -> tf.Tensor:
 def _conv(x, weight, bias, stride, padding, dilation, groups, n: int):
     """A convolution in torch's layout: x (batch, in, *space), weight
     (out, in / groups, *kernel)."""
-    stride, dilation = _tuple(stride, n), _tuple(dilation, n)
-    if groups == 1 and all(k == 1 for k in weight.shape[2:]) and not any(_tuple(padding, n)):
+    stride, dilation = as_tuple(stride, n), as_tuple(dilation, n)
+    if groups == 1 and all(k == 1 for k in weight.shape[2:]) and not any(as_tuple(padding, n)):
         # kernel 1: a matrix product over the channels (under XLA several
         # times faster than its convolution, SPEC findings W17e)
         x = x[(slice(None), slice(None), *(slice(None, None, s) for s in stride))]
@@ -39,7 +35,7 @@ def _conv(x, weight, bias, stride, padding, dilation, groups, n: int):
         if bias is not None:
             out = out + tf.reshape(bias, [-1] + [1] * n)
         return out
-    pads = [[0, 0]] + [[p, p] for p in _tuple(padding, n)] + [[0, 0]]
+    pads = [[0, 0]] + [[p, p] for p in as_tuple(padding, n)] + [[0, 0]]
     inputs = tf.pad(_last(x), pads)
     # TensorFlow's filters: (*kernel, in / groups, out)
     filters = tf.transpose(weight, [*range(2, weight.ndim), 1, 0])
@@ -59,21 +55,6 @@ def _conv(x, weight, bias, stride, padding, dilation, groups, n: int):
     if bias is not None:
         out = out + bias
     return _first(out)
-
-
-def _pool_padding(sizes, kernel, stride, padding, dilation, ceil_mode):
-    """The (low, high) padding per spatial axis, with torch's ceil mode: one
-    more window if it starts inside the input or the left padding."""
-    pads = []
-    for size, k, s, p, d in zip(sizes, kernel, stride, padding, dilation):
-        span = d * (k - 1) + 1
-        windows = (size + 2 * p - span) / s + 1
-        count = math.ceil(windows) if ceil_mode else math.floor(windows)
-        if ceil_mode and (count - 1) * s >= size + p:
-            count -= 1
-        high = (count - 1) * s + span - size - p
-        pads.append((p, max(high, 0)))
-    return pads
 
 
 def _pool(x, kind, kernel, stride, dilation):
@@ -100,21 +81,21 @@ def _strided_pool(x, kind, kernel, stride, dilation):
 
 
 def _max_pool(x, kernel_size, stride, padding, dilation, ceil_mode, n: int):
-    kernel = _tuple(kernel_size, n)
-    stride = kernel if stride is None else _tuple(stride, n)
-    dilation = _tuple(dilation, n)
-    pads = _pool_padding(x.shape[2:], kernel, stride, _tuple(padding, n), dilation, ceil_mode)
+    kernel = as_tuple(kernel_size, n)
+    stride = kernel if stride is None else as_tuple(stride, n)
+    dilation = as_tuple(dilation, n)
+    pads = pool_padding(x.shape[2:], kernel, stride, as_tuple(padding, n), dilation, ceil_mode)
     lowest = -math.inf if x.dtype.is_floating else x.dtype.min
     padded = tf.pad(_last(x), [[0, 0], *pads, [0, 0]], constant_values=lowest)
     return _first(_pool(padded, "MAX", kernel, stride, dilation))
 
 
 def _avg_pool(x, kernel_size, stride, padding, ceil_mode, count_include_pad, n: int):
-    kernel = _tuple(kernel_size, n)
-    stride = kernel if not stride else _tuple(stride, n)
-    padding = _tuple(padding, n)
+    kernel = as_tuple(kernel_size, n)
+    stride = kernel if not stride else as_tuple(stride, n)
+    padding = as_tuple(padding, n)
     ones = (1,) * n
-    pads = _pool_padding(x.shape[2:], kernel, stride, padding, ones, ceil_mode)
+    pads = pool_padding(x.shape[2:], kernel, stride, padding, ones, ceil_mode)
     size = math.prod(kernel)
     sums = _pool(tf.pad(_last(x), [[0, 0], *pads, [0, 0]]), "AVG", kernel, stride, ones) * size
     # torch divides by the window inside the input and its explicit
@@ -262,15 +243,8 @@ class TensorflowNNBackend(NNBackend[tf.Tensor]):
                      momentum=0.1, eps=1e-5) -> tf.Tensor:
         return _batch_norm(x, running_mean, running_var, weight, bias, training, momentum, eps)
 
-    @staticmethod
-    def batch_norm2d(x, running_mean, running_var, weight=None, bias=None, training=False,
-                     momentum=0.1, eps=1e-5) -> tf.Tensor:
-        return _batch_norm(x, running_mean, running_var, weight, bias, training, momentum, eps)
-
-    @staticmethod
-    def batch_norm3d(x, running_mean, running_var, weight=None, bias=None, training=False,
-                     momentum=0.1, eps=1e-5) -> tf.Tensor:
-        return _batch_norm(x, running_mean, running_var, weight, bias, training, momentum, eps)
+    batch_norm2d = batch_norm1d
+    batch_norm3d = batch_norm1d
 
     @staticmethod
     def interpolate(
@@ -282,8 +256,8 @@ class TensorflowNNBackend(NNBackend[tf.Tensor]):
     ) -> tf.Tensor:
         n = x.ndim - 2
         if size is None:
-            size = tuple(int(math.floor(s * f)) for s, f in zip(x.shape[2:], _tuple(scale_factor, n)))
-        size = _tuple(size, n)
+            size = tuple(int(math.floor(s * f)) for s, f in zip(x.shape[2:], as_tuple(scale_factor, n)))
+        size = as_tuple(size, n)
         if mode == "nearest":
             # torch's nearest: source index floor(i * in / out)
             out = x

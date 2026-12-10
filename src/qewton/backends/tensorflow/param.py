@@ -1,10 +1,9 @@
-import math
-
 import tensorflow as tf
 
-from qewton.backends.param import ParameterBackend
+from qewton.backends.param import ParameterBackend, initial_weights
 from qewton.backends.tensorflow.device import get_tf_device
-from qewton.backends.tensorflow.random import GENERATOR
+from qewton.backends.tensorflow.random import TensorflowRandomBackend
+from qewton.config.devices import cpu
 
 
 class TensorflowParameterBackend(ParameterBackend[tf.Tensor]):
@@ -22,12 +21,9 @@ class TensorflowParameterBackend(ParameterBackend[tf.Tensor]):
             raise ValueError("Either 'shape' or 'tensor' must be provided to initialize.")
         shape = tuple(int(s) for s in shape)
         if len(shape) <= 1:
-            return tf.zeros(shape, tf.float32)
-        # Xavier normal with gain 5/3, fans as torch counts them
-        receptive = math.prod(shape[2:])
-        fan_in, fan_out = shape[1] * receptive, shape[0] * receptive
-        std = 5.0 / 3.0 * math.sqrt(2.0 / (fan_in + fan_out))
-        return std * GENERATOR.normal(shape, dtype=tf.float32)
+            with tf.device(get_tf_device(cpu)):
+                return tf.zeros(shape, tf.float32)
+        return initial_weights(TensorflowRandomBackend, shape)
 
     @staticmethod
     def to(data: tf.Tensor, device) -> tf.Tensor:

@@ -1,11 +1,10 @@
-import math
-
 import jax
 import jax.numpy as jnp
 
 from qewton.backends.jax.device import get_jax_device
-from qewton.backends.jax.random import KEYS
-from qewton.backends.param import ParameterBackend
+from qewton.backends.jax.random import JaxRandomBackend
+from qewton.backends.param import ParameterBackend, initial_weights
+from qewton.config.devices import cpu
 
 
 class JaxParameterBackend(ParameterBackend[jax.Array]):
@@ -21,12 +20,8 @@ class JaxParameterBackend(ParameterBackend[jax.Array]):
         if shape is None:
             raise ValueError("Either 'shape' or 'tensor' must be provided to initialize.")
         if len(shape) <= 1:
-            return jnp.zeros(shape, jnp.float32)
-        # Xavier normal with gain 5/3, fans as torch counts them
-        receptive = math.prod(shape[2:])
-        fan_in, fan_out = shape[1] * receptive, shape[0] * receptive
-        std = 5.0 / 3.0 * math.sqrt(2.0 / (fan_in + fan_out))
-        return std * jax.random.normal(KEYS.next(), shape, jnp.float32)
+            return jnp.zeros(shape, jnp.float32, device=get_jax_device(cpu))
+        return initial_weights(JaxRandomBackend, shape)
 
     @staticmethod
     def to(data: jax.Array, device) -> jax.Array:

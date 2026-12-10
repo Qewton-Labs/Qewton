@@ -3,11 +3,13 @@ compile with the gradient and the update."""
 
 from __future__ import annotations
 
+import warnings
 from abc import ABC, abstractmethod
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Iterator
 
 from qewton.backends.optim import RunInputs
+from qewton.config import dtypes as qd
 from qewton.graphs.plan import run_key_place
 from qewton.optim.base import EvaluationPhase
 
@@ -81,7 +83,7 @@ class _GraphPart:
     def __init__(self, graph, constraints: list, bound: set) -> None:
         self.graph, self.constraints, self.bound = graph, constraints, bound
         self.loss_places = [graph.place_of(c.loss_port) for c in constraints]
-        self._host_values: dict = {}
+        self.host_values: dict = {}
         self.layout: tuple = ()
         self._split()
 
@@ -93,7 +95,7 @@ class _GraphPart:
         host_places = {place for step in self.host.steps for place in step.outputs}
         self.reads = tuple(place for place in self.function.reads_from_outside() if place in host_places)
         self.in_step = [step for step in self.function.steps if step.inputs is not None]
-        self.key_backends = sorted(self.function.random_backends, key=lambda b: b.__name__)
+        self.key_backends = self.function.random_backends
         # keys on the host (torch, portable keys) are derived there
         self.keys_on_host = any(b.random.keys_on_host() for b in self.key_backends)
         self.layout = self._current_layout()
@@ -105,7 +107,7 @@ class _GraphPart:
             self._split()
         train = EvaluationPhase.TRAIN
         host_keys = self.graph.run_keys(self.host, train, iteration)  # counts the run
-        self._host_values = self.host.evaluate(host_keys, train, step=iteration)
+        self.host_values = self.host.evaluate(host_keys, train, step=iteration)
         fixed, varying = [], []
         for step in self.in_step:
             step.node.set_mode(train)
@@ -121,7 +123,7 @@ class _GraphPart:
             keys = [self.graph.run_key(b, train, iteration) for b in self.key_backends]
         else:
             keys = [b.random.fold_data(iteration) for b in self.key_backends]
-        return fixed, [[self._host_values[place] for place in self.reads], varying], keys
+        return fixed, [[self.host_values[place] for place in self.reads], varying], keys
 
     def losses(self, fixed: list, varying: list, keys: list, weights: list,
                compiled_regions: bool) -> dict[str, Any]:
@@ -135,8 +137,7 @@ class _GraphPart:
         values = self.function.evaluate(
             given, EvaluationPhase.TRAIN, compiled=compiled_regions, keep=self.loss_places,
         )
-        for state, place in self.function.state_updates.items():
-            state.assign(values[place])
+        self.function.assign_states(values)
         losses = {}
         for constraint, place, weight in zip(self.constraints, self.loss_places, weights):
             loss = values[place]
@@ -185,8 +186,6 @@ class GraphTrainingStep(TrainingStep):
         self.compiled = compile and blocking is None
         self._compiled_regions = compile and not self.compiled
         if compile and blocking is not None:
-            import warnings
-
             warnings.warn(
                 f"The training step runs compiled by regions, not as a whole: {blocking.name} "
                 "cannot be traced or is of a second backend.",
@@ -203,8 +202,6 @@ class GraphTrainingStep(TrainingStep):
             value *= constraint.activation_condition(iteration)
         cached = self._weights.get(constraint.name)
         if cached is None or cached[0] != value:
-            from qewton.config import dtypes as qd
-
             cached = (value, self.backend.build_tensor(value, dtype=qd.Float32, device=self.device))
             self._weights[constraint.name] = cached
         return cached[1]
@@ -231,16 +228,18 @@ class GraphTrainingStep(TrainingStep):
 
     def finish(self) -> None:
         for part in self.parts:
-            part.graph.remember(part._host_values)
+            part.graph.remember(part.host_values)
 
 
-class IterationKeys:
-    """The keys functions of nodes draw random numbers from in an
-    iteration: from `seed`, the phase and the iteration, for the backend of
-    each node (``random.keyed``).
+class NodeIterations:
+    """The iterations of a phase in which functions evaluate nodes outside
+    a graph: in each, the nodes are set to the phase and the iteration
+    (:meth:`~qewton.graphs.nodes.Node.set_step`), and the backend of each
+    node draws random numbers from a key of `seed`, the phase and the
+    iteration (``random.keyed``).
 
     Args:
-        nodes: The nodes whose backends draw.
+        nodes: The nodes the functions evaluate.
         phase: The evaluation phase.
         seed: The seed; None draws it from the backend's generator at the
             first iteration, so `set_seed` determines it.
@@ -248,17 +247,28 @@ class IterationKeys:
 
     def __init__(self, nodes: list, phase: EvaluationPhase, seed: int | None = None) -> None:
         self.nodes, self.phase, self.seed = nodes, phase, seed
+        self.backends = sorted({node.backend for node in nodes}, key=lambda b: b.__name__)
 
-    def keyed(self, iteration: int) -> ExitStack:
-        """The context in which the backends draw from the keys of
-        `iteration`."""
+    @contextmanager
+    def at(self, iteration: int) -> Iterator[None]:
+        """The context of `iteration`."""
+        for node in self.nodes:
+            node.set_mode(self.phase)
+            node.set_step(iteration)
+        try:
+            with self._keyed(iteration):
+                yield
+        finally:
+            for node in self.nodes:
+                node.set_step(None)
+
+    def _keyed(self, iteration: int) -> ExitStack:
         stack = ExitStack()
-        backends = sorted({node.backend for node in self.nodes}, key=lambda b: b.__name__)
-        if not backends:
+        if not self.backends:
             return stack
         if self.seed is None:
-            self.seed = int(backends[0].to_numpy(backends[0].random.randint(0, 2**31 - 1)))
-        for backend in backends:
+            self.seed = self.backends[0].random.seed()
+        for backend in self.backends:
             random = backend.random
             phase_key = random.fold_in(random.key(self.seed), self.phase.value)
             stack.enter_context(random.keyed(random.fold_in(phase_key, iteration)))
@@ -277,33 +287,25 @@ class FunctionTrainingStep(TrainingStep):
         nodes: The nodes the functions evaluate.
         parameters: The trainable parameters of the trainer.
         state_nodes: The StateNodes of the trainer.
-        seed: The seed of the keys (see :class:`IterationKeys`).
+        seed: The seed of the keys (see :class:`NodeIterations`).
     """
 
     def __init__(self, functions: list[Callable], nodes: list, parameters, state_nodes: list,
                  seed: int | None = None) -> None:
         super().__init__(parameters, state_nodes)
         self.functions, self.nodes = functions, nodes
-        self.keys = IterationKeys(nodes, EvaluationPhase.TRAIN, seed)
+        self.names = [fn.__name__ for fn in functions]
+        if len(set(self.names)) != len(self.names):
+            raise ValueError(
+                "Two different losses have the same name, so one would overwrite the other. "
+                "Give them distinct names."
+            )
+        self.iterations = NodeIterations(nodes, EvaluationPhase.TRAIN, seed)
 
     def inputs(self, iteration: int, phase_idx: int, state) -> RunInputs:
         return RunInputs([], [iteration, phase_idx, state], [])
 
     def _losses(self, inputs: RunInputs) -> dict[str, Any]:
         iteration, phase_idx, state = inputs.varying
-        for node in self.nodes:
-            node.set_mode(EvaluationPhase.TRAIN)
-            node.set_step(iteration)
-        try:
-            with self.keys.keyed(iteration):
-                values = [fn(phase_idx, state) for fn in self.functions]
-        finally:
-            for node in self.nodes:
-                node.set_step(None)
-        names = [fn.__name__ for fn in self.functions]
-        if len(set(names)) != len(names):
-            raise ValueError(
-                "Two different losses have the same name, so one would overwrite the other. "
-                "Give them distinct names."
-            )
-        return dict(zip(names, values))
+        with self.iterations.at(iteration):
+            return dict(zip(self.names, (fn(phase_idx, state) for fn in self.functions)))

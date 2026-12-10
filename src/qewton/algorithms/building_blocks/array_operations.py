@@ -62,7 +62,7 @@ class Slice(Node[TensorType]):
     ):
         backend = backend_or_in_use(backend)
         self.slice_obj = slice_config
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+        self.backend: type[DeepLearningBackend[TensorType]] = backend
         self.slice_config = slice_config
         super().__init__(name if name is not None else "SliceNode", backend=backend)
 
@@ -133,7 +133,6 @@ class SplitVariables(Node[TensorType]):
         super().__init__(
             name if name is not None else "SplitVariablesNode", backend=backend
         )
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
         self.split_into = split_into
         self.split_sections = [var.dim for var in split_into]
         # The pieces keep every axis of the input but the features, which are
@@ -184,7 +183,6 @@ class ConcatVariables(Node[TensorType]):
         super().__init__(
             name if name is not None else "ConcatVariablesNode", backend=backend
         )
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
         self.in_variables = in_variables
         self.check_unique_var_keys()
         self.concat_dim = concat_dim
@@ -260,7 +258,6 @@ class AsVariable(Node[TensorType]):
         super().__init__(
             name if name is not None else f"As{variable.name}", backend=backend
         )
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
         self.variable = variable
         # All axes but the features (the last axes) pass through; the
         # Variable is declared statically, as for SplitVariables.
@@ -304,7 +301,6 @@ class ConcatNode(Node[TensorType]):
         self.concat_dim = concat_dim
         self.num_of_input_ports = num_of_input_ports
         super().__init__(name=None, backend=backend)
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
         self._input_ports = []
         for i in range(num_of_input_ports):
             self._input_ports.append(
@@ -337,7 +333,7 @@ class Narrow(Node[TensorType]):
         self.start = start
         self.l = length if length is not None else NO_DEFAULT
         super().__init__(name=None, backend=backend)
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+
     def forward(
         self,
         x: Annotated[TensorType, DataConfiguration.empty()],
@@ -365,7 +361,7 @@ class Squeeze(Node[TensorType]):
         backend = backend_or_in_use(backend)
         super().__init__(name if name is not None else "SqueezeNode", backend=backend)
         self.dim = dim
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+
     def forward(
         self, inp: Annotated[TensorType, DataConfiguration.empty()]
     ) -> Annotated[TensorType, DataConfiguration.empty()]:
@@ -388,7 +384,7 @@ class Unsqueeze(Node[TensorType]):
         backend = backend_or_in_use(backend)
         super().__init__(name if name is not None else "UnsqueezeNode", backend=backend)
         self.dim = dim
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+
     def forward(
         self, inp: Annotated[TensorType, DataConfiguration.empty()]
     ) -> Annotated[TensorType, DataConfiguration.empty()]:
@@ -411,7 +407,7 @@ class Reshape(Node[TensorType]):
         backend = backend_or_in_use(backend)
         self.new_shape = new_shape
         super().__init__(name if name is not None else "ReshapeNode", backend=backend)
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+
     def forward(
         self, inp: Annotated[TensorType, DataConfiguration.empty()]
     ) -> Annotated[TensorType, DataConfiguration.empty()]:
@@ -438,7 +434,7 @@ class ReshapeAtDim(Node[TensorType]):
         self.dim = dim
 
         super().__init__(name if name is not None else "ReshapeNode", backend=backend)
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+
     def forward(
         self, inp: Annotated[TensorType, DataConfiguration.empty()]
     ) -> Annotated[TensorType, DataConfiguration.empty()]:
@@ -466,7 +462,7 @@ class Flatten(Node[TensorType]):
         self.start_dim = start_dim
         self.end_dim = end_dim
         super().__init__(name if name is not None else "FlattenNode", backend=backend)
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+
     def forward(
         self, inp: Annotated[TensorType, DataConfiguration.empty()]
     ) -> Annotated[TensorType, DataConfiguration.empty()]:
@@ -494,7 +490,7 @@ class Unflatten(Node[TensorType]):
         self.axis = axis
         self.sizes = sizes
         super().__init__(name if name is not None else "UnflattenNode", backend=backend)
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+
     def forward(
         self,
         inp: Annotated[TensorType, DataConfiguration.empty()],
@@ -530,7 +526,7 @@ class Repeat(Node[TensorType]):
         self.repeats = repeats
         self.dim = dim
         super().__init__(name if name is not None else "RepeatNode", backend=backend)
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+
     def forward(
         self, inp: Annotated[TensorType, DataConfiguration.empty()]
     ) -> Annotated[TensorType, DataConfiguration.empty()]:
@@ -571,7 +567,7 @@ class UnflattenLike(Node[TensorType]):
         super().__init__(
             name if name is not None else "UnflattenLikeNode", backend=backend
         )
-        self.backend: type[DeepLearningBackend[TensorType]] = backend_or_in_use(backend)
+
     def forward(
         self,
         inp: Annotated[TensorType, DataConfiguration.empty()],

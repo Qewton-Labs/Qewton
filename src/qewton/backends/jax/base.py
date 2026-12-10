@@ -13,7 +13,7 @@ import numpy as np  # noqa: E402
 # Float64 (the dtypes of the library include it) needs x64 in JAX.
 jax.config.update("jax_enable_x64", True)
 
-from qewton.backends.base import DeepLearningBackend, _checked_outputs  # noqa: E402
+from qewton.backends.base import DeepLearningBackend, checked_outputs, load_array, save_array  # noqa: E402
 from qewton.backends.jax.device import get_jax_device, qewton_device  # noqa: E402
 from qewton.backends.jax.dtypes import DTYPES  # noqa: E402
 from qewton.backends.jax.grad import JaxGradBackend  # noqa: E402
@@ -117,21 +117,11 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
 
     @classmethod
     def save_data(cls, data, path: str | Path):
-        """Saves `data` as `.npz` with its dtype; dtypes NumPy does not know
-        (bfloat16) are stored as their bits."""
-        path = Path(path).with_suffix(".npz")
-        array = np.asarray(data)
-        bits = array if array.dtype.isbuiltin else array.view(f"u{array.dtype.itemsize}")
-        np.savez(path, data=bits, dtype=str(array.dtype))
+        save_array(np.asarray(data), path)
 
     @classmethod
     def load_data(cls, path: str | Path) -> jax.Array:
-        with np.load(Path(path).with_suffix(".npz")) as stored:
-            dtype = jax.numpy.dtype(str(stored["dtype"]))
-            array = stored["data"]
-        if array.dtype != dtype:
-            array = array.view(dtype)
-        return jax.device_put(array, get_jax_device(cpu))
+        return jax.device_put(load_array(path, jax.numpy.dtype), get_jax_device(cpu))
 
     @classmethod
     def memory_consumption(cls, data) -> int:
@@ -151,7 +141,7 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
         shapes = tuple(jax.ShapeDtypeStruct(tuple(shape), DTYPES.native(dtype)) for shape, dtype in results)
 
         def on_host(*arrays):
-            outputs = _checked_outputs(f(*[np.asarray(a) for a in arrays]), results)
+            outputs = checked_outputs(f(*[np.asarray(a) for a in arrays]), results)
             return tuple(output.astype(spec.dtype) for output, spec in zip(outputs, shapes))
 
         return tuple(jax.pure_callback(on_host, shapes, *args, vmap_method="sequential"))

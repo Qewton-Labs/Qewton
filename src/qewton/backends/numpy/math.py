@@ -133,14 +133,14 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     trace = np.trace
     @staticmethod
     def tri(N: int, M: int | None = None, k: int = 0, dtype: Any = None) -> np.ndarray:
-        dtype = DTYPES.native(dtype)
-        return np.tri(N, M, k, dtype=_real(dtype))
+        dtype = DTYPES.native(dtype, np.float32)
+        return np.tri(N, M, k, dtype=dtype)
     tril = np.tril
     triu = np.triu
     @staticmethod
     def identity(n: int, dtype: Any = None) -> np.ndarray:
-        dtype = DTYPES.native(dtype)
-        return np.identity(n, dtype=_real(dtype))
+        dtype = DTYPES.native(dtype, np.float32)
+        return np.identity(n, dtype=dtype)
     meshgrid = np.meshgrid
     cross = np.cross
 
@@ -250,8 +250,8 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     # Factories
     @staticmethod
     def ones(shape: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
-        dtype = DTYPES.native(dtype)
-        return np.ones(shape, dtype=_real(dtype))
+        dtype = DTYPES.native(dtype, np.float32)
+        return np.ones(shape, dtype=dtype)
 
     @staticmethod
     def ones_like(x: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
@@ -260,8 +260,8 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
 
     @staticmethod
     def zeros(shape: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
-        dtype = DTYPES.native(dtype)
-        return np.zeros(shape, dtype=_real(dtype))
+        dtype = DTYPES.native(dtype, np.float32)
+        return np.zeros(shape, dtype=dtype)
 
     @staticmethod
     def zeros_like(x: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
@@ -270,8 +270,8 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
 
     @staticmethod
     def empty(shape: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
-        dtype = DTYPES.native(dtype)
-        return np.empty(shape, dtype=_real(dtype))
+        dtype = DTYPES.native(dtype, np.float32)
+        return np.empty(shape, dtype=dtype)
 
     @staticmethod
     def empty_like(x: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
@@ -302,8 +302,8 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         dtype: Any = None,
         device: Device | str = cpu,
     ) -> np.ndarray:
-        dtype = DTYPES.native(dtype)
-        return np.eye(N, M=M, k=k, dtype=_real(dtype))
+        dtype = DTYPES.native(dtype, np.float32)
+        return np.eye(N, M=M, k=k, dtype=dtype)
 
     @staticmethod
     def linspace(
@@ -316,14 +316,14 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         axis: int = 0,
         device: Device | str = cpu,
     ) -> np.ndarray:
-        dtype = DTYPES.native(dtype)
+        dtype = DTYPES.native(dtype, np.float32)
         return np.linspace(
             start,
             stop,
             num=num,
             endpoint=endpoint,
             retstep=retstep,
-            dtype=_real(dtype),
+            dtype=dtype,
             axis=axis,
         )
 
@@ -338,9 +338,9 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         axis: int = 0,
         device: Device | str = cpu,
     ) -> np.ndarray:
-        dtype = DTYPES.native(dtype)
+        dtype = DTYPES.native(dtype, np.float32)
         return np.logspace(
-            start, stop, num=num, endpoint=endpoint, base=base, dtype=_real(dtype), axis=axis
+            start, stop, num=num, endpoint=endpoint, base=base, dtype=dtype, axis=axis
         )
 
     @staticmethod
@@ -365,9 +365,9 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         dtype: Any = None,
         axis: int = 0,
     ) -> np.ndarray:
-        dtype = DTYPES.native(dtype)
+        dtype = DTYPES.native(dtype, np.float32)
         return np.geomspace(
-            start, stop, num=num, endpoint=endpoint, dtype=_real(dtype), axis=axis
+            start, stop, num=num, endpoint=endpoint, dtype=dtype, axis=axis
         )
 
     # API mismatch wrappers
@@ -458,8 +458,3 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     @staticmethod
     def ifftshift(x: Any, dim: Any = None) -> np.ndarray:
         return np.fft.ifftshift(x, axes=dim)
-
-
-def _real(dtype: Any) -> Any:
-    """Float32 where no dtype is given, as in every backend."""
-    return np.float32 if dtype is None else dtype

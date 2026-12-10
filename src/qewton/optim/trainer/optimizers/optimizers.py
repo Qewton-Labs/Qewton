@@ -20,6 +20,7 @@ class Optimizer:
                                          Defaults to the backend in use.
         """
         self.backend = backend_or_in_use(backend)
+
     def build_optimizer(self):
         """
         Abstract method to build and return an optimizer instance specific to the backend.

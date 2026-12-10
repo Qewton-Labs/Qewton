@@ -6,7 +6,7 @@ from qewton.backends.math import MathBackend
 from qewton.config.devices import Device, cpu
 
 
-from qewton.backends.jax.device import get_jax_device
+from qewton.backends.jax.device import computing_on, get_jax_device
 from qewton.backends.jax.dtypes import DTYPES
 
 class JaxMathBackend(MathBackend[jax.Array]):
@@ -141,12 +141,12 @@ class JaxMathBackend(MathBackend[jax.Array]):
     trace = jnp.trace
     @staticmethod
     def tri(N: int, M: int | None = None, k: int = 0, dtype: Any = None) -> jax.Array:
-        return jnp.tri(N, M, k, dtype=_real(dtype))
+        return jnp.tri(N, M, k, dtype=DTYPES.native(dtype, jnp.float32))
     tril = jnp.tril
     triu = jnp.triu
     @staticmethod
     def identity(n: int, dtype: Any = None) -> jax.Array:
-        return jnp.identity(n, dtype=_real(dtype))
+        return jnp.identity(n, dtype=DTYPES.native(dtype, jnp.float32))
     meshgrid = jnp.meshgrid
     cross = jnp.cross
 
@@ -253,8 +253,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
     # Factories
     @staticmethod
     def ones(shape: Any, dtype: Any = None, device: Device | str = cpu) -> jax.Array:
-        with _computing_on(device):
-            return jnp.ones(shape, _real(dtype), device=get_jax_device(device))
+        with computing_on(device):
+            return jnp.ones(shape, DTYPES.native(dtype, jnp.float32), device=get_jax_device(device))
 
     @staticmethod
     def ones_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> jax.Array:
@@ -262,8 +262,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
 
     @staticmethod
     def zeros(shape: Any, dtype: Any = None, device: Device | str = cpu) -> jax.Array:
-        with _computing_on(device):
-            return jnp.zeros(shape, _real(dtype), device=get_jax_device(device))
+        with computing_on(device):
+            return jnp.zeros(shape, DTYPES.native(dtype, jnp.float32), device=get_jax_device(device))
 
     @staticmethod
     def zeros_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> jax.Array:
@@ -272,8 +272,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
     @staticmethod
     def empty(shape: Any, dtype: Any = None, device: Device | str = cpu) -> jax.Array:
         # JAX has no uninitialized memory: zeros
-        with _computing_on(device):
-            return jnp.zeros(shape, _real(dtype), device=get_jax_device(device))
+        with computing_on(device):
+            return jnp.zeros(shape, DTYPES.native(dtype, jnp.float32), device=get_jax_device(device))
 
     @staticmethod
     def empty_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> jax.Array:
@@ -286,7 +286,7 @@ class JaxMathBackend(MathBackend[jax.Array]):
         dtype = DTYPES.native(dtype)
         if dtype is None and isinstance(fill_value, float):
             dtype = jnp.float32
-        with _computing_on(device):
+        with computing_on(device):
             return jnp.full(shape, fill_value, dtype, device=get_jax_device(device))
 
     @staticmethod
@@ -303,8 +303,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
         dtype: Any = None,
         device: Device | str = cpu,
     ) -> jax.Array:
-        with _computing_on(device):
-            return jnp.eye(N, M, k, _real(dtype), device=get_jax_device(device))
+        with computing_on(device):
+            return jnp.eye(N, M, k, DTYPES.native(dtype, jnp.float32), device=get_jax_device(device))
 
     @staticmethod
     def linspace(
@@ -317,8 +317,8 @@ class JaxMathBackend(MathBackend[jax.Array]):
         axis: int = 0,
         device: Device | str = cpu,
     ) -> jax.Array:
-        with _computing_on(device):
-            return jnp.linspace(start, stop, num, endpoint, retstep, _real(dtype), axis,
+        with computing_on(device):
+            return jnp.linspace(start, stop, num, endpoint, retstep, DTYPES.native(dtype, jnp.float32), axis,
                                 device=get_jax_device(device))
 
     @staticmethod
@@ -332,9 +332,9 @@ class JaxMathBackend(MathBackend[jax.Array]):
         axis: int = 0,
         device: Device | str = cpu,
     ) -> jax.Array:
-        with _computing_on(device):
+        with computing_on(device):
             return jax.device_put(
-                jnp.logspace(start, stop, num, endpoint, base, _real(dtype), axis), get_jax_device(device)
+                jnp.logspace(start, stop, num, endpoint, base, DTYPES.native(dtype, jnp.float32), axis), get_jax_device(device)
             )
 
     @staticmethod
@@ -348,7 +348,7 @@ class JaxMathBackend(MathBackend[jax.Array]):
         dtype = DTYPES.native(dtype)
         if dtype is None and any(isinstance(v, float) for v in (start, stop, step)):
             dtype = jnp.float32
-        with _computing_on(device):
+        with computing_on(device):
             return jnp.arange(start, stop, step, dtype, device=get_jax_device(device))
 
     @staticmethod
@@ -360,7 +360,7 @@ class JaxMathBackend(MathBackend[jax.Array]):
         dtype: Any = None,
         axis: int = 0,
     ) -> jax.Array:
-        return jnp.geomspace(start, stop, num, endpoint, _real(dtype), axis)
+        return jnp.geomspace(start, stop, num, endpoint, DTYPES.native(dtype, jnp.float32), axis)
 
     # API mismatch wrappers
     @staticmethod
@@ -469,18 +469,5 @@ class JaxMathBackend(MathBackend[jax.Array]):
         return jnp.fft.ifftshift(x, axes=dim)
 
 
-def _real(dtype: Any) -> Any:
-    """Float32 where no dtype is given, as in every backend."""
-    native = DTYPES.native(dtype)
-    return jnp.float32 if native is None else native
-
-
 def _device_or_none(device: Device | str | None):
     return None if device is None else get_jax_device(device)
-
-
-def _computing_on(device: Device | str):
-    """The context a factory runs in: computing on `device`. Given only
-    ``device=``, JAX computes some factories (e.g. `arange`) on its default
-    device, a GPU, and copies the result."""
-    return jax.default_device(get_jax_device(device))

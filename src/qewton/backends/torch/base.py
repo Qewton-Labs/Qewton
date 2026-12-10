@@ -62,9 +62,8 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
 
     @classmethod
     def move_to_same_device(cls, data, reference) -> torch.Tensor:
-        if hasattr(reference, "device"):
-            device = reference.device
-            return data.to(device)
+        if isinstance(reference, torch.Tensor):
+            return data.to(reference.device)
         return data
 
     @classmethod
@@ -150,17 +149,11 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
 
     @classmethod
     def save_data(cls, data, path: str | Path):
-        path = Path(path)
-        if path.suffix != ".pt":
-            path = path.with_suffix(".pt")
-        return torch.save(data, path)
+        return torch.save(data, Path(path).with_suffix(".pt"))
 
     @classmethod
     def load_data(cls, path: str | Path):
-        path = Path(path)
-        if path.suffix != ".pt":
-            path = path.with_suffix(".pt")
-        return torch.load(path, weights_only=True)
+        return torch.load(Path(path).with_suffix(".pt"), weights_only=True)
 
     @classmethod
     def memory_consumption(cls, data) -> int:

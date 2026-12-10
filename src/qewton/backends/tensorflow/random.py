@@ -1,9 +1,10 @@
 import contextlib
+import math
 from typing import Any, Optional
 
 import tensorflow as tf
 
-from qewton.backends.random import RandomBackend
+from qewton.backends.random import RandomBackend, shape_of
 from qewton.backends.tensorflow.device import get_tf_device
 from qewton.backends.tensorflow.dtypes import DTYPES, as_tensor
 from qewton.config.devices import Device, cpu
@@ -12,24 +13,6 @@ with tf.device("/CPU:0"):
     #: The generator every draw takes its numbers from, as NumPy and torch
     #: keep one global generator; `set_seed` starts it anew.
     GENERATOR = tf.random.Generator.from_seed(0)
-
-
-def _shape(shape: Any) -> tuple:
-    if shape is None:
-        return ()
-    if isinstance(shape, (tuple, list, tf.TensorShape)):
-        return tuple(int(s) for s in shape)
-    return (int(shape),)
-
-
-def _float(dtype: Any):
-    native = DTYPES.native(dtype)
-    return tf.float32 if native is None else native
-
-
-def _int(dtype: Any):
-    native = DTYPES.native(dtype)
-    return tf.int64 if native is None else native
 
 
 def _on(device: Device | str, value: tf.Tensor) -> tf.Tensor:
@@ -64,7 +47,7 @@ def _open(u: tf.Tensor) -> tf.Tensor:
 def _parameter_shape(shape: Any, *parameters: Any) -> tuple:
     """`shape`, or the broadcast shape of the parameters where it is None."""
     if shape is not None:
-        return _shape(shape)
+        return shape_of(shape)
     result = ()
     for p in parameters:
         result = tuple(tf.broadcast_static_shape(tf.TensorShape(result), tf.TensorShape(tf.shape(p).numpy())))
@@ -142,7 +125,7 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
             return tf.random.experimental.stateless_fold_in(key, data)
 
     @staticmethod
-    def _fold_data(n: int):
+    def fold_data(n: int):
         return _STEP_NUMBERS.of(n)
 
     @staticmethod
@@ -157,33 +140,27 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
     @staticmethod
     def _normal(shape: Any, mean: float = 0.0, std: float = 1.0, dtype: Any = None,
                device: Device | str = cpu) -> tf.Tensor:
-        return _on(device, _normal(_shape(shape), mean, std, _float(dtype)))
-
-    @staticmethod
-    def _standard_normal(shape: Any, dtype: Any = None, device: Device | str = cpu) -> tf.Tensor:
-        return _on(device, _normal(_shape(shape), 0.0, 1.0, _float(dtype)))
+        return _on(device, _normal(shape_of(shape), mean, std, DTYPES.native(dtype, tf.float32)))
 
     @staticmethod
     def _uniform(shape: Any, low: float = 0.0, high: float = 1.0, dtype: Any = None,
                 device: Device | str = cpu) -> tf.Tensor:
-        return _on(device, tf.random.stateless_uniform(_shape(shape), _seed(), low, high, _float(dtype)))
+        return _on(device, tf.random.stateless_uniform(shape_of(shape), _seed(), low, high, DTYPES.native(dtype, tf.float32)))
 
     @staticmethod
     def _randint(low: int, high: Optional[int] = None, shape: Any = None, dtype: Any = None,
                 device: Device | str = cpu) -> tf.Tensor:
         if high is None:
             low, high = 0, low
-        return _on(device, tf.random.stateless_uniform(_shape(shape), _seed(), low, high, _int(dtype)))
+        return _on(device, tf.random.stateless_uniform(shape_of(shape), _seed(), low, high, DTYPES.native(dtype, tf.int64)))
 
     @staticmethod
     def _choice(a: Any, shape: Any = None, replace: bool = True, p: Any = None,
                device: Device | str = cpu) -> tf.Tensor:
         population = None if isinstance(a, int) else tf.convert_to_tensor(a)
         n = a if population is None else int(population.shape[0])
-        shape = _shape(shape)
-        count = 1
-        for s in shape:
-            count *= s
+        shape = shape_of(shape)
+        count = math.prod(shape)
         if p is None and replace:
             index = tf.random.stateless_uniform((count,), _seed(), 0, n, tf.int64)
         elif p is None:
@@ -209,17 +186,17 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
     @staticmethod
     def _exponential(shape: Any, scale: float = 1.0, dtype: Any = None,
                     device: Device | str = cpu) -> tf.Tensor:
-        dtype = _float(dtype)
-        u = tf.random.stateless_uniform(_shape(shape), _seed(), dtype=dtype)
+        dtype = DTYPES.native(dtype, tf.float32)
+        u = tf.random.stateless_uniform(shape_of(shape), _seed(), dtype=dtype)
         return _on(device, -scale * tf.math.log1p(-u))
 
     @staticmethod
     def _multivariate_normal(mean: Any, cov: Any, shape: Any = None, dtype: Any = None,
                             device: Device | str = cpu) -> tf.Tensor:
-        dtype = _float(dtype)
+        dtype = DTYPES.native(dtype, tf.float32)
         mean = tf.cast(tf.convert_to_tensor(mean), dtype)
         cov = tf.cast(tf.convert_to_tensor(cov), dtype)
-        z = tf.random.stateless_normal(_shape(shape) + tuple(mean.shape), _seed(), dtype=dtype)
+        z = tf.random.stateless_normal(shape_of(shape) + tuple(mean.shape), _seed(), dtype=dtype)
         return _on(device, mean + tf.linalg.matvec(tf.linalg.cholesky(cov), z))
 
     @staticmethod
@@ -235,7 +212,7 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
         counts = tf.broadcast_to(as_tensor(n, tf.float64), shape)
         probs = tf.broadcast_to(tf.cast(p, tf.float64), shape)
         samples = tf.random.stateless_binomial(shape, _seed(), counts, probs, output_dtype=tf.int64)
-        return _on(device, tf.cast(samples, _int(dtype)))
+        return _on(device, tf.cast(samples, DTYPES.native(dtype, tf.int64)))
 
     @staticmethod
     def _poisson(lam: float | Any, shape: Any = None, dtype: Any = None,
@@ -243,12 +220,12 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
         shape = _parameter_shape(shape, lam)
         lam = tf.broadcast_to(as_tensor(lam, tf.float64), shape)
         samples = tf.random.stateless_poisson(shape, _seed(), lam, tf.int64)
-        return _on(device, tf.cast(samples, _int(dtype)))
+        return _on(device, tf.cast(samples, DTYPES.native(dtype, tf.int64)))
 
     @staticmethod
     def _gamma(shape_param: float | Any, scale: float | Any = 1.0, shape: Any = None,
               dtype: Any = None, device: Device | str = cpu) -> tf.Tensor:
-        dtype = _float(dtype)
+        dtype = DTYPES.native(dtype, tf.float32)
         shape = _parameter_shape(shape, shape_param, scale)
         alpha = tf.broadcast_to(as_tensor(shape_param, dtype), shape)
         samples = tf.random.stateless_gamma(shape, _seed(), alpha, dtype=dtype)
@@ -257,7 +234,7 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
     @staticmethod
     def _beta(a: float | Any, b: float | Any, shape: Any = None, dtype: Any = None,
              device: Device | str = cpu) -> tf.Tensor:
-        dtype = _float(dtype)
+        dtype = DTYPES.native(dtype, tf.float32)
         shape = _parameter_shape(shape, a, b)
         x = tf.random.stateless_gamma(shape, _seed(), tf.broadcast_to(as_tensor(a, dtype), shape), dtype=dtype)
         y = tf.random.stateless_gamma(shape, _seed(), tf.broadcast_to(as_tensor(b, dtype), shape), dtype=dtype)
@@ -266,10 +243,10 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
     @staticmethod
     def _lognormal(mean: float = 0.0, sigma: float = 1.0, shape: Any = None, dtype: Any = None,
                   device: Device | str = cpu) -> tf.Tensor:
-        return _on(device, tf.exp(tf.random.stateless_normal(_shape(shape), _seed(), mean, sigma, _float(dtype))))
+        return _on(device, tf.exp(tf.random.stateless_normal(shape_of(shape), _seed(), mean, sigma, DTYPES.native(dtype, tf.float32))))
 
     @staticmethod
     def _gumbel(loc: float = 0.0, scale: float = 1.0, shape: Any = None, dtype: Any = None,
                device: Device | str = cpu) -> tf.Tensor:
-        u = _open(tf.random.stateless_uniform(_shape(shape), _seed(), dtype=_float(dtype)))
+        u = _open(tf.random.stateless_uniform(shape_of(shape), _seed(), dtype=DTYPES.native(dtype, tf.float32)))
         return _on(device, loc - scale * tf.math.log(-tf.math.log(u)))

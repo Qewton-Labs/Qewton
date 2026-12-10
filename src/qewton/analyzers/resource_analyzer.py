@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from qewton.analyzers.measurements import Measurement, MemorySplit, PeakMemory, Timing, Trace
+from qewton.analyzers.measurements import Measurement, MemorySplit, PeakMemory, Timing, Trace, known_value
 from qewton.analyzers.report import ResourceReport
 from qewton.config.saving.callables import load, save
 from qewton.visualization.axes import ControlAxis, FacetAxis, OverlayAxis, Selector, SliderAxis
@@ -229,7 +229,7 @@ class ResourceAnalyzer:
         events = []
         for report, trace in self._tables(Trace):
             keys = Trace.group_columns(trace)
-            for key, rows in (_grouped(trace, keys) if keys else [((), trace)]):
+            for key, rows in _grouped(trace, keys):
                 pid = len({e["pid"] for e in events})
                 name = ", ".join([report, *(f"{k}={v}" for k, v in zip(keys, _tuple(key)))])
                 events.append({"ph": "M", "name": "process_name", "pid": pid, "args": {"name": name}})
@@ -263,7 +263,7 @@ class ResourceAnalyzer:
             if report.tables.get(MemorySplit.name):
                 split = report.table(MemorySplit)
                 keys = MemorySplit.group_columns(split)
-                units = pd.DataFrame([{k: row[k] for k in keys + ["unit"]} | {"eager_peak": _value(row["peak_bytes"])}
+                units = pd.DataFrame([{k: row[k] for k in keys + ["unit"]} | {"eager_peak": known_value(row["peak_bytes"])}
                                       | MemorySplit.parts(row) for row in split[split.path == ""].to_dict("records")])
                 common = [c for c in units.columns if c in parts.columns]
                 parts = pd.merge(parts, units, on=common, how="outer") if common else parts.merge(units, how="cross")
@@ -291,7 +291,7 @@ class ResourceAnalyzer:
         if table.empty:
             raise ValueError("No report holds a memory split: measure with MemorySplit on a device that reports "
                              "its memory (a GPU).")
-        keys = [c for c in table.columns if c not in ("unit", "eager_peak", "resident", "peak", *MEMORY_PARTS)]
+        keys = [c for c in table.columns if c not in _MEMORY_COLUMNS]
         bars = []
         for row in table.drop_duplicates(keys).to_dict("records"):
             run = " ".join(str(row[k]) if k == "report" else f"{k}={row[k]}" for k in keys if row[k] is not None)
@@ -360,7 +360,7 @@ class ResourceAnalyzer:
         memory = pair.memory()
         if "unit" in memory:
             memory = memory[memory.unit.notna()]
-            keys = [c for c in memory.columns if c not in ("unit", "eager_peak", "resident", "peak", *MEMORY_PARTS)]
+            keys = [c for c in memory.columns if c not in _MEMORY_COLUMNS]
             firsts = memory.drop_duplicates(keys)
             long = firsts.melt(id_vars=["report"], value_vars=["peak", "eager_peak", "resident", *MEMORY_PARTS],
                                var_name="part", value_name="bytes").dropna(subset=["bytes"])
@@ -441,7 +441,7 @@ def _units(trace: pd.DataFrame) -> pd.DataFrame:
         "compile": bool(rows["compile"].iloc[0]),
     })
     variants = pd.Series(0, index=units.index)
-    for _, rows in (_grouped(units, keys) if keys else [((), units)]):
+    for _, rows in _grouped(units, keys):
         kinds = rows.groupby(["sequence", "compile"], sort=False).unit.agg(["size", "min"])
         order = {kind: index for index, kind in enumerate(
             kinds.sort_values(["size", "min"], ascending=[False, True]).index)}
@@ -480,7 +480,7 @@ def _timeline(trace: pd.DataFrame) -> pd.DataFrame:
     keys = Trace.group_columns(trace)
     units = _units(trace)
     found = []
-    for key, rows in (_grouped(trace, keys) if keys else [((), trace)]):
+    for key, rows in _grouped(trace, keys):
         group = dict(zip(keys, _tuple(key)))
         members = units[np.logical_and.reduce([units[k] == v for k, v in group.items()] + [np.ones(len(units), bool)])]
         unit = members.sort_values("seconds").unit.iloc[(len(members) - 1) // 2]
@@ -500,7 +500,7 @@ def _timeline(trace: pd.DataFrame) -> pd.DataFrame:
 def _by(keys: list[str], table: pd.DataFrame, values: Callable[[pd.DataFrame], dict[str, Any]]) -> pd.DataFrame:
     """A row per group of `table` by `keys` (one group without keys): the
     keys and `values` of its rows."""
-    groups = _grouped(table, keys) if keys else ([((), table)] if len(table) else [])
+    groups = _grouped(table, keys) if keys or len(table) else []
     return pd.DataFrame([dict(zip(keys, _tuple(key))) | values(rows) for key, rows in groups],
                         columns=None if len(table) else keys)
 
@@ -524,13 +524,15 @@ def _share(part: float, whole: float) -> float | None:
     return part / whole if whole else None
 
 
-def _value(value: Any) -> Any:
-    """`value`, None for a missing one (NaN)."""
-    return None if value is None or value != value else value
+#: The columns of the memory table that are no keys of its rows.
+_MEMORY_COLUMNS = ("unit", "eager_peak", "resident", "peak", *MEMORY_PARTS)
 
 
 def _grouped(table: pd.DataFrame, keys: list[str]):
-    """`table` grouped by `keys`, keeping groups with missing values."""
+    """`table` grouped by `keys`, keeping groups with missing values; without
+    keys one group of the whole table."""
+    if not keys:
+        return [((), table)]
     return table.groupby(keys, dropna=False, sort=False)
 
 

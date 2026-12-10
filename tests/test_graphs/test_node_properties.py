@@ -23,6 +23,7 @@ from qewton.graphs.nodes import Node
 
 TRACEABLE, REPLAYABLE, STATEFUL = NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL
 REVERSE_ONLY, RANDOM = NodeProperty.REVERSE_ONLY, NodeProperty.RANDOM
+DIFFERENTIATES_INPUTS = NodeProperty.DIFFERENTIATES_INPUTS
 
 #: Class name -> the properties of its instances by default; "inner" for a
 #: container, "mode" where they depend on the mode of the node.
@@ -32,6 +33,7 @@ DECLARED = {
     "RandomUniformSampler": {STATEFUL, RANDOM},
     "PlotNode": set(),
     "FunctionWrappingNode": set(),
+    "AutogradResidual": {DIFFERENTIATES_INPUTS},
     "FunctionalBatchNorm": {TRACEABLE, REPLAYABLE, STATEFUL},
     "CustomDerivative": {TRACEABLE, REPLAYABLE, REVERSE_ONLY},
     "GraphNode": "inner",

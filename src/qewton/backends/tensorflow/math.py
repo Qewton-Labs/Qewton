@@ -205,14 +205,14 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
 
     @staticmethod
     def tri(N: int, M: int | None = None, k: int = 0, dtype: Any = None) -> tf.Tensor:
-        return tnp.tri(N, M, k, dtype=_real(dtype))
+        return tnp.tri(N, M, k, dtype=DTYPES.native(dtype, tf.float32))
 
     tril = tnp.tril
     triu = tnp.triu
 
     @staticmethod
     def identity(n: int, dtype: Any = None) -> tf.Tensor:
-        return tnp.identity(n, dtype=_real(dtype))
+        return tnp.identity(n, dtype=DTYPES.native(dtype, tf.float32))
 
     meshgrid = tnp.meshgrid
     cross = tnp.cross
@@ -508,7 +508,7 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
     @staticmethod
     def ones(shape: Any, dtype: Any = None, device: Device | str = cpu) -> tf.Tensor:
         with tf.device(get_tf_device(device)):
-            return tnp.ones(shape, _real(dtype))
+            return tnp.ones(shape, DTYPES.native(dtype, tf.float32))
 
     @staticmethod
     def ones_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> tf.Tensor:
@@ -518,7 +518,7 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
     @staticmethod
     def zeros(shape: Any, dtype: Any = None, device: Device | str = cpu) -> tf.Tensor:
         with tf.device(get_tf_device(device)):
-            return tnp.zeros(shape, _real(dtype))
+            return tnp.zeros(shape, DTYPES.native(dtype, tf.float32))
 
     @staticmethod
     def zeros_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> tf.Tensor:
@@ -529,7 +529,7 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
     def empty(shape: Any, dtype: Any = None, device: Device | str = cpu) -> tf.Tensor:
         # TensorFlow has no uninitialized memory: zeros
         with tf.device(get_tf_device(device)):
-            return tnp.zeros(shape, _real(dtype))
+            return tnp.zeros(shape, DTYPES.native(dtype, tf.float32))
 
     @staticmethod
     def empty_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> tf.Tensor:
@@ -553,12 +553,12 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
     def eye(N: int, M: int | None = None, k: int = 0, dtype: Any = None,
             device: Device | str = cpu) -> tf.Tensor:
         with tf.device(get_tf_device(device)):
-            return tnp.eye(N, M, k, _real(dtype))
+            return tnp.eye(N, M, k, DTYPES.native(dtype, tf.float32))
 
     @staticmethod
     def linspace(start: Any, stop: Any, num: int = 50, endpoint: bool = True, retstep: bool = False,
                  dtype: Any = None, axis: int = 0, device: Device | str = cpu) -> tf.Tensor:
-        dtype = _real(dtype)
+        dtype = DTYPES.native(dtype, tf.float32)
         with tf.device(get_tf_device(device)):
             # in float64, cast at the end, as NumPy
             points = tf.linspace(tf.cast(start, tf.float64), tf.cast(stop, tf.float64), num + (not endpoint), axis=axis)
@@ -573,7 +573,7 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
     def logspace(start: Any, stop: Any, num: int = 50, endpoint: bool = True, base: float = 10.0,
                  dtype: Any = None, axis: int = 0, device: Device | str = cpu) -> tf.Tensor:
         with tf.device(get_tf_device(device)):
-            return tnp.logspace(start, stop, num, endpoint, base, _real(dtype), axis)
+            return tnp.logspace(start, stop, num, endpoint, base, DTYPES.native(dtype, tf.float32), axis)
 
     @staticmethod
     def arange(start: Any, stop: Any = None, step: Any = None, dtype: Any = None,
@@ -589,7 +589,7 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
     @staticmethod
     def geomspace(start: Any, stop: Any, num: int = 50, endpoint: bool = True, dtype: Any = None,
                   axis: int = 0) -> tf.Tensor:
-        return tnp.geomspace(start, stop, num, endpoint, _real(dtype), axis)
+        return tnp.geomspace(start, stop, num, endpoint, DTYPES.native(dtype, tf.float32), axis)
 
     # API mismatch wrappers
     @staticmethod
@@ -728,12 +728,6 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
     kaiser = Unsupported()
     correlate = Unsupported()
     vectorize = Unsupported()
-
-
-def _real(dtype: Any) -> Any:
-    """Float32 where no dtype is given, as in every backend."""
-    native = DTYPES.native(dtype)
-    return tf.float32 if native is None else native
 
 
 def _device_of(x: Any, device: Device | str | None) -> str:

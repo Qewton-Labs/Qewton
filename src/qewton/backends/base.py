@@ -243,7 +243,7 @@ class ComputingBackend(Backend[TensorType]):
     def _numpy_call(cls, f: Callable, args: tuple | list, results: tuple | list) -> tuple:
         """`numpy_call` on concrete values, for backends running eagerly."""
         device = cls.device_of(args[0]) if args else cpu
-        outputs = _checked_outputs(f(*[cls.to_numpy(arg) for arg in args]), results)
+        outputs = checked_outputs(f(*[cls.to_numpy(arg) for arg in args]), results)
         return tuple(cls.build_tensor(output, dtype, device) for output, (_, dtype) in zip(outputs, results))
 
     @classmethod
@@ -391,11 +391,25 @@ class DeepLearningBackend(ComputingBackend[TensorType]):
         raise NotImplementedError("The available devices are backend dependent.")
 
 
-def _checked_outputs(outputs: Any, results: tuple | list) -> tuple:
+def save_array(array: np.ndarray, path: str | Path) -> None:
+    """Saves `array` as `.npz` with the name of its dtype; dtypes NumPy
+    does not know (bfloat16) are stored as their bits."""
+    bits = array if array.dtype.isbuiltin else array.view(f"u{array.dtype.itemsize}")
+    np.savez(Path(path).with_suffix(".npz"), data=bits, dtype=str(array.dtype))
+
+
+def load_array(path: str | Path, numpy_dtype: Callable[[str], Any]) -> np.ndarray:
+    """The array saved by `save_array`, in the dtype `numpy_dtype` gives
+    for the saved name."""
+    with np.load(Path(path).with_suffix(".npz")) as stored:
+        dtype = numpy_dtype(str(stored["dtype"]))
+        array = stored["data"]
+    return array if array.dtype == dtype else array.view(dtype)
+
+
+def checked_outputs(outputs: Any, results: tuple | list) -> tuple:
     """The outputs of a function of `numpy_call` as a tuple, checked
     against `results`."""
-    import numpy as np
-
     outputs = tuple(np.asarray(output) for output in outputs)
     if len(outputs) != len(results):
         raise ValueError(f"The function returned {len(outputs)} outputs, `results` declares {len(results)}.")

@@ -13,7 +13,7 @@ import jaxlib
 from jax._src.core import trace_state_clean  # no public API tells whether JAX traces
 
 from qewton.backends.jax.device import get_jax_device
-from qewton.backends.profile import DeviceTrace, Event, MemoryStats, ProfileBackend, Scope
+from qewton.backends.profile import DeviceTrace, Event, MemoryStats, NamedScope, ProfileBackend, Scope
 from qewton.backends.xla_profile import Span, XlaProgram, events_of
 from qewton.config.devices import CUDA, Device
 
@@ -56,9 +56,6 @@ class JaxTrace(DeviceTrace):
     scopes of their instruction; kernels of an XLA command buffer (a CUDA
     graph) are matched to instructions by name."""
 
-    #: The trace running now, if any.
-    running: "JaxTrace | None" = None
-
     def __init__(self) -> None:
         super().__init__()
         #: The compiled programs called in the trace, by module name.
@@ -66,17 +63,13 @@ class JaxTrace(DeviceTrace):
         self._directory: tempfile.TemporaryDirectory | None = None
 
     def _start(self) -> None:
-        if JaxTrace.running is not None:
-            raise RuntimeError("A JAX trace is already running.")
         self._directory = tempfile.TemporaryDirectory()
         options = jax.profiler.ProfileOptions()
         options.python_tracer_level = 0
         options.host_tracer_level = 2
         jax.profiler.start_trace(self._directory.name, create_perfetto_trace=True, profiler_options=options)
-        JaxTrace.running = self
 
     def _stop(self) -> None:
-        JaxTrace.running = None
         jax.profiler.stop_trace()
         try:
             (path,) = Path(self._directory.name).glob("**/perfetto_trace.json.gz")
@@ -111,28 +104,6 @@ def _name_of(event: dict) -> str:
     return long_name if long_name is not None and Scope.parse(long_name) is not None else event["name"]
 
 
-class _Named:
-    """A profiler annotation on the host and, while JAX traces (`jit`,
-    `grad`), a name scope (in the op names of the program). The name scope
-    is a stack restored on exit, so it is left out where it names nothing:
-    there a scope may end out of order (a unit opened in one callback hook,
-    closed in another) without leaking into later names."""
-
-    def __init__(self, text: str) -> None:
-        self._annotation = jax.profiler.TraceAnnotation(text)
-        self._names = None if trace_state_clean() else jax.named_scope(text)
-
-    def __enter__(self) -> None:
-        if self._names is not None:
-            self._names.__enter__()
-        self._annotation.__enter__()
-
-    def __exit__(self, *exc) -> None:
-        self._annotation.__exit__(*exc)
-        if self._names is not None:
-            self._names.__exit__(*exc)
-
-
 class JaxProfileBackend(ProfileBackend[jax.Array]):
     """JAX cannot reset its peak memory: it is the peak since the start."""
 
@@ -157,7 +128,9 @@ class JaxProfileBackend(ProfileBackend[jax.Array]):
     def _scope(scope: Scope) -> contextlib.AbstractContextManager:
         """`jax.named_scope` (names in compiled programs) and a
         `TraceAnnotation` (on the host)."""
-        return _Named(scope.text)
+        # a name scope while JAX traces (`jit`, `grad`)
+        names = None if trace_state_clean() else jax.named_scope(scope.text)
+        return NamedScope(jax.profiler.TraceAnnotation(scope.text), names)
 
     @staticmethod
     def trace(device: Device) -> JaxTrace:
