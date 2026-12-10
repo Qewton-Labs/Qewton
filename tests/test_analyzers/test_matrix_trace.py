@@ -38,7 +38,7 @@ import numpy as np
 import pytest
 import torch
 from backend_registry import BACKEND_PARAMS, DL_BACKEND_PARAMS
-from test_matrix_training_callbacks import PHASES, _trainer, tf_places_on_the_gpu
+from test_matrix_training_callbacks import PHASES, _trainer
 
 from qewton.analyzers import Timing, Trace, TraceCallback, TrainingTimeCallback, analyze
 from qewton.backends import backend_named
@@ -97,9 +97,7 @@ def device_seconds(kernels) -> float:
 @pytest.mark.parametrize("compile", [False, True], ids=["eager", "compiled"])
 @pytest.mark.parametrize("device", DEVICES, ids=str)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
-def test_trace_of_a_training(backend, device, compile, tmp_path, request):
-    if tf_places_on_the_gpu(backend, device):
-        request.applymarker(pytest.mark.xfail(strict=True, reason="TensorFlow trains on the GPU, not on the CPU asked for"))
+def test_trace_of_a_training(backend, device, compile, tmp_path):
     in_own_process(check_training, backend, device, compile, tmp_path)
 
 

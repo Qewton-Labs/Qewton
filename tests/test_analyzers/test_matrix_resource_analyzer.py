@@ -28,7 +28,7 @@ import pytest
 import torch
 from backend_registry import BACKEND_PARAMS, DL_BACKEND_PARAMS
 from test_matrix_trace import in_own_process
-from test_matrix_training_callbacks import _trainer, tf_places_on_the_gpu
+from test_matrix_training_callbacks import _trainer
 
 from qewton.analyzers import (
     Environment,
@@ -82,9 +82,7 @@ def _training(backend, device, tmp_path, callbacks, steps=6):
 @pytest.mark.filterwarnings("ignore:torch.compile cannot compile")
 @pytest.mark.parametrize("device", DEVICES, ids=str)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
-def test_tables_and_plots_of_a_training(backend, device, tmp_path, request):
-    if tf_places_on_the_gpu(backend, device):
-        request.applymarker(pytest.mark.xfail(strict=True, reason="TensorFlow trains on the GPU, not on the CPU asked for"))
+def test_tables_and_plots_of_a_training(backend, device, tmp_path):
     in_own_process(check_training, backend, device, tmp_path)
 
 

@@ -12,9 +12,6 @@ phase has two batch shapes. Expected:
   resets its peak (torch, TF); `callback_info` in MiB;
 - `EvaluationTimeCallback`: the time of a function after the training;
 - a tuner records the values of the callbacks per trial.
-
-Known defect: TensorFlow places the training step on its first GPU where
-one exists, also for a training on the CPU (strict xfail).
 """
 
 from __future__ import annotations
@@ -51,10 +48,6 @@ def compilations_per_phase(backend, device, compile: bool) -> int:
     return 2
 
 
-def tf_places_on_the_gpu(backend, device) -> bool:
-    return backend.__name__ == "TensorflowBackend" and device == cpu and torch.cuda.is_available()
-
-
 def _trainer(backend, device, compile, optimizer, callbacks, tmp_path, enable_logging=False, lr=0.01, steps=STEPS):
     """A data-driven FCN; `optimizer` is a name of `OPTIMIZERS` or an
     optimizer class."""
@@ -83,9 +76,7 @@ def _trainer(backend, device, compile, optimizer, callbacks, tmp_path, enable_lo
 @pytest.mark.parametrize("compile", [False, True], ids=["eager", "compiled"])
 @pytest.mark.parametrize("device", DEVICES, ids=str)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
-def test_training_callbacks(backend, device, compile, optimizer, tmp_path, request):
-    if tf_places_on_the_gpu(backend, device):
-        request.applymarker(pytest.mark.xfail(strict=True, reason="TensorFlow trains on the GPU, not on the CPU asked for"))
+def test_training_callbacks(backend, device, compile, optimizer, tmp_path):
     timing, memory = TrainingTimeCallback(window=WINDOW), MemoryCallback()
     trainer, _ = _trainer(backend, device, compile, optimizer, [timing, memory], tmp_path)
     trainer.run(show_progress=False)

@@ -14,7 +14,8 @@ models do the work of the Qewton models of `backend_steps.py`:
   GPU;
 - `fno`: FNO 2D without positional embedding and channel MLP: linear
   lifting, Fourier layers (spectral convolution with bias plus linear
-  skip, GELU but after the last) and a projection 32→64→1;
+  skip, GELU twice but after the last, as Qewton's FNOBlock) and a
+  projection 32→64→1;
 - `deeponet`: branch FCN on the 64 sensor values and trunk FCN on the
   points (128×3 each, 64 features), summed products;
 - `pi-deeponet`: `deeponet` with tanh, physics-informed for the
@@ -146,8 +147,8 @@ def torch_builders():
             x = self.lifting(x)
             for i, (spectral, skip) in enumerate(zip(self.spectral, self.skips)):
                 x = spectral(x) + skip(x)
-                if i < len(self.spectral) - 1:
-                    x = nn.functional.gelu(x)
+                if i < len(self.spectral) - 1:  # twice, as Qewton's FNOBlock (neuraloperator)
+                    x = nn.functional.gelu(nn.functional.gelu(x))
             return self.projection(x)
 
     def fno(n_data, batch, grid, compiled):
@@ -313,8 +314,8 @@ def jax_builders():
             x = conv1(p["lift"], x)
             for i in range(layers):
                 x = spectral(p["spectral"][i], x) + conv1(p["skip"][i], x)
-                if i < layers - 1:
-                    x = jax.nn.gelu(x, approximate=False)
+                if i < layers - 1:  # twice, as Qewton's FNOBlock (neuraloperator)
+                    x = jax.nn.gelu(jax.nn.gelu(x, approximate=False), approximate=False)
             return conv1(p["proj"][1], jax.nn.gelu(conv1(p["proj"][0], x), approximate=False))
 
         return supervised(params, model, gathered(n_data, batch, (1, grid, grid), (1, grid, grid)))
@@ -473,8 +474,8 @@ def tensorflow_builders():
             x = x @ p["lift"][0] + p["lift"][1]
             for i in range(layers):
                 x = spectral(p["spectral"][i], x) + x @ p["skip"][i]
-                if i < layers - 1:
-                    x = tf.nn.gelu(x, approximate=False)
+                if i < layers - 1:  # twice, as Qewton's FNOBlock (neuraloperator)
+                    x = tf.nn.gelu(tf.nn.gelu(x, approximate=False), approximate=False)
             (w1, b1), (w2, b2) = p["proj"]
             return tf.nn.gelu(x @ w1 + b1, approximate=False) @ w2 + b2
 

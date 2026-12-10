@@ -16,7 +16,7 @@ from typing import Annotated, Any, ClassVar
 from qewton.backends import TensorType
 from qewton.backends.base import Backend
 from qewton.backends.profile import Component
-from qewton.backends.grad import FIRST_ORDER_MODES, SECOND_ORDER_MODES, DifferentiationMode
+from qewton.backends.grad import FIRST_ORDER_MODES, SECOND_ORDER_MODES, DifferentiatedFunction, DifferentiationMode
 from qewton.config.axes import AxesDim, EllipsisAxes, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.graphs.nodes import InputPort, Node
@@ -123,33 +123,46 @@ class DifferentialOperator(Node[TensorType]):
         eye = math.eye(size, dtype=self.backend.dtype_of(like), device=self.backend.device_of(like))
         return math.broadcast_to(math.reshape(eye[index], feature_shape), tuple(math.shape(like)))
 
-    def _jacobian(self, f, u, x, mode: DifferentiationMode, u_feature_axes: int = 1) -> TensorType:
+    def _jacobian(self, f, u, x, mode: DifferentiationMode, u_feature_axes: int = 1, of: Callable | None = None) -> TensorType:
         """du/dx with the axes (*points, *features of u, components of x):
         one pullback per component of u (REVERSE) or one pushforward per
-        component of x (FORWARD)."""
+        component of x (FORWARD).
+
+        `of`: where f is the gradient of a function (`_gradient_of`, second
+        derivatives), that function; f then returns the gradient and the
+        value of `of`, which goes to `of`."""
         math, grad = self.backend.math, self.backend.grad
+        receiver = f if of is None else of
         if mode is DifferentiationMode.REVERSE:
-            u, pullback = grad.vjp(f, x, u)
+            evaluates = u is None or grad.replays(mode)
+            u, pullback, *inner = grad.vjp(f, x, u, has_aux=of is not None)
+            _computed(receiver, inner[0] if inner else u if evaluates else None)
             features = tuple(math.shape(u))[-u_feature_axes:]
             rows = [pullback(self._unit(u, features, i)) for i in range(pymath.prod(features))]
             jacobian = math.stack(rows, axis=-2)
             return math.reshape(jacobian, tuple(math.shape(jacobian))[:-2] + features + (math.shape(x)[-1],))
         dim = math.shape(x)[-1]
-        columns = [grad.jvp(f, x, self._unit(x, (dim,), j))[1] for j in range(dim)]
+        columns = []
+        for j in range(dim):
+            u, column, *inner = grad.jvp(f, x, self._unit(x, (dim,), j), has_aux=of is not None)
+            _computed(receiver, inner[0] if inner else u)
+            columns.append(column)
         return math.stack(columns, axis=-1)
 
     def _gradient_of(self, f) -> Callable:
-        """x -> d(sum of the scalar u)/dx, the gradient as a function."""
+        """x -> (d(sum of the scalar u)/dx, u): the gradient as a function,
+        with the value of f computed on the way (for `has_aux`)."""
 
         def gradient(x):
             u, pullback = self.backend.grad.vjp(f, x)
-            return pullback(self.backend.math.ones_like(u))
+            return pullback(self.backend.math.ones_like(u)), u
 
         return gradient
 
     def _second_derivatives(self, f, u, x, mode: DifferentiationMode) -> tuple[Callable, Any, Any]:
-        """The gradient function, the gradient at hand (or None) and the
-        first-order mode of the outer derivative for a second-order mode."""
+        """The gradient function (`_gradient_of`), the gradient at hand (or
+        None) and the first-order mode of the outer derivative for a
+        second-order mode."""
         gradient = self._gradient_of(f)
         if mode is DifferentiationMode.REVERSE_OVER_REVERSE:
             at_hand = None
@@ -158,6 +171,13 @@ class DifferentialOperator(Node[TensorType]):
                 at_hand = pullback(self.backend.math.ones_like(u))
             return gradient, at_hand, DifferentiationMode.REVERSE
         return gradient, None, DifferentiationMode.FORWARD
+
+
+def _computed(f: Callable | None, u: Any) -> None:
+    """Hands u, computed while differentiating f, to f where it keeps it
+    (None: not computed)."""
+    if u is not None and isinstance(f, DifferentiatedFunction):
+        f.computed(u)
 
 
 class Gradient(DifferentialOperator[TensorType]):
@@ -316,10 +336,15 @@ class Laplacian(DifferentialOperator[TensorType]):
         gradient, at_hand, outer = self._second_derivatives(f, u, x, differentiation)
         dim = math.shape(x)[-1]
         if outer is DifferentiationMode.REVERSE:
-            _, pullback = grad.vjp(gradient, x, at_hand)
+            _, pullback, inner = grad.vjp(gradient, x, at_hand, has_aux=True)
+            _computed(f, inner)
             terms = [pullback(self._unit(x, (dim,), i))[..., i : i + 1] for i in range(dim)]
         else:
-            terms = [grad.jvp(gradient, x, self._unit(x, (dim,), i))[1][..., i : i + 1] for i in range(dim)]
+            terms = []
+            for i in range(dim):
+                _, column, inner = grad.jvp(gradient, x, self._unit(x, (dim,), i), has_aux=True)
+                _computed(f, inner)
+                terms.append(column[..., i : i + 1])
         return sum(terms[1:], terms[0])
 
 
@@ -339,4 +364,4 @@ class Hessian(DifferentialOperator[TensorType]):
 
     def operator(self, f, u, x, *others, differentiation):
         gradient, at_hand, outer = self._second_derivatives(f, u, x, differentiation)
-        return self._jacobian(gradient, at_hand, x, outer)
+        return self._jacobian(gradient, at_hand, x, outer, of=f)

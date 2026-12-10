@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 import torch
 from backend_registry import BACKEND_PARAMS, DL_BACKEND_PARAMS
-from test_matrix_training_callbacks import _trainer, tf_places_on_the_gpu
+from test_matrix_training_callbacks import _trainer
 
 from qewton.analyzers import MemorySplit, MemorySplitCallback, analyze
 from qewton.backends.profile import Component, MemoryRecording, Scope
@@ -70,9 +70,7 @@ def test_a_scope_holds_what_it_allocates(backend, device):
 @pytest.mark.parametrize("compile", [False, True], ids=["eager", "compiled"])
 @pytest.mark.parametrize("device", DEVICES, ids=str)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
-def test_split_of_a_training(backend, device, compile, tmp_path, request):
-    if tf_places_on_the_gpu(backend, device):
-        request.applymarker(pytest.mark.xfail(strict=True, reason="TensorFlow trains on the GPU, not on the CPU asked for"))
+def test_split_of_a_training(backend, device, compile, tmp_path):
     callback = MemorySplitCallback()
     trainer, _ = _trainer(backend, device, compile, "adam", [callback], tmp_path)
     if compile and device != cpu:

@@ -78,13 +78,19 @@ reported node, so that `value_of` sees its values).
   base class). `differentiation` is a `DifferentiationMode` of its order
   (`REVERSE`/`FORWARD`, `REVERSE_OVER_REVERSE`/`FORWARD_OVER_REVERSE`) or
   `AUTO`, which the backend resolves from the sizes in the configurations
-  (torch: the reverse modes on values).
+  (torch: the reverse modes on values; second order in JAX and TF:
+  reverse over reverse, under XLA the faster one, W17j).
 - *Paths* (`graphs/plan.py`): `plan_steps` turns every operator step into a
   `DerivativeStep` with its `path` (`Plan.between(x, u)`) and resolved
   mode. Evaluating it gives the node f: x -> u, a replay of the path on
   the current values; a derivative on the path of another one is replayed
   through its own f (nested derivatives). The places differentiated with
-  respect to are tracked (`grad.track`) once their value is there.
+  respect to are tracked (`grad.track`) once their value is there. f is a
+  `DifferentiatedFunction`: an operator keeps in it the u its backend
+  computed while evaluating f, a second-order one from the inner pass
+  (`vjp`/`jvp` with `has_aux`); where the mode replays, later steps read
+  that u, so a compiled step computes u once and differentiates the losses
+  through one path (W17j).
 - *Checks* when a graph is planned (ValueError): u depends on x; a mode
   that replays has only `REPLAYABLE` nodes on its path; x is floating; a
   node that `DIFFERENTIATES_INPUTS` itself (a residual with a library's

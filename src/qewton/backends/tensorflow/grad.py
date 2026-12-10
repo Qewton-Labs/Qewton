@@ -12,24 +12,24 @@ class TensorflowGradBackend(GradBackend[tf.Tensor]):
     the function again (values at hand carry no tape)."""
 
     @staticmethod
-    def vjp(f: Callable, x: tf.Tensor, u: Any = None) -> tuple[tf.Tensor, Callable]:
+    def vjp(f: Callable, x: tf.Tensor, u: Any = None, has_aux: bool = False) -> tuple:
         # persistent: the pullback is called once per output component;
         # tapes outside record the pullback, so it differentiates again
         with tf.GradientTape(persistent=True) as tape:
             tape.watch(x)
-            u = f(x)
+            u, *aux = f(x) if has_aux else (f(x),)
 
         def pullback(cotangent: tf.Tensor) -> tf.Tensor:
             return tape.gradient(u, x, output_gradients=cotangent,
                                  unconnected_gradients=tf.UnconnectedGradients.ZERO)
 
-        return u, pullback
+        return (u, pullback, *aux)
 
     @staticmethod
-    def jvp(f: Callable, x: tf.Tensor, tangent: tf.Tensor) -> tuple[tf.Tensor, tf.Tensor]:
+    def jvp(f: Callable, x: tf.Tensor, tangent: tf.Tensor, has_aux: bool = False) -> tuple:
         with tf.autodiff.ForwardAccumulator(x, tangent) as accumulator:
-            u = f(x)
-        return u, accumulator.jvp(u, unconnected_gradients=tf.UnconnectedGradients.ZERO)
+            u, *aux = f(x) if has_aux else (f(x),)
+        return (u, accumulator.jvp(u, unconnected_gradients=tf.UnconnectedGradients.ZERO), *aux)
 
     @staticmethod
     def custom_vjp(f: Callable, vjp: Callable) -> Callable:

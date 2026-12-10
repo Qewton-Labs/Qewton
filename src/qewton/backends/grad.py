@@ -28,6 +28,36 @@ FIRST_ORDER_MODES = (DifferentiationMode.REVERSE, DifferentiationMode.FORWARD)
 SECOND_ORDER_MODES = (DifferentiationMode.REVERSE_OVER_REVERSE, DifferentiationMode.FORWARD_OVER_REVERSE)
 
 
+class DifferentiatedFunction:
+    """A function x -> u that a differential operator differentiates, with
+    the value of u computed on the way.
+
+    A backend that evaluates the function again to differentiate it
+    (`GradBackend.replays`) returns u besides the derivative, also from
+    the inner pass of a second derivative (`has_aux`); the operator keeps
+    it in `u`. A graph then uses it in place of the u it computed
+    before, so a compiled step does not compute u twice (once for u, once
+    inside the derivative) and differentiates through one of them only.
+
+    Args:
+        function: x -> u.
+    """
+
+    def __init__(self, function: Callable) -> None:
+        self._function = function
+        #: The value of u computed while differentiating; None before.
+        self.u: Any = None
+
+    def __call__(self, x: Any) -> Any:
+        return self._function(x)
+
+    def computed(self, u: Any) -> None:
+        """Keeps `u`, the value of the function at the differentiated x
+        (the first one where several passes computed it)."""
+        if self.u is None:
+            self.u = u
+
+
 class GradBackend(Backend[TensorType], protocol=True):
     """The primitives of automatic differentiation a backend provides.
 
@@ -44,15 +74,22 @@ class GradBackend(Backend[TensorType], protocol=True):
 
     @staticmethod
     @abstractmethod
-    def vjp(f: Callable, x: Any, u: Any = None) -> tuple[TensorType, Callable]:
+    def vjp(f: Callable, x: Any, u: Any = None, has_aux: bool = False) -> tuple:
         """u = f(x) and its pullback, which maps a cotangent of u (the shape
-        of u) to the vector-Jacobian product (the shape of x)."""
+        of u) to the vector-Jacobian product (the shape of x).
+
+        With `has_aux`, f returns u and a further value, which is not
+        differentiated; it comes third, (u, pullback, aux), and is None where
+        the backend does not evaluate f (u given and at hand)."""
 
     @staticmethod
     @abstractmethod
-    def jvp(f: Callable, x: Any, tangent: Any) -> tuple[TensorType, TensorType]:
+    def jvp(f: Callable, x: Any, tangent: Any, has_aux: bool = False) -> tuple:
         """u = f(x) and the Jacobian-vector product with `tangent` (the
-        shape of x), which has the shape of u."""
+        shape of x), which has the shape of u.
+
+        With `has_aux`, f returns u and a further value, which is not
+        differentiated; it comes third, (u, jvp, aux)."""
 
     @staticmethod
     @abstractmethod

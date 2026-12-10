@@ -15,15 +15,15 @@ class TorchGradBackend(GradBackend[torch.Tensor]):
     """
 
     @staticmethod
-    def vjp(f: Callable, x: torch.Tensor, u: Any = None) -> tuple[torch.Tensor, Callable]:
+    def vjp(f: Callable, x: torch.Tensor, u: Any = None, has_aux: bool = False) -> tuple:
         if u is not None:
-            return u, lambda cotangent: _autograd(u, x, cotangent)
-        u, pullback = torch.func.vjp(f, x)
-        return u, lambda cotangent: pullback(cotangent)[0]
+            return (u, lambda cotangent: _autograd(u, x, cotangent), *((None,) if has_aux else ()))
+        u, pullback, *aux = torch.func.vjp(f, x, has_aux=has_aux)
+        return (u, lambda cotangent: pullback(cotangent)[0], *aux)
 
     @staticmethod
-    def jvp(f: Callable, x: torch.Tensor, tangent: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        return torch.func.jvp(f, (x,), (tangent,))
+    def jvp(f: Callable, x: torch.Tensor, tangent: torch.Tensor, has_aux: bool = False) -> tuple:
+        return torch.func.jvp(f, (x,), (tangent,), has_aux=has_aux)
 
     @staticmethod
     def custom_vjp(f: Callable, vjp: Callable) -> Callable:

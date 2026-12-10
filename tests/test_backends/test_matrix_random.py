@@ -168,6 +168,28 @@ def test_shuffle_returns_the_shuffled_tensor(backend, mode, request):
     assert sorted(map(tuple, shuffled)) == sorted(map(tuple, np.arange(12.0).reshape(6, 2)))
 
 
+#: orders in which steps ask for their numbers: counting up, alternating
+#: trainings, a jump, the same step again (L-BFGS), back to the start
+STEP_ORDERS = {
+    "counting": [0, 1, 2, 3],
+    "alternating": [0, 100, 1, 101, 2, 102],
+    "jump": [5, 6, 50, 51],
+    "repeated": [3, 3, 4, 4],
+    "restart": [0, 1, 2, 0, 1],
+    # more alternating trainings than TF keeps numbers of
+    "many_alternating": [1000 * t + n for n in range(3) for t in range(12)],
+}
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+@pytest.mark.parametrize("order", list(STEP_ORDERS))
+def test_fold_data_is_the_step_number(backend, order):
+    """`fold_data(n)` holds n, in whatever order steps ask (TF counts on
+    the device from recent numbers)."""
+    for n in STEP_ORDERS[order]:
+        assert int(np.asarray(backend.random.fold_data(n))) == n
+
+
 def _installed():
     return [b.values[0] for b in BACKEND_PARAMS if b.values[0] is not None]
 

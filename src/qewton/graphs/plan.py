@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from qewton.backends.base import ComputingBackend
-from qewton.backends.grad import DifferentiationMode
+from qewton.backends.grad import DifferentiatedFunction, DifferentiationMode
 from qewton.backends.profile import Component, Scope
 from qewton.config import dtypes as qd
 from qewton.graphs.node_properties import NodeProperty
@@ -436,9 +436,13 @@ def _differentiate(step: DerivativeStep, values: dict[Place, Any], mode: Evaluat
         if port is not node.u_port and port is not node.x_port
     ]
     u = None if replaying else value_at(values, step.u)
-    return node.differentiate(
-        u_of, u, value_at(values, step.x), *others, differentiation=step.differentiation
-    )
+    function = DifferentiatedFunction(u_of)
+    result = node.differentiate(function, u, value_at(values, step.x), *others, differentiation=step.differentiation)
+    if not replaying and function.u is not None and step.u != step.x and node.backend.grad.replays(step.differentiation):
+        # the steps before computed u too: later steps read this one, so a
+        # compiled step needs only one of them (a single path to differentiate)
+        values[step.u] = function.u
+    return result
 
 
 def _regions_of(steps: tuple[Step, ...]) -> list[Region]:

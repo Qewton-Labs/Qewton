@@ -79,6 +79,38 @@ def _normal(shape: tuple, mean: float, std: float, dtype) -> tf.Tensor:
         + as_tensor(mean, dtype)
 
 
+class _StepNumbers:
+    """The step numbers passed into compiled steps (`fold_data`), counted
+    on the device: a number one above a recent one is computed there from
+    it. A number from the host (a constant, or a copy of one to the GPU)
+    waits until the GPU has run everything queued, so the host could not
+    run ahead of the device. The last `KEPT` numbers are kept, so trainings
+    that alternate count on too."""
+
+    #: A few alternating trainings (e.g. trials of a tuning); not measured.
+    #: Beyond, a number is a constant again: slower, never wrong. Each kept
+    #: number is one int64 on the device.
+    KEPT = 8
+
+    def __init__(self) -> None:
+        #: number -> (its value, the value 1 on the same device)
+        self._recent: dict[int, tuple[tf.Tensor, tf.Tensor]] = {}
+
+    def of(self, n: int) -> tf.Tensor:
+        if n not in self._recent:
+            before = self._recent.get(n - 1)
+            if before is not None:
+                self._recent[n] = (before[0] + before[1], before[1])
+            else:
+                self._recent[n] = (tf.constant(n, tf.int64), tf.constant(1, tf.int64))
+            if len(self._recent) > self.KEPT:
+                del self._recent[next(iter(self._recent))]
+        return self._recent[n][0]
+
+
+_STEP_NUMBERS = _StepNumbers()
+
+
 class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
     """Random numbers from TensorFlow's stateless draws, seeded from one
     `tf.random.Generator` (Philox) or, inside `keyed`, from the key."""
@@ -105,9 +137,7 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
 
     @staticmethod
     def _fold_data(n: int):
-        # on the host: an int64 copied to the GPU waits until its queue drains
-        with tf.device("/CPU:0"):
-            return tf.constant(n, tf.int64)
+        return _STEP_NUMBERS.of(n)
 
     @staticmethod
     @contextlib.contextmanager

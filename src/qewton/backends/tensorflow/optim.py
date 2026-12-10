@@ -2,6 +2,7 @@ import gc
 import math
 import warnings
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 import tensorflow as tf
@@ -142,16 +143,31 @@ def _gradient_of(losses_of: Callable) -> Callable:
 class _XlaOrEager:
     """`function` compiled by XLA (`tf.function(jit_compile=True)`); if XLA
     cannot compile it at the first call (e.g. a NumPy node, which runs on
-    the host), it runs as `tf.function` without XLA, with a warning."""
+    the host), it runs as `tf.function` without XLA, with a warning.
+
+    After the first call, it calls the concrete function traced for the
+    shapes and dtypes of the arguments: `tf.function` itself builds and
+    compares the trace types of all arguments at every call (about half of
+    the host time of a small step). Arguments with a value that cannot be
+    told apart this way (unhashable, e.g. a NumPy array) go through
+    `tf.function`."""
 
     def __init__(self, function: Callable) -> None:
         self._function = function
         self._compiled = tf.function(function, jit_compile=True, autograph=False)
         self._checked = False
+        self._concrete: dict[tuple, Callable] = {}
 
     def __call__(self, *args):
         if self._checked:
-            return self._compiled(*args)
+            key = tuple(_signature_of(value) for value in tf.nest.flatten(args))
+            try:
+                concrete = self._concrete.get(key)
+            except TypeError:  # unhashable
+                return self._compiled(*args)
+            if concrete is None:
+                concrete = self._concrete[key] = self._compiled.get_concrete_function(*args)
+            return concrete(*args)
         try:
             result = self._compiled(*args)
         except (tf.errors.InvalidArgumentError, tf.errors.UnimplementedError) as error:
@@ -165,6 +181,16 @@ class _XlaOrEager:
             result = self._compiled(*args)
         self._checked = True
         return result
+
+
+def _signature_of(value: Any) -> Any:
+    """What tells the traces of a compiled function apart for an argument:
+    shape and dtype of a tensor, a variable itself, else the value."""
+    if isinstance(value, tf.Variable):
+        return id(value)
+    if isinstance(value, tf.Tensor):
+        return (value.dtype, tuple(value.shape))
+    return value
 
 
 class TensorflowStep(StepFunction):
@@ -208,13 +234,14 @@ class TensorflowStep(StepFunction):
                 variable.assign(value)
 
     def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
-        if self._step is not None:
-            self._hold(list(values))
-            losses, self._returned, states = self._step(list(states), inputs)
-            return losses, list(self._returned), states
-        _, gradients, losses, states = self._evaluate(list(values), list(states), inputs)
-        with TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
-            return losses, self.optimizer._update(list(values), gradients), states
+        with _on_device_of(values):
+            if self._step is not None:
+                self._hold(list(values))
+                losses, self._returned, states = self._step(list(states), inputs)
+                return losses, list(self._returned), states
+            _, gradients, losses, states = self._evaluate(list(values), list(states), inputs)
+            with TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
+                return losses, self.optimizer._update(list(values), gradients), states
 
 
 class TensorflowLBFGSStep(StepFunction):
@@ -242,9 +269,16 @@ class TensorflowLBFGSStep(StepFunction):
             total, gradients, last["losses"], last["states"] = self._evaluate(unflat(flat), last["states"], inputs)
             return float(total), _flat(gradients)
 
-        with TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
+        with _on_device_of(values), TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
             values = unflat(self.optimizer.update(_flat(values), loss_and_grad))
         return last["losses"], values, last["states"]
+
+
+def _on_device_of(values: list) -> AbstractContextManager:
+    """Places the ops of a step on the device of the parameter values:
+    without, TensorFlow places them on its first GPU, also for values on
+    the CPU (which XLA then cannot read)."""
+    return tf.device(values[0].device) if values else nullcontext()
 
 
 class TensorflowSchedule:
@@ -269,15 +303,18 @@ class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
 
     @staticmethod
     def adam(parameters: list, lr: float, **options: Any) -> TensorflowAdam:
-        return TensorflowAdam(parameters, lr, **_without_implementation(options))
+        with _on_device_of(parameters):  # its state where the steps run
+            return TensorflowAdam(parameters, lr, **_without_implementation(options))
 
     @staticmethod
     def sgd(parameters: list, lr: float, **options: Any) -> TensorflowSGD:
-        return TensorflowSGD(parameters, lr, **_without_implementation(options))
+        with _on_device_of(parameters):  # its state where the steps run
+            return TensorflowSGD(parameters, lr, **_without_implementation(options))
 
     @staticmethod
     def lbfgs(parameters: list, lr: float, **options: Any) -> TensorflowLBFGS:
-        return TensorflowLBFGS(parameters, lr, **options)
+        with _on_device_of(parameters):  # its state where the steps run
+            return TensorflowLBFGS(parameters, lr, **options)
 
     @staticmethod
     def step_lr(optimizer: TensorflowOptimizer, step_size: int, gamma: float) -> TensorflowSchedule:
