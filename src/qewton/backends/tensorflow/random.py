@@ -39,7 +39,10 @@ def _on(device: Device | str, value: tf.Tensor) -> tf.Tensor:
 
 
 #: The keys of the `keyed` contexts entered, innermost last; each draw
-#: inside takes a seed split from the innermost one.
+#: inside takes a seed split from the innermost one. Keys are derived on
+#: the device they are on (outside compiled functions the CPU, where TF's
+#: stateless draws read their seed also on a GPU): a key copied between
+#: the host and a GPU waits until the GPU has run everything queued.
 _KEYS: list[tf.Tensor] = []
 
 
@@ -48,7 +51,8 @@ def _seed() -> tf.Tensor:
     `keyed` context, else from the global generator."""
     if not _KEYS:
         return GENERATOR.make_seeds(1)[:, 0]
-    _KEYS[-1], seed = tf.unstack(tf.random.experimental.stateless_split(_KEYS[-1], 2))
+    with tf.device(_KEYS[-1].device):
+        _KEYS[-1], seed = tf.unstack(tf.random.experimental.stateless_split(_KEYS[-1], 2))
     return seed
 
 
@@ -129,11 +133,13 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
 
     @staticmethod
     def _split(key: tf.Tensor, n: int = 2) -> tuple:
-        return tuple(tf.unstack(tf.random.experimental.stateless_split(key, n)))
+        with tf.device(key.device):
+            return tuple(tf.unstack(tf.random.experimental.stateless_split(key, n)))
 
     @staticmethod
     def _fold_in(key: tf.Tensor, data: int) -> tf.Tensor:
-        return tf.random.experimental.stateless_fold_in(key, data)
+        with tf.device(key.device):
+            return tf.random.experimental.stateless_fold_in(key, data)
 
     @staticmethod
     def _fold_data(n: int):

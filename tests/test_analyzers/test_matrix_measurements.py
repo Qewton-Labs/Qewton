@@ -80,6 +80,7 @@ def test_sweep_rows_per_size(backend, device):
     assert report.stopped is None
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
 def test_sweep_ends_where_memory_runs_out(backend):

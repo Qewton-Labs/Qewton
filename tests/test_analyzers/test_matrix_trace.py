@@ -93,6 +93,7 @@ def device_seconds(kernels) -> float:
     return float(((kernels.end - kernels.start) / kernels.shared).sum())
 
 
+@pytest.mark.slow
 @pytest.mark.filterwarnings("ignore:torch.compile cannot compile")
 @pytest.mark.parametrize("compile", [False, True], ids=["eager", "compiled"])
 @pytest.mark.parametrize("device", DEVICES, ids=str)
@@ -125,6 +126,7 @@ def check_training(backend, device, compile: bool, tmp_path) -> None:
     assert 0 < busy <= 100
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("device", DEVICES, ids=str)
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
 def test_trace_of_a_function(backend, device):
@@ -154,6 +156,7 @@ def check_function(backend, device) -> None:
     assert 0 < trace.device_busy() <= 1
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_trace_keeps_kernels_launched_through_the_driver():
     in_own_process(check_driver_launch, backend_named("torch"))
@@ -168,6 +171,7 @@ def check_driver_launch(backend) -> None:
     assert set(kernels.unit) == set(range(UNITS))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
 def test_trace_starts_after_the_skipped_units(backend):
     in_own_process(check_skipping, backend)
@@ -185,6 +189,7 @@ def check_skipping(backend) -> None:
         Trace(units=0)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
 def test_timing_leaves_out_traced_windows(backend):
     in_own_process(check_traced_windows, backend)

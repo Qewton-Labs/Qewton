@@ -79,6 +79,7 @@ def _training(backend, device, tmp_path, callbacks, steps=6):
     return ResourceReport.joined(reports, "training")
 
 
+@pytest.mark.slow
 @pytest.mark.filterwarnings("ignore:torch.compile cannot compile")
 @pytest.mark.parametrize("device", DEVICES, ids=str)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
@@ -139,6 +140,7 @@ class EveryOther(Callback):
                 time.sleep(0.001)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("callbacks", VARIANTS)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
 def test_a_periodic_callback_forms_a_variant(backend, callbacks, tmp_path):
@@ -160,6 +162,7 @@ def check_variants(backend, callbacks: str, tmp_path) -> None:
         assert units.tolist() == [2, 2]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("device", GPU, ids=str)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
 def test_the_device_idles_while_the_host_works(backend, device):
@@ -183,6 +186,7 @@ def check_idle(backend, device) -> None:
     assert overlap >= 0.9 * (host.end - host.start)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
 def test_trace_export_save_load_and_filter(backend, tmp_path):
     in_own_process(check_export, backend, tmp_path)
@@ -223,6 +227,7 @@ def check_export(backend, tmp_path) -> None:
 CASES = {"pinn": {"n_points": 256}, "pi-deeponet": {"n_data": 256, "batch": 32, "sensors": 16}}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("device", GPU, ids=str)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)

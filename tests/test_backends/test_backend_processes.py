@@ -48,6 +48,7 @@ def _run(code: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=600)
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(not {"torch", "tensorflow", "jax"} <= set(INSTALLED), reason="needs torch, TensorFlow and JAX")
 @pytest.mark.parametrize("case", list(IMPORT_ORDERS))
 def test_backends_work_in_any_import_order(case, request):
@@ -76,6 +77,7 @@ def _has_gpu() -> bool:
     return error == runtime.cudaError_t.cudaSuccess and count > 0
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("library", list(GPU_MEMORY))
 def test_backend_reserves_gpu_memory_as_needed(library):
     """D8: TF grows its GPU memory, JAX does not preallocate, unless the
@@ -95,6 +97,7 @@ def test_backend_reserves_gpu_memory_as_needed(library):
     assert float(result.stdout.split()[-1]) < 1.0
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("library", LIBRARIES[:3])
 def test_qewton_imports_without(library):
     code = (

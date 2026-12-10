@@ -395,7 +395,22 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
         return tnp.cumprod(tf.where(tf.math.is_nan(x), tf.ones_like(x), x), axis=axis,
                            dtype=DTYPES.native(dtype))
 
-    take = tnp.take
+    @staticmethod
+    def take(x: Any, indices: Any, axis: Any = None) -> tf.Tensor:
+        # tf.gather, not tnp.take: tnp.take clips the indices with a value
+        # copied from the host, which waits until the GPU has run everything
+        # queued (as does a size read with tf.shape: hence the static size if
+        # known); negative indices count from the end, as in NumPy
+        x = tf.convert_to_tensor(x)
+        if axis is None:
+            x, axis = tf.reshape(x, [-1]), 0
+        indices = tf.convert_to_tensor(indices)
+        if indices.dtype.is_integer and not indices.dtype.is_unsigned:
+            size = x.shape[axis]
+            if size is None:
+                size = tf.shape(x, out_type=indices.dtype)[axis]
+            indices = tf.where(indices < 0, indices + tf.cast(size, indices.dtype), indices)
+        return tf.gather(x, indices, axis=axis)
 
     # Reduction
     mean = tnp.mean

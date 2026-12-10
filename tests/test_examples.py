@@ -18,6 +18,9 @@ from backend_registry import DL_BACKEND_PARAMS
 
 from qewton.backends import name_of
 
+#: each example runs in a process of its own
+pytestmark = pytest.mark.slow
+
 EXAMPLES = Path(__file__).parents[1] / "examples" / "backends"
 SCRIPTS = {
     "s1-data-fit": ("s1_data_fit.py", 1),

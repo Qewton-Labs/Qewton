@@ -117,6 +117,7 @@ START_GPU = {
 }
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("library", START_GPU)
 def test_switching_on_after_the_gpu_started_warns(library):
     pytest.importorskip(library)
