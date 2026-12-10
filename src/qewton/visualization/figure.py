@@ -40,6 +40,11 @@ class Cell:
         scaled_channels (tuple of str): The channels drawn to one scale.
         aspect (float or None): Height over width of the plot area of a 2D
             cell drawing x and y to one scale, else None.
+        natural_size (tuple of float or None): ``(width, height)`` in
+            pixels of a 2D cell whose plots give its units a natural size
+            (:attr:`Plot.pixels_per_unit
+            <qewton.visualization.plots.base.Plot.pixels_per_unit>`); None
+            otherwise or while a range is unknown.
         box_aspect (tuple of float or None): Relative lengths of the x, y
             and z sides of a 3D cell's box, else None.
     """
@@ -60,6 +65,14 @@ class Cell:
     @property
     def scaled_channels(self) -> tuple[str, ...]:
         return self.overlay.scaled_channels
+
+    @property
+    def natural_size(self) -> tuple[float, float] | None:
+        scale = self.overlay.pixels_per_unit
+        if scale is None or self.dim != 2:
+            return None
+        spans = _spans(self.axes)
+        return (scale * spans["x"], scale * spans["y"]) if spans is not None else None
 
     @property
     def aspect(self) -> float | None:
@@ -253,9 +266,10 @@ class Figure:
 
     def plot_sizes(self) -> tuple[list[float], list[float]]:
         """The size of the plot areas, in pixels: the width of every grid
-        column and the height of every row. A cell of a fixed aspect fits
-        it into the theme's plot box (``plot_width`` x ``plot_height``),
-        any other fills the box; a column is as wide as its widest cell, a
+        column and the height of every row. A cell of a natural size takes
+        it, a cell of a fixed aspect fits it into the theme's plot box
+        (``plot_width`` x ``plot_height``), any other fills the box; a
+        column is as wide as its widest cell, a
         row as tall as its tallest, an empty one takes no space. Follows
         the trained scales.
 
@@ -268,7 +282,9 @@ class Figure:
         widths, heights = [0.0] * n_cols, [0.0] * n_rows
         for cell in self.cells:
             width, height = box_width, box_height
-            if cell.aspect is not None:
+            if cell.natural_size is not None:
+                width, height = cell.natural_size
+            elif cell.aspect is not None:
                 if cell.aspect > box_height / box_width:
                     width = box_height / cell.aspect
                 else:

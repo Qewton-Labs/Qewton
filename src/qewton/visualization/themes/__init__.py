@@ -1,5 +1,5 @@
 from . import cmaps
-from .base import Theme
+from .base import CardColors, Theme
 
 LIGHT_THEME = Theme.default()
 DARK_THEME = Theme.dark()

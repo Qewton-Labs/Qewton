@@ -1193,8 +1193,9 @@ class Graph(Serializable):
             depth: How many levels of composite nodes (subclasses of
                 :class:`~qewton.graphs.control_nodes.graph_node.GraphNode`) are
                 expanded inline instead of drawn as a single box.
-            show_port_names: Whether nodes with more than one input or output
-                port also get a name label at each port.
+            show_port_names: Whether the ports of nodes with more than one
+                port, and those of expanded composites, are named in their
+                cards.
             show_configs: Whether every edge is labeled with the axes of
                 its matched data configuration; otherwise they are shown on
                 hover.

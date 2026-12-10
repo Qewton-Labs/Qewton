@@ -141,7 +141,9 @@ together.
 
 The size of a figure follows from its plots: every plot area gets the
 theme's plot box (`plot_width` x `plot_height`), a fixed aspect fitted
-into it; titles, tick labels, colorbars and legends get room beside it. A
+into it, and a plot whose units have a natural size on screen (a graph's
+cards and their text) its natural size; titles, tick labels, colorbars
+and legends get room beside it. A
 colorbar stands right of the last cell of its scale, as tall as its plot
 area; a legend, only where it tells two entries or more apart, right of
 the last of the cells with these entries. Every output shows the figure at
@@ -182,6 +184,9 @@ Figure(plot, renderer=PlotlyRenderer(theme=DARK_THEME)).show()
   output to some of its Variables.
 - `data_node.visualize()` draws every output of a data node.
 - `PlotNode` draws whatever data reaches it in a graph.
+- `graph.diagram()` returns a `GraphPlot` of the graph's structure: cards
+  as wide as their text, port names and configurations on request, edges
+  around the cards they would cross.
 
 ```python
 layout = graph.visualize(model.output_ports[0], reference=exact, controls=[TimeAxis(t)])

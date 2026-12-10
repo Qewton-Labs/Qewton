@@ -20,11 +20,21 @@ small.
 ## Chrome is per theme, palette colors are not
 
 Background, text, line and grid colors differ between light and dark
-themes. The color families, the categorical palette and the node card
-colors are the same in every theme.
+themes. The color families and the categorical palette are the same in
+every theme.
 
-## Graph plots use a fixed pixel size per data unit
+## Graph cards follow the editor's schemes
 
-Node cards are sized in layout data units but their fonts in points, so
-`Theme.graph_px_per_unit` gives the figure size of a graph plot and text
-fits its card at any graph size.
+The cards of a graph plot are colored as in the Qewton editor. Light: the
+category's color with a darker body, drawn in ink. Dark: a slightly
+lightened canvas with a canvas body, the outlines, port dots and title in
+the category's color. An unfolded node's frame is drawn like its card in a
+faint tint of the category's color, so the cards on it stand out and
+frames nested in it keep their outline. Each theme holds both sets as
+`CardColors` per category (`card_colors`, `frame_colors`).
+
+## Graph plots size their text in layout units
+
+The texts of a graph plot are part of its layout, which sizes the cards
+to fit them, so their sizes are layout constants, not theme fields. The
+theme gives their colors (`CardColors.title`, `CardColors.text`).
