@@ -149,6 +149,13 @@ class ComputingBackend(Backend[TensorType]):
             "profile": cls.profile,
         }
 
+    @staticmethod
+    def constant(x: TensorType) -> TensorType:
+        """`x` as a value derivatives do not follow, holding no record of
+        the derivatives it was computed with; this backend computes none,
+        so `x` itself."""
+        return x
+
     @classmethod
     def unsupported_ops(cls) -> frozenset[str]:
         """The ops its parts declare `Unsupported`, as `"part.op"`."""
@@ -355,6 +362,10 @@ class DeepLearningBackend(ComputingBackend[TensorType]):
     @classmethod
     def parts(cls) -> dict[str, type[Backend]]:
         return super().parts() | {"nn": cls.nn, "grad": cls.grad, "param": cls.param, "optim": cls.optim}
+
+    @classmethod
+    def constant(cls, x: TensorType) -> TensorType:
+        return cls.grad.constant(x)
 
     @classmethod
     def numpy_call(cls, f: Callable, args: tuple | list, results: tuple | list) -> tuple:

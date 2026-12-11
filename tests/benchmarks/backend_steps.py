@@ -14,7 +14,7 @@ on the GPU). The native steps are in `native_steps.py`.
 
 Variants per backend: Qewton (`GraphBasedTrainer`, Adam, the data in a
 DataLoader), Qewton compiled (`compile=True`), native, and for torch
-native with `torch.compile` of the model. Each measurement runs in its own
+native with `torch.compile` of the model and native as one CUDA graph. Each measurement runs in its own
 process on one GPU and is taken by `qewton.analyzers` (Qewton: its
 training callbacks, native: `analyze`): after `warmup` steps, the median
 time per step of windows of `WINDOW` steps (waiting for the device at the
@@ -46,7 +46,7 @@ CASES = {
     "cnn": {"n_data": 256, "batch": 32, "grid": 64},
 }
 BACKENDS = ["torch", "jax", "tensorflow"]
-VARIANTS = ["qewton", "qewton-compiled", "native", "native-compiled"]
+VARIANTS = ["qewton", "qewton-compiled", "native", "native-compiled", "native-graph"]
 #: Steps per timed window: the analyzer waits for the device at its end.
 WINDOW = 10
 
@@ -174,8 +174,9 @@ def qewton_trainer(case: str, backend_name: str, compiled: bool, steps: int, cal
     with qewton.backends.use_backend(backend):
         graph, constraint = _qewton_case(case, CASES[case], backend, device)
     phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(backend=backend), 1e-3, steps)
+    # validation only at step 0, before the measurement: native code does not validate
     return qewton.optim.GraphBasedTrainer([phase], [graph], [constraint], callbacks=callbacks, device=device,
-                                          enable_logging=False, compile=compiled,
+                                          enable_logging=False, compile=compiled, validation_interval=steps + 1,
                                           save_path=str(Path(os.environ.get("TMPDIR", "/tmp")) / "qewton_bench"))
 
 
@@ -194,7 +195,8 @@ def _measure_qewton(case: str, backend_name: str, compiled: bool, warmup: int, s
     return _result(report.table(Timing), report.table(PeakMemory), backend_name)
 
 
-def _measure_native(case: str, backend_name: str, compiled: bool, warmup: int, steps: int) -> dict:
+def _measure_native(case: str, backend_name: str, compiled: bool, warmup: int, steps: int,
+                    graphed: bool = False) -> dict:
     """As `_measure_qewton`, for the native step, measured by `analyze`."""
     import qewton
     from native_steps import BUILDERS
@@ -203,7 +205,8 @@ def _measure_native(case: str, backend_name: str, compiled: bool, warmup: int, s
 
     # the backend's process settings (precision, memory growth) hold for native code too
     qewton.backends.backend_named(backend_name)
-    step, _ = BUILDERS[backend_name]()[case.removesuffix("-host")](**CASES[case], compiled=compiled)
+    options = {"graphed": True} if graphed else {}
+    step, _ = BUILDERS[backend_name]()[case.removesuffix("-host")](**CASES[case], compiled=compiled, **options)
     report = analyze(step, [Timing(window=WINDOW), PeakMemory()], warmup=warmup, units=steps)
     return _result(report.table(Timing), report.table(PeakMemory), backend_name)
 
@@ -244,15 +247,19 @@ def _measure(args) -> None:
     if args.tf32:
         qewton.backends.set_float32_precision(qewton.backends.Float32Precision.TF32)
     compiled = args.variant.endswith("-compiled")
-    measure = _measure_qewton if args.variant.startswith("qewton") else _measure_native
     try:
-        print(json.dumps(measure(args.case, args.backend, compiled, args.warmup, args.steps)))
+        if args.variant.startswith("qewton"):
+            result = _measure_qewton(args.case, args.backend, compiled, args.warmup, args.steps)
+        else:
+            result = _measure_native(args.case, args.backend, compiled, args.warmup, args.steps,
+                                     graphed=args.variant == "native-graph")
+        print(json.dumps(result))
     except NotImplementedError as error:
         print(json.dumps({"skipped": str(error)}))
 
 
 def _applies(case: str, backend: str, variant: str) -> bool:
-    if variant == "native-compiled":
+    if variant in ("native-compiled", "native-graph"):
         return backend == "torch" and case != "mlp-host"
     return not (case == "mlp-host" and variant.startswith("native"))
 

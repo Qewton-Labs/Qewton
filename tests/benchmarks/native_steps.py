@@ -22,6 +22,10 @@ models do the work of the Qewton models of `backend_steps.py`:
   integrator: loss mean((du/dx - f)²) at the 64 points (f given there)
   plus 50·mean(u(x_0)²), the derivative by reverse mode through the trunk;
 - `cnn`: 5 convolutions 3×3 with "same" padding, ReLU between.
+
+torch's builders also take `graphed`: the whole step (forward, backward,
+fused Adam) recorded once as a CUDA graph and replayed, the batch copied
+into the graph's inputs before each replay.
 """
 
 from __future__ import annotations
@@ -50,10 +54,10 @@ def torch_builders():
 
     device = torch.device("cuda")
 
-    def adam(model):
+    def adam(model, capturable):
         # fused where it applies (real parameters), as Qewton's torch backend
         real = all(not p.is_complex() for p in model.parameters())
-        return torch.optim.Adam(model.parameters(), lr=LR, fused=real)
+        return torch.optim.Adam(model.parameters(), lr=LR, fused=real, capturable=capturable)
 
     def fcn(sizes, activation):
         layers = []
@@ -66,20 +70,46 @@ def torch_builders():
     def sync():
         torch.cuda.synchronize()
 
-    def trainer(model, loss_of, compiled):
-        optimizer = adam(model)
+    def trainer(model, loss_of, compiled, graphed, next_batch=None):
+        """`loss_of(run, *batch)` with a new batch of `next_batch()` per step."""
+        optimizer = adam(model, capturable=graphed)
         run = torch.compile(model) if compiled else model
 
-        def step():
+        def step(*batch):
             optimizer.zero_grad(set_to_none=True)
-            loss = loss_of(run)
+            loss = loss_of(run, *batch)
             loss.backward()
             optimizer.step()
             return loss.detach()
 
-        return step, sync
+        if not graphed:
+            return (lambda: step(*next_batch())) if next_batch else step, sync
 
-    def pinn(n_points, compiled):
+        inputs = next_batch() if next_batch else []
+        side = torch.cuda.Stream()
+        side.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(side):  # warmup before recording, as torch's docs do
+            for _ in range(3):
+                step(*inputs)
+        torch.cuda.current_stream().wait_stream(side)
+        graph = torch.cuda.CUDAGraph()
+        optimizer.zero_grad(set_to_none=True)
+        with torch.cuda.graph(graph):
+            loss = loss_of(run, *inputs)
+            loss.backward()
+            optimizer.step()
+
+        def replay():
+            if next_batch:
+                with torch.no_grad():
+                    for target, value in zip(inputs, next_batch()):
+                        target.copy_(value)
+            graph.replay()
+            return loss.detach()
+
+        return replay, sync
+
+    def pinn(n_points, compiled, graphed=False):
         if compiled:
             raise NotImplementedError("torch.compile does not differentiate twice")
         model = fcn(_fcn_sizes(2, 64, 1, 3), nn.Tanh)
@@ -91,7 +121,7 @@ def torch_builders():
             lap = sum(torch.autograd.grad(g[:, i].sum(), x, create_graph=True)[0][:, i] for i in range(2))
             return ((lap + 1.0) ** 2).mean()
 
-        return trainer(model, loss_of, False)
+        return trainer(model, loss_of, False, graphed)
 
     def batches(n_data, batch, *shapes):
         data = [torch.randn(n_data, *shape, device=device) for shape in shapes]
@@ -106,15 +136,16 @@ def torch_builders():
 
         return next_batch
 
-    def supervised(model, next_batch, compiled):
-        def loss_of(run):
-            *inputs, target = next_batch()
+    def supervised(model, next_batch, compiled, graphed):
+        def loss_of(run, *inputs):
+            *inputs, target = inputs
             return ((run(*inputs) - target) ** 2).mean()
 
-        return trainer(model, loss_of, compiled)
+        return trainer(model, loss_of, compiled, graphed, next_batch)
 
-    def mlp(n_data, batch, compiled):
-        return supervised(fcn(_fcn_sizes(64, 1024, 1, 6), nn.ReLU), batches(n_data, batch, (64,), (1,)), compiled)
+    def mlp(n_data, batch, compiled, graphed=False):
+        return supervised(fcn(_fcn_sizes(64, 1024, 1, 6), nn.ReLU), batches(n_data, batch, (64,), (1,)), compiled,
+                          graphed)
 
     class SpectralConv(nn.Module):
         def __init__(self, channels, modes):
@@ -151,9 +182,9 @@ def torch_builders():
                     x = nn.functional.gelu(nn.functional.gelu(x))
             return self.projection(x)
 
-    def fno(n_data, batch, grid, compiled):
+    def fno(n_data, batch, grid, compiled, graphed=False):
         model = FNO(32, (16, 16), 4).to(device)
-        return supervised(model, batches(n_data, batch, (1, grid, grid), (1, grid, grid)), compiled)
+        return supervised(model, batches(n_data, batch, (1, grid, grid), (1, grid, grid)), compiled, graphed)
 
     class DeepONet(nn.Module):
         def __init__(self, sensors, activation=nn.ReLU):
@@ -164,26 +195,25 @@ def torch_builders():
         def forward(self, f, x):
             return torch.einsum("bk,bpk->bp", self.branch(f), self.trunk(x))[..., None]
 
-    def deeponet(n_data, batch, sensors, compiled):
+    def deeponet(n_data, batch, sensors, compiled, graphed=False):
         model = DeepONet(sensors).to(device)
-        return supervised(model, batches(n_data, batch, (sensors,), (sensors, 1), (sensors, 1)), compiled)
+        return supervised(model, batches(n_data, batch, (sensors,), (sensors, 1), (sensors, 1)), compiled, graphed)
 
-    def pi_deeponet(n_data, batch, sensors, compiled):
+    def pi_deeponet(n_data, batch, sensors, compiled, graphed=False):
         if compiled:
             raise NotImplementedError("torch.compile does not differentiate twice")
         model = DeepONet(sensors, nn.Tanh).to(device)
         next_batch = batches(n_data, batch, (sensors,), (sensors, 1))
 
-        def loss_of(run):
-            f, x = next_batch()
+        def loss_of(run, f, x):
             x.requires_grad_()
             u = run(f, x)
             (du,) = torch.autograd.grad(u.sum(), x, create_graph=True)
             return ((du - f[..., None]) ** 2).mean() + 50.0 * (u[:, 0] ** 2).mean()
 
-        return trainer(model, loss_of, False)
+        return trainer(model, loss_of, False, graphed, next_batch)
 
-    def cnn(n_data, batch, grid, compiled):
+    def cnn(n_data, batch, grid, compiled, graphed=False):
         sizes = [3, 64, 64, 64, 64, 3]
         layers = []
         for i, (a, b) in enumerate(_layers(sizes)):
@@ -191,7 +221,7 @@ def torch_builders():
             if i < len(sizes) - 2:
                 layers.append(nn.ReLU())
         model = nn.Sequential(*layers).to(device)
-        return supervised(model, batches(n_data, batch, (3, grid, grid), (3, grid, grid)), compiled)
+        return supervised(model, batches(n_data, batch, (3, grid, grid), (3, grid, grid)), compiled, graphed)
 
     return {"pinn": pinn, "mlp": mlp, "fno": fno, "deeponet": deeponet, "pi-deeponet": pi_deeponet, "cnn": cnn}
 

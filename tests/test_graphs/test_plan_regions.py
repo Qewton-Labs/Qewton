@@ -134,6 +134,19 @@ def test_an_evaluation_after_a_run_that_kept_nothing_gives_every_value(counting)
     torch.testing.assert_close(graph.value_of(node.output_ports[0]), torch.sin(2.0 * torch.sin(X)))
 
 
+@pytest.mark.parametrize("compiled", [False, True])
+def test_a_constant_run_keeps_every_value_without_derivative_records(counting, compiled):
+    backend, _ = counting
+    graph, node = _graph(backend)
+    sin = _first_sin(graph)
+    graph.run(compiled=compiled)
+    assert graph.value_of(node.output_ports[0]).requires_grad
+    graph.run(compiled=compiled, constant=True)
+    for value in (graph.value_of(node.output_ports[0]), graph.value_of(sin.output_ports[0], within=(node,))):
+        assert value.grad_fn is None and not value.requires_grad
+    torch.testing.assert_close(graph.value_of(node.output_ports[0]), torch.sin(2.0 * torch.sin(X)))
+
+
 def test_updated_parameters_reach_the_next_compiled_run(counting):
     backend, _ = counting
     graph, node = _graph(backend)

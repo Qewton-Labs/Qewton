@@ -50,7 +50,9 @@ class GraphEvalCallback(Callback):
     the runs (see :meth:`Graph.run`) is the trainer's iteration, so all
     evaluations of one optimization step (e.g. of L-BFGS) see the same
     batches and random numbers. The parameters are constants in these runs
-    (``grad.constant``): they keep no derivatives with respect to them.
+    (``grad.constant``): they keep no derivatives with respect to them; the
+    graphs keep the values of the runs as constants (``Graph.run``), so the
+    memory of derivatives computed in them is freed after the run.
 
     Args:
         graphs: The graphs to run.
@@ -113,6 +115,7 @@ class GraphEvalCallback(Callback):
                         compiled=self.compiled,
                         keep=[c.loss_port for c in self.constraints if c in graph.nodes],
                         step=state.iteration,
+                        constant=True,
                     )
 
             _record_losses(

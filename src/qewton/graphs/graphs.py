@@ -27,6 +27,7 @@ from qewton.graphs.nodes import (
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
+from qewton.backends.selection import backend_of
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
 
 if TYPE_CHECKING:
@@ -1090,14 +1091,14 @@ class Graph(Serializable):
 
     def _execute(
         self, mode, owners=None, on_node_done=None, discretization=None, compiled=False, keep=None,
-        step=None, given=None,
+        step=None, given=None, constant=False,
     ) -> None:
         """Evaluate the listed steps, only those of `owners` if given; call
         `on_node_done` with each owning node after its last step. Remember
         `discretization`, the mesh distance the samplers run with (None when
         they sample as usual). `compiled`, `keep` and `step` as in
         :meth:`run`; `given`: values by place besides those of the last
-        run (e.g. at ports outside the graph)."""
+        run (e.g. at ports outside the graph); `constant` as in :meth:`run`."""
         self._discretization = discretization
         plan = self._plan if owners is None else self._plan.of(owners)
 
@@ -1115,6 +1116,8 @@ class Graph(Serializable):
             node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
         )
         self._kept = None if owners is not None else kept
+        if constant:
+            self._values = {place: _constant(value) for place, value in self._values.items()}
         plan.assign_states(self._values)
 
     def evaluate(
@@ -1152,6 +1155,7 @@ class Graph(Serializable):
         compiled: bool = False,
         keep: Iterable[Port] | None = None,
         step: int | None = None,
+        constant: bool = False,
     ):
         """Run all nodes in execution order.
 
@@ -1195,13 +1199,19 @@ class Graph(Serializable):
                 evaluations of an L-BFGS step, with the same random numbers
                 and the same batches. The phases count their steps
                 separately, so a validation run does not shift the training.
+            constant: Whether the values are kept as constants: derivatives
+                do not follow them, and they hold no record of the
+                derivatives they were computed with (e.g. torch's autograd
+                graph of a Laplacian), whose memory is freed after the run.
+                For evaluations, e.g. validation runs; their values stay
+                readable at every port.
         """
         self._ensure_plan()
         owners = self._nodes_needed_for({until}) if until is not None else None
         if discretization is None:
             self._execute(
                 mode, owners=owners, on_node_done=on_node_done, compiled=compiled, keep=keep,
-                step=step,
+                step=step, constant=constant,
             )
             return
         from qewton.data.dataloaders.sampler.point_sampler import (
@@ -1223,6 +1233,7 @@ class Graph(Serializable):
                 compiled=compiled,
                 keep=keep,
                 step=step,
+                constant=constant,
             )
 
     def _build_path_to_node(self, node: Node) -> set[Node]:
@@ -2342,3 +2353,10 @@ def _differential_operator(cls, differentiation):
     from qewton.backends.grad import DifferentiationMode
 
     return cls(differentiation=differentiation or DifferentiationMode.AUTO)
+
+
+def _constant(value: Any) -> Any:
+    """`value` as a constant of its backend (see `Graph.run`); values of no
+    backend as they are."""
+    backend = backend_of(value)
+    return value if backend is None else backend.constant(value)

@@ -29,9 +29,12 @@ def _conv(x, weight, bias, stride, padding, dilation, groups, n: int):
     stride, dilation = as_tuple(stride, n), as_tuple(dilation, n)
     if groups == 1 and all(k == 1 for k in weight.shape[2:]) and not any(as_tuple(padding, n)):
         # kernel 1: a matrix product over the channels (under XLA several
-        # times faster than its convolution, SPEC findings W17e)
+        # times faster than its convolution, SPEC findings W17e); the spatial
+        # axes named, since `einsum` reshapes an ellipsis into one axis,
+        # which costs XLA transposes (SPEC findings W17k)
         x = x[(slice(None), slice(None), *(slice(None, None, s) for s in stride))]
-        out = tf.einsum("bi...,oi->bo...", x, tf.reshape(weight, weight.shape[:2]))
+        space = "cdefghjklmn"[:n]
+        out = tf.einsum(f"bi{space},oi->bo{space}", x, tf.reshape(weight, weight.shape[:2]))
         if bias is not None:
             out = out + tf.reshape(bias, [-1] + [1] * n)
         return out
