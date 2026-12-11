@@ -212,6 +212,8 @@ def plot_mesh(vertices, cells):
 
 
 def make_mesh(vertices, cells, filterTs):
+    import qewton
+
     cells = split_quads(cells)
     # plot_mesh(vertices, cells)
     marker_labels = {
@@ -230,10 +232,22 @@ def make_mesh(vertices, cells, filterTs):
         face_markers += [i + 1] * len(b)
     cell_markers = [1] * len(cells)
 
-    import qewton
-
     return qewton.geometries.Mesh(
         vertices, cells, cell_markers, faces, face_markers, marker_labels
+    )
+
+
+def make_similar_mesh(vertices, cells, ref_mesh):
+    import qewton
+
+    cells = split_quads(cells)
+    return qewton.geometries.Mesh(
+        vertices,
+        cells,
+        ref_mesh.cell_markers,
+        ref_mesh.faces,
+        ref_mesh.face_markers,
+        ref_mesh.marker_labels,
     )
 
 
@@ -244,13 +258,24 @@ def load_data(results_path, filterTs=True):
     return mesh, d
 
 
-def load_all_data(results_path, filterTs=True, num=-1):
+def load_all_data(results_path, filterTs=True, num=None):
+    import time
+
     files = frame_files(results_path)
     meshes = []
     data = []
-    for file in files[:num]:
+    # files = files[::20]
+    for i, file in enumerate(files[:num]):
         d = get_frame(file)
-        mesh = make_mesh(d["xy"], d["cells"], filterTs)
+        if i == 0:
+            s = time.perf_counter()
+            mesh = make_mesh(d["xy"], d["cells"], filterTs)
+            e = time.perf_counter()
+        else:
+            s = time.perf_counter()
+            mesh = make_similar_mesh(d["xy"], d["cells"], meshes[0])
+            e = time.perf_counter()
+        print(i, file, f"Elapsed: {e - s:.3f} seconds")
         meshes.append(mesh)
         data.append(d)
     return meshes, data

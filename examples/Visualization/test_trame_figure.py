@@ -55,7 +55,7 @@ if False:
 
 # VTK mixer
 mixer = True
-single_time = True
+single_time = False
 if mixer:
     X2 = qewton.Variable("x", 2)
     V = qewton.Variable("velocity", 2)
@@ -63,7 +63,8 @@ if mixer:
     T = qewton.Variable("temperature", 1)
     VO = qewton.Variable("vorticity", 1)
     Time = qewton.Variable("time", 1)
-    path = "examples/Visualization/mixer_results"
+    # path = "examples/Visualization/mixer_results"
+    path = "examples/Visualization/mixer_results_large"
 
     if single_time:
         mesh, d = load_data(path)
@@ -75,8 +76,11 @@ if mixer:
         geometry = qewton.GeometryAxes(mesh_geo)
         fields = qewton.FeatureAxes(P * (T * (VO * V)))
         dc = qewton.DataConfiguration(geometry, fields)
+        time_values = None
     else:
-        meshes, data = load_all_data(path, num=3)
+        meshes, data = load_all_data(path, num=None)
+        timestep = 0.05
+        time_values = timestep * np.arange(len(meshes))
         d = {k: np.concat(tuple(d[k][None, :] for d in data)) for k in data[0]}
         # mesh_geo = qewton.geometries.MeshGeometry(variable=X2, mesh=meshes[0])
         mesh_geo = [qewton.geometries.MeshGeometry(variable=X2, mesh=m) for m in meshes]
@@ -86,7 +90,7 @@ if mixer:
         )
         # time = qewton.BatchAxes(Time)
         time = qewton.BatchAxes(len(meshes))
-        geometry = qewton.GeometryAxes(mesh_geo)
+        geometry = qewton.GeometryAxes(mesh_geo[0])
         fields = qewton.FeatureAxes(P * (T * (VO * V)))
         dc = qewton.DataConfiguration(time, geometry, fields)
         dc.shape
@@ -100,7 +104,12 @@ if mixer:
         "temperature": "Heat (Reds)",
     }
     app = viz.TrameApplication.createMesh(
-        dc, data, title=title, color_presets=color_presets
+        dc,
+        data,
+        mesh=mesh_geo,
+        time_values=time_values,
+        title=title,
+        color_presets=color_presets,
     )
     app.server.start(port)
     sys.exit(0)

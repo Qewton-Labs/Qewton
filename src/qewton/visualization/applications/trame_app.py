@@ -3,6 +3,8 @@ from qewton.visualization.applications.base import RenderApplication
 from qewton.visualization.plots.spec import PlotSpec, SliderSpec, SelectorSpec
 from enum import IntEnum
 from dataclasses import dataclass, field as dc_field
+import asyncio
+import time
 
 # TRAME
 from trame.app import TrameApp
@@ -82,6 +84,10 @@ class VectorComponent(IntEnum):
     Y = 1
     Z = 2
 
+
+PLAYBACK_FPS = 20.0
+PLAYBACK_MIN_YIELD = 0.01  # seconds; ensures the event loop can process I/O
+PLAYBACK_LATE_YIELD = 0.05  # seconds; extra yield for slow frames
 
 VECTOR_COMPONENTS_2D = [
     {"text": "Magnitude", "value": VectorComponent.Magnitude},
@@ -182,10 +188,10 @@ class ColorState:
 
 def extend_3d(values):
     """Extend 2D values (x, y) to 3D values (x, y, 0)"""
-    if values.ndim != 2 or values.shape[1] not in (2, 3):
-        raise ValueError("Must have shape (N, 2) or (N, 3)")
-    if values.shape[1] == 2:
-        values = np.pad(values, ((0, 0), (0, 1)))
+    if values.ndim < 2 or values.shape[-1] not in (2, 3):
+        raise ValueError("Last axis must have size 2 or 3")
+    if values.shape[-1] == 2:
+        values = np.pad(values, [(0, 0)] * (values.ndim - 1) + [(0, 1)])
     return values
 
 
@@ -209,21 +215,22 @@ class Streamlines:
         self.vector_field = None
         self.seed_surface_id: int | None = None
         self.n_seeds = STREAMLINE_DEFAULT_SEEDS
+        self.n_requested = STREAMLINE_DEFAULT_SEEDS
         self.n_available = 0
 
-    def build(self, volume_mesh, plane: vtkPlane):
+    def build(self, volume_mesh, plane: vtkPlane, diagonal: float):
         tracer = vtkStreamTracer()
         tracer.SetInputData(volume_mesh)
         tracer.SetIntegratorTypeToRungeKutta45()
         tracer.SetIntegrationDirectionToBoth()
-        tracer.SetMaximumPropagation(_bbox_diagonal(volume_mesh) * 10.0)
+        tracer.SetMaximumPropagation(diagonal * 10.0)
         tracer.SetInitialIntegrationStep(0.02)
         tracer.SetMaximumNumberOfSteps(5000)
         tracer.SetComputeVorticity(False)
 
         tube = vtkTubeFilter()
         tube.SetInputConnection(tracer.GetOutputPort())
-        tube.SetRadius(_bbox_diagonal(volume_mesh) * STREAMLINE_TUBE_RADIUS_FACTOR)
+        tube.SetRadius(diagonal * STREAMLINE_TUBE_RADIUS_FACTOR)
         tube.SetNumberOfSides(STREAMLINE_TUBE_SIDES)
         tube.SetCapping(True)
         tube.SetVaryRadiusToVaryRadiusOff()
@@ -266,6 +273,12 @@ class Streamlines:
         self.mapper.SetInputConnection(source.GetOutputPort())
         return _update_and_has_cells(source)
 
+    def disable(self):
+        if self.actor is not None:
+            self.actor.SetVisibility(False)
+        if self.mapper is not None:
+            self.mapper.RemoveAllInputConnections(0)
+
 
 class MeshClip:
     """Per-mesh clip filter that can be switched in/out of the mapper input."""
@@ -305,15 +318,11 @@ class ClipSlice:
         self.bounds = (0, 1, 0, 1, 0, 1)
         self.center = (0.0, 0.0, 0.0)
 
-    def set_bounds(self, volume_mesh):
-        """Store the reference bounds and place the plane at the center."""
-        self.bounds = volume_mesh.GetBounds()
+    def set_bounds(self, bounds):
+        """Store the reference bounds (union over all time steps), center the plane."""
+        self.bounds = tuple(bounds)
         b = self.bounds
-        self.center = (
-            0.5 * (b[0] + b[1]),
-            0.5 * (b[2] + b[3]),
-            0.5 * (b[4] + b[5]),
-        )
+        self.center = (0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3]), 0.5 * (b[4] + b[5]))
         self.plane.SetOrigin(*self.center)
         self.plane.SetNormal(0.0, 0.0, 1.0)
 
@@ -343,10 +352,18 @@ class ClipSlice:
         return actor
 
     def refresh(self):
-        """Re-pull the cut geometry. Returns True if the slice has geometry."""
+        """Reconnect and re-pull the cut geometry. Returns True if it has cells."""
         if self.cutter is None:
             return False
+        self.mapper.SetInputConnection(self.cutter.GetOutputPort())
         return _update_and_has_cells(self.cutter)
+
+    def disable(self):
+        """Hide the actor and disconnect the mapper so nothing is executed."""
+        if self.actor is not None:
+            self.actor.SetVisibility(False)
+        if self.mapper is not None:
+            self.mapper.RemoveAllInputConnections(0)
 
     def set_plane(self, normal, offset):
         """`normal` in world coords, `offset` in [-1, 1] along the normal."""
@@ -435,7 +452,7 @@ def _count_inside(locator, points):
     return sum(1 for p in points if locator.FindCell(p.tolist()) >= 0)
 
 
-def compute_seed_points(surface_mesh, volume_mesh, n_requested, norm_ofs):
+def compute_seed_points(surface_mesh, volume_mesh, n_requested, norm_ofs, diagonal):
     """Build streamline seed points from the cells of a boundary surface.
 
     Seeds are placed at the cell centers of ``surface_mesh`` and pushed slightly
@@ -449,6 +466,7 @@ def compute_seed_points(surface_mesh, volume_mesh, n_requested, norm_ofs):
         volume_mesh: Volume mesh (e.g. tetrahedral) used for integration.
         n_requested: Desired number of seeds.
         norm_ofs: Offset to move seeds into surface normal direction
+        diagonal: diagonal of bounding volume over time
 
     Returns:
         Tuple ``(polydata, n_used, n_available)`` where ``polydata`` is the seed
@@ -499,7 +517,7 @@ def compute_seed_points(surface_mesh, volume_mesh, n_requested, norm_ofs):
         # No normals available: fall back to the unshifted cell centers.
         seeds = pts
     else:
-        offset = _bbox_diagonal(volume_mesh) * norm_ofs
+        offset = diagonal * norm_ofs
         cand_neg = pts - nrm * offset  # against the normals
         cand_pos = pts + nrm * offset  # along the normals
 
@@ -657,22 +675,19 @@ class MeshScene:
         self.actors = []
         self.geo_dim: int = 3
 
-    def build(
-        self,
-        qmesh: "qewton.geometries.MeshGeometry",
-        scalar_fields,
-        vector_fields,
-        color_presets: dict[str, str] | None = None,
-    ):
-        self.geo_dim = qmesh.variable.dim
+    def build(self, meshes, scalar_fields, vector_fields, color_presets=None):
+        """`meshes`: list of MeshGeometry (one per time step, same topology).
+        Fields have shape (T, N) / (T, N, dim)."""
+        self.meshes = meshes
+        self.num_timesteps = len(meshes)
+        self.time_index = 0
+        self.geo_dim = meshes[0].variable.dim
         self._init_cube_axes()
-        cell_type = VTK_TETRA if self.geo_dim == 3 else VTK_TRIANGLE
-        tet_mesh = create_mesh(qmesh.mesh.vertices, qmesh.mesh.cells, cell_type)
+        self._init_meshes(meshes)  # creates the volume mesh, needed by field init
+        tet_mesh = self.volume_mesh.mesh
         self._init_scalar_fields(tet_mesh, scalar_fields)
         self._init_vector_fields(tet_mesh, vector_fields)
-        # self.vtk_color_fields = self.vtk_scalar_fields + self.vtk_vector_fields
         self.vtk_color_fields = self.vtk_vector_fields + self.vtk_scalar_fields
-        self._init_meshes(qmesh, tet_mesh)
         self._init_colors(color_presets)
         self._init_clip_slice()
         self._init_streamlines()
@@ -704,33 +719,63 @@ class MeshScene:
         self.scalar_bar = bar
         self.actors.append(bar)
 
-    def _init_meshes(self, qmesh: "qewton.geometries.MeshGeometry", tet_mesh):
+    def _init_meshes(self, meshes):
+        ref = meshes[0]
+        for m in meshes[1:]:
+            if (
+                not np.array_equal(m.mesh.cells, ref.mesh.cells)
+                or m.mesh.vertices.shape != ref.mesh.vertices.shape
+                or m.mesh.marker_labels != ref.mesh.marker_labels
+            ):
+                raise ValueError("Mesh topology must be identical for all time steps")
+
+        # Vertices of every time step, per VtkItem (same order as self.vtk_meshes)
+        self.mesh_vertices = []  # each (T, Nv, 3)
+
+        vol_vertices = np.stack([extend_3d(m.mesh.vertices) for m in meshes])
+        self.mesh_vertices.append(vol_vertices)
+
+        # Fixed bounds over all steps: cube axes, clip plane, tube radius, seeds
+        flat = vol_vertices.reshape(-1, 3)
+        mn, mx = flat.min(axis=0), flat.max(axis=0)
+        self.bounds = (mn[0], mx[0], mn[1], mx[1], mn[2], mx[2])
+        self.diagonal = float(np.linalg.norm(mx - mn))
+        self.cubeAxes.SetBounds(*self.bounds)
+
+        cell_type = VTK_TETRA if self.geo_dim == 3 else VTK_TRIANGLE
+        tet_mesh = create_mesh(vol_vertices[0], ref.mesh.cells, cell_type)
         tet_mapper = vtkDataSetMapper()
         tet_mapper.SetInputData(tet_mesh)
         tet_actor = vtkActor()
         tet_actor.SetMapper(tet_mapper)
         self.actors.append(tet_actor)
-        self.cubeAxes.SetBounds(tet_actor.GetBounds())
 
         self.volume_mesh = VtkItem("Mesh", tet_actor, tet_mapper, tet_mesh)
         self.vtk_meshes = [self.volume_mesh]
 
         submeshes = [
             name
-            for name, value in qmesh.mesh.marker_labels.items()
+            for name, value in ref.mesh.marker_labels.items()
             if value[1] == self.geo_dim - 1
         ]
+        colors = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 1.0)]
         for i, surf_name in enumerate(submeshes):
-            surface_geo = qmesh.boundary.get_submesh(surf_name)
+            geos = [m.boundary.get_submesh(surf_name) for m in meshes]
+            cells0 = geos[0].mesh.cells
+            for g in geos[1:]:
+                if not np.array_equal(g.mesh.cells, cells0):
+                    raise ValueError(
+                        f"Submesh '{surf_name}' topology differs between time steps"
+                    )
+            verts = np.stack([extend_3d(g.mesh.vertices) for g in geos])
+            self.mesh_vertices.append(verts)
+
             cell_type = VTK_TRIANGLE if self.geo_dim == 3 else VTK_LINE
-            surface_mesh = create_mesh(
-                surface_geo.mesh.vertices, surface_geo.mesh.cells, cell_type
-            )
+            surface_mesh = create_mesh(verts[0], cells0, cell_type)
             surface_mapper = vtkDataSetMapper()
             surface_mapper.SetInputData(surface_mesh)
             surface_actor = vtkActor()
             surface_actor.SetMapper(surface_mapper)
-            colors = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 1.0)]
             surface_actor.GetProperty().SetColor(*colors[i % 4])
             self.actors.append(surface_actor)
             self.vtk_meshes.append(
@@ -738,10 +783,16 @@ class MeshScene:
             )
 
     def _init_scalar_fields(self, mesh, fields: dict):
+        """`fields[name]` has shape (T, N)."""
         self.vtk_scalar_fields = []
+        self.field_data = {}  # name -> (T, N) or (T, N, 3)
         for name, f in fields.items():
             values = np.asarray(f, dtype=np.float64)
-            vtk_values = numpy_to_vtk(values, deep=True, array_type=None)
+            assert values.ndim == 2
+            self.field_data[name] = values
+            vtk_values = numpy_to_vtk(
+                np.ascontiguousarray(values[0]), deep=True, array_type=None
+            )
             vtk_values.SetName(name)
             mesh.GetPointData().AddArray(vtk_values)
             self.vtk_scalar_fields.append(
@@ -754,28 +805,28 @@ class MeshScene:
             )
 
     def _init_vector_fields(self, mesh, vector_fields: dict):
+        """`vector_fields[name]` has shape (T, N, 2 or 3)."""
         self.vtk_vector_fields = []
         for name, v in vector_fields.items():
             values = np.asarray(v, dtype=np.float64)
-            assert values.ndim == 2 and (values.shape[1] == 2 or values.shape[1] == 3)
-            values = extend_3d(values)
+            assert values.ndim == 3 and values.shape[2] in (2, 3)
+            values = extend_3d(values)  # (T, N, 3)
+            self.field_data[name] = values
 
-            vtk_values = numpy_to_vtk(values, deep=True, array_type=None)
-            dim = values.shape[1]
-            vtk_values.SetNumberOfComponents(dim)
+            vtk_values = numpy_to_vtk(
+                np.ascontiguousarray(values[0]), deep=True, array_type=None
+            )
+            vtk_values.SetNumberOfComponents(3)
             vtk_values.SetName(name)
             mesh.GetPointData().AddArray(vtk_values)
 
-            magnitudes = np.linalg.norm(values, axis=1)
+            magnitudes = np.linalg.norm(values, axis=2)
             component_ranges = {
-                VectorComponent.X: [values[:, 0].min(), values[:, 0].max()],
-                VectorComponent.Y: [values[:, 1].min(), values[:, 1].max()],
-                VectorComponent.Z: (
-                    [values[:, 2].min(), values[:, 2].max()] if dim == 3 else None
-                ),
+                VectorComponent.X: [values[..., 0].min(), values[..., 0].max()],
+                VectorComponent.Y: [values[..., 1].min(), values[..., 1].max()],
+                VectorComponent.Z: [values[..., 2].min(), values[..., 2].max()],
                 VectorComponent.Magnitude: [magnitudes.min(), magnitudes.max()],
             }
-
             self.vtk_vector_fields.append(
                 {
                     "text": name,
@@ -866,11 +917,14 @@ class MeshScene:
             self._apply_colors(mesh_id)
 
     def sync_derived_colors(self):
-        """Re-apply the volume mesh color state to slice + streamlines."""
+        """Re-apply the volume mesh color state to visible slice + streamlines."""
         state = self.color_states[0]
         lut = self.volume_mesh.mapper.GetLookupTable()
-        for mapper in (self.vtk_clip_slice.mapper, self.vtk_streamlines.mapper):
-            if mapper is None:
+        for actor, mapper in (
+            (self.vtk_clip_slice.actor, self.vtk_clip_slice.mapper),
+            (self.vtk_streamlines.actor, self.vtk_streamlines.mapper),
+        ):
+            if mapper is None or actor is None or not actor.GetVisibility():
                 continue
             mapper.Update()
             apply_color_state(mapper, state, lut)
@@ -914,7 +968,7 @@ class MeshScene:
         if sl.tracer is not None:
             return None
 
-        sl.build(self.volume_mesh.mesh, self.vtk_clip_slice.plane)
+        sl.build(self.volume_mesh.mesh, self.vtk_clip_slice.plane, self.diagonal)
         assert sl.actor
         self.actors.append(sl.actor)
         return sl.actor
@@ -923,12 +977,12 @@ class MeshScene:
         sl = self.vtk_streamlines
         cs = self.vtk_clip_slice
         sl.enabled = bool(streamlines_enabled)
+        sl.n_requested = int(n_requested)
         hint = None
         new_actor = None
 
         if not sl.enabled:
-            if sl.actor is not None:
-                sl.actor.SetVisibility(False)
+            sl.disable()
             return (hint, new_actor)
 
         new_actor = self._build_streamlines()
@@ -945,7 +999,7 @@ class MeshScene:
         surface_mesh = self.vtk_meshes[surface_id].mesh
         norm_ofs = STREAMLINE_SEED_OFFSET_FACTOR if surface_id > 0 else 0
         seed_pd, n_used, n_available = compute_seed_points(
-            surface_mesh, volume_mesh, n_requested, norm_ofs
+            surface_mesh, volume_mesh, n_requested, norm_ofs, self.diagonal
         )
 
         sl.seed_polydata = seed_pd
@@ -975,7 +1029,7 @@ class MeshScene:
 
     def _init_clip_slice(self):
         self.vtk_clip_slice = ClipSlice()
-        self.vtk_clip_slice.set_bounds(self.volume_mesh.mesh)
+        self.vtk_clip_slice.set_bounds(self.bounds)
         self.mesh_clips = [
             MeshClip(item, self.vtk_clip_slice.plane) for item in self.vtk_meshes
         ]
@@ -994,24 +1048,82 @@ class MeshScene:
 
         cs.set_plane(normal, offset)
 
-        # clipping: real geometry, so it also works with local rendering
+        # Clipping: real geometry, so it also works with local rendering
         clip_on = mode == "clip"
         for mesh_clip in self.mesh_clips:
             mesh_clip.set_enabled(clip_on, cs.invert)
 
+        # Streamlines: only execute the pipeline if they are enabled
         sl = self.vtk_streamlines
         if sl.actor is not None:
-            sl.actor.SetVisibility(sl.enabled and sl.refresh(clip_on, cs.invert))
+            if sl.enabled:
+                sl.actor.SetVisibility(sl.refresh(clip_on, cs.invert))
+            else:
+                sl.disable()
 
-        # slicing
+        # Slicing: only execute the cutter in slice mode, otherwise disconnect
         if cs.actor is not None:
-            cs.actor.SetVisibility(cs.refresh() if mode == "slice" else False)
+            if mode == "slice":
+                cs.actor.SetVisibility(cs.refresh())
+            else:
+                cs.disable()
 
         # Every mapper input swap above invalidated the color bindings, so the
         # centralized color state is pushed again as the very last step.
         self._apply_all_colors()
 
         return new_actor
+
+    def set_time(self, index):
+        """Overwrite vertices and fields with time step `index`, refresh derived
+        pipelines. Returns (streamline hint, new actor) like `update_streamlines`."""
+        index = int(np.clip(index, 0, self.num_timesteps - 1))
+        if index == self.time_index:
+            return None, None
+        self.time_index = index
+
+        # Vertices: overwrite the existing vtkPoints array in place
+        for item, verts in zip(self.vtk_meshes, self.mesh_vertices):
+            points = item.mesh.GetPoints()
+            arr = points.GetData()
+            vtk_to_numpy(arr)[:] = verts[index]  # view into VTK memory
+            arr.Modified()
+            points.Modified()
+            item.mesh.Modified()
+
+        # Fields (only the volume mesh carries point data)
+        pd = self.volume_mesh.mesh.GetPointData()
+        for name, values in self.field_data.items():
+            arr = pd.GetArray(name)
+            vtk_to_numpy(arr)[:] = values[index]
+            arr.Modified()
+        pd.Modified()
+        self.volume_mesh.mesh.Modified()
+
+        cs = self.vtk_clip_slice
+        sl = self.vtk_streamlines
+
+        # Clip: only needed if clipping is active. Otherwise the mappers read
+        # the raw meshes directly, which were updated in place above.
+        if cs.mode == "clip":
+            for mesh_clip in self.mesh_clips:
+                mesh_clip.set_enabled(True, cs.invert)
+
+        # Streamlines: only recompute seeds and re-trace if enabled
+        hint, new_actor = None, None
+        if sl.enabled and sl.vector_field is not None:
+            hint, new_actor = self.update_streamlines(
+                True, sl.vector_field, sl.seed_surface_id, sl.n_requested
+            )
+
+        # Slice: only execute the cutter in slice mode
+        if cs.actor is not None and cs.mode == "slice":
+            cs.actor.SetVisibility(cs.refresh())
+
+        # Re-push the (fixed-range) color state. Hidden derived actors are
+        # skipped in sync_derived_colors, so this is cheap when they are off.
+        self._apply_all_colors()
+        return hint, new_actor
 
 
 # -----------------------------------------------------------------------------
@@ -1043,6 +1155,9 @@ class TrameApplication(TrameApp, RenderApplication):
     def createMesh(
         data_conf: qewton.DataConfiguration,
         data: np.ndarray,
+        *,
+        mesh: "qewton.geometries.MeshGeometry | list[qewton.geometries.MeshGeometry] | None" = None,
+        time_values: np.ndarray | None = None,
         server=None,
         title="Mesh",
         color_presets: dict[str, str] | None = None,
@@ -1051,19 +1166,40 @@ class TrameApplication(TrameApp, RenderApplication):
         app = TrameApplication(server)
 
         assert data_conf.geometry_axes
-        mesh = data_conf.geometry_axes.geometry
+        if mesh is None:
+            mesh = data_conf.geometry_axes.geometry
         app.geo_dim = data_conf.geometry_axes.variables.dim
         assert app.geo_dim == 2 or app.geo_dim == 3
 
+        # Reduce stationary to instationary: one code path
+        meshes = list(mesh) if isinstance(mesh, (list, tuple)) else [mesh]
+        data = np.asarray(data)
+        if data.ndim == 2:
+            data = data[None, ...]
+        if data.ndim != 3 or data.shape[0] != len(meshes):
+            raise ValueError(
+                f"data must have shape (T, N, F) with T == {len(meshes)} meshes, "
+                f"got {data.shape}"
+            )
+
+        app.num_timesteps = len(meshes)
+        app.instationary = app.num_timesteps > 1
+        if time_values is None:
+            time_values = np.arange(app.num_timesteps)
+        time_values = np.asarray(time_values, dtype=float)
+        if time_values.shape != (app.num_timesteps,):
+            raise ValueError("time_values must have one entry per time step")
+        app.time_values = time_values
+
         scalar_fields, vector_fields = app._fields_from_data_conf(data_conf, data)
-        app._build_mesh_ui(mesh, scalar_fields, vector_fields, title, color_presets)
+        app._build_mesh_ui(meshes, scalar_fields, vector_fields, title, color_presets)
         return app
 
     def _fields_from_data_conf(
         self, data_conf: qewton.DataConfiguration, data: np.ndarray
     ):
         vars = data_conf.feature_axes.variables
-        scalar_fields = {v.name: data[:, i] for i, v in enumerate(vars.leaves)}
+        scalar_fields = {v.name: data[..., i] for i, v in enumerate(vars.leaves)}
 
         def find_vector_variables(v, ofs=0):
             if v.dim == self.geo_dim:
@@ -1080,7 +1216,7 @@ class TrameApplication(TrameApp, RenderApplication):
             return vars, ofs
 
         vf, _ = find_vector_variables(vars)
-        vector_fields = {v.name: data[:, ofs : ofs + dim] for v, ofs, dim in vf}
+        vector_fields = {v.name: data[..., ofs : ofs + dim] for v, ofs, dim in vf}
         return scalar_fields, vector_fields
 
     def _hide_kitware_link(self):
@@ -1125,6 +1261,7 @@ class TrameApplication(TrameApp, RenderApplication):
             with self.ui.toolbar:
                 # toolbar components
                 v3.VSpacer()
+                self.playback_widget()
                 v3.VDivider(vertical=True, classes="mx-2")
                 self.standard_buttons()
 
@@ -1188,6 +1325,16 @@ class TrameApplication(TrameApp, RenderApplication):
         self.state.slice_ny = 0.0
         self.state.slice_nz = 1.0
 
+    def _init_time_state(self):
+        self.state.num_timesteps = self.num_timesteps
+        self.state.time_index = 0
+        self.state.time_label = self._time_label(0)
+        self.state.playing = False
+        self._playback_task = None
+
+    def _time_label(self, i):
+        return f"t = {self.time_values[i]:.3f} s"
+
     def _init_mesh(
         self,
         qmesh: "qewton.geometries.MeshGeometry",
@@ -1200,6 +1347,7 @@ class TrameApplication(TrameApp, RenderApplication):
         self.scene.cubeAxes.SetCamera(self.renderer.GetActiveCamera())
         self._init_streamlines_state()
         self._init_clip_slice_state()
+        self._init_time_state()
         for actor in self.scene.actors:
             self.renderer.AddActor(actor)
         self.renderer.ResetCamera()
@@ -1256,6 +1404,74 @@ class TrameApplication(TrameApp, RenderApplication):
         # callback is idempotent (same index, same field).
         self.state[f"mesh_color_preset_{mesh_id + 1}"] = preset
         self.ctrl.view_update()
+
+    @change("time_index")
+    def update_time(self, time_index, **_):
+        i = int(time_index)
+        hint, new_actor = self.scene.set_time(i)
+        if hint:
+            self.state.streamlines_seed_hint = hint
+        if new_actor:
+            self.renderer.AddActor(new_actor)
+        self.state.time_label = self._time_label(self.scene.time_index)
+        self.ctrl.view_update()
+
+    @change("playing")
+    def update_playing(self, playing, **_):
+        if playing:
+            if self._playback_task is None or self._playback_task.done():
+                self._playback_task = asyncio.ensure_future(self._playback_loop())
+        elif self._playback_task is not None:
+            self._playback_task.cancel()
+            self._playback_task = None
+
+    async def _playback_loop(self):
+        frame_time = 1.0 / PLAYBACK_FPS
+        last = self.num_timesteps - 1
+        try:
+            # Pressing play at the end restarts from the beginning
+            if int(self.state.time_index) >= last:
+                with self.state:
+                    self.state.time_index = 0
+                await self.server.network_completion
+
+            while self.state.playing:
+                start = time.perf_counter()
+
+                idx = int(self.state.time_index)
+                if idx >= last:
+                    break  # stop at the end
+
+                # The change handler (update_time) runs when the block exits
+                with self.state:
+                    self.state.time_index = idx + 1
+
+                # Wait until the client has received this frame. This is the
+                # back-pressure that prevents queued, never-shown updates.
+                await self.server.network_completion
+                if not self.state.playing:
+                    break
+
+                elapsed = time.perf_counter() - start
+                late = elapsed > frame_time
+                # When late, yield longer so queued client messages (pause click)
+                # are processed before the next blocking update starts.
+                pause = (
+                    PLAYBACK_LATE_YIELD
+                    if late
+                    else max(PLAYBACK_MIN_YIELD, frame_time - elapsed)
+                )
+                await asyncio.sleep(pause)
+                if not self.state.playing:
+                    break
+        except asyncio.CancelledError:
+            return
+
+        # Reached the end: stop and reset the button. Clear the task reference
+        # first so that the "playing" handler doesn't cancel this running task.
+        self._playback_task = None
+        with self.state:
+            self.state.playing = False
 
     @change(
         "streamlines_enabled",
@@ -1392,6 +1608,34 @@ class TrameApplication(TrameApp, RenderApplication):
             density="compact",
         )
         v3.VBtn(icon="mdi-crop-free", click=self.ctrl.view_reset_camera)
+
+    def playback_widget(self):
+        with v3.VContainer(
+            v_if="num_timesteps > 1",
+            classes="pa-0 d-flex align-center",
+            style="flex: 0 0 auto; width: 30%; min-width: 200px; max-width: 500px;",
+        ):
+            v3.VDivider(vertical=True, classes="mx-2")
+            v3.VBtn(
+                icon=("playing ? 'mdi-pause' : 'mdi-play'",),
+                click="playing = !playing",
+                variant="text",
+                density="comfortable",
+                classes="mr-2",
+            )
+            v3.VSlider(
+                v_model=("time_index", 0),
+                min=0,
+                max=("num_timesteps - 1",),
+                step=1,
+                hide_details=True,
+                density="compact",
+            )
+            v3.VLabel(
+                "{{ time_label }}",
+                classes="text-caption mr-3",
+                style="white-space: nowrap; min-width: 90px;",
+            )
 
     def pipeline_widget(self):
         assert len(self.scene.vtk_meshes) >= 1
