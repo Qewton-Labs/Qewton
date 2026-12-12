@@ -1,10 +1,11 @@
 """Measuring calls of a function: `analyze` for one function, `sweep` for one
-function per size."""
+function per combination of values."""
 
 from __future__ import annotations
 
+import itertools
 import logging
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from qewton.analyzers.measurements import Measurement, UnitValues
@@ -51,50 +52,58 @@ def analyze(
 
 
 def sweep(
-    f_of_size: Callable[[Any], Callable[[], Any]],
-    sizes: Iterable[Any],
+    f_of_values: Callable[[dict[str, Any]], Callable[[], Any]],
+    grid: Mapping[str, Sequence[Any]],
     measurements: Sequence[Measurement],
     *,
-    size: str = "size",
     warmup: int = 1,
     units: int = 10,
     label: str = "",
     accuracy: float | None = None,
 ) -> ResourceReport:
-    """Measures a function for each of `sizes`, as :func:`analyze` does, e.g.
-    an evaluation over batch sizes. A size whose function runs out of
-    device memory ends the sweep; the report names it (`stopped`) and holds
-    no rows of it.
+    """Measures a function for each combination of the values of `grid`, as
+    :func:`analyze` does, e.g. an evaluation over batch sizes. A
+    combination whose function runs out of device memory is named in the
+    report (`out_of_memory`) and holds no rows; the sweep goes on.
 
     Args:
-        f_of_size: The function for one size, e.g. an evaluation on a batch
-            of that size; the user decides what the size is.
-        sizes: The sizes, in the order they are measured.
+        f_of_values: The function for one combination (by name), e.g. an
+            evaluation on a batch of ``values["batch_size"]``.
+        grid: The values of each name, e.g. ``{"batch_size": [256,
+            1024]}``; every combination is measured, the last name varying
+            fastest. The names are columns of the tables.
         measurements: What to measure; each a new one.
-        size: The name of the size column in the tables, e.g.
-            ``"batch_size"``.
-        warmup, units, label, accuracy: As for :func:`analyze`, per size.
+        warmup, units, label, accuracy: As for :func:`analyze`, per
+            combination.
 
     Returns:
-        ResourceReport: A table per measurement with a row group per size.
+        ResourceReport: A table per measurement with a row group per
+            combination.
     """
     _check_run(measurements, warmup, units)
-    last = UnitValues()
-    stopped = None
-    for value in sizes:
+    last, out_of_memory = UnitValues(), []
+    for values in combinations(grid):
         try:
-            last = _measure_group(f_of_size(value), measurements, {size: value}, warmup, units)
-        except Exception as error:  # noqa: BLE001 - only running out of memory ends a sweep
-            if not any(backend.profile.is_out_of_memory(error) for backend in registered_backends()):
+            last = _measure_group(f_of_values(values), measurements, values, warmup, units)
+        except Exception as error:  # noqa: BLE001 - only running out of memory is a result
+            if not is_out_of_memory(error):
                 raise
-            logger.warning("The sweep %r ran out of device memory at %s = %s; it ends there.", label, size, value)
+            logger.warning("The sweep %r ran out of device memory at %s.", label, values)
             for measurement in measurements:
-                measurement.rows = [row for row in measurement.rows if row.get(size) != value]
-            stopped = {size: value, "reason": "out of memory"}
-            break
-    return ResourceReport(
-        label, Environment.of(last.backend, last.device), _tables(measurements), accuracy, stopped, size
-    )
+                measurement.rows = [row for row in measurement.rows if any(row.get(k) != v for k, v in values.items())]
+            out_of_memory.append(values)
+    return ResourceReport(label, Environment.of(last.backend, last.device), _tables(measurements), accuracy,
+                          tuple(grid), out_of_memory)
+
+
+def combinations(grid: Mapping[str, Sequence[Any]]) -> list[dict[str, Any]]:
+    """Every combination of the values of `grid`, the last name varying
+    fastest."""
+    return [dict(zip(grid, values)) for values in itertools.product(*grid.values())]
+
+
+def is_out_of_memory(error: BaseException) -> bool:
+    return any(backend.profile.is_out_of_memory(error) for backend in registered_backends())
 
 
 def _check_run(measurements: Sequence[Measurement], warmup: int, units: int) -> None:

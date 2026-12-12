@@ -109,11 +109,11 @@ class ResourceReport(Serializable):
         accuracy: The accuracy of the method the run computed, given by the
             user (e.g. its error against a reference), to weigh against its
             time.
-        stopped: Why a sweep ended before its last size, with the size it
-            ended at, e.g. ``{"size": 4096, "reason": "out of memory"}``;
-            None if it ran every size.
-        size: The column of the size in the tables of a sweep (e.g.
-            ``"batch_size"``); None for another run.
+        parameters: The columns of the swept values in the tables of a
+            sweep (e.g. ``("batch_size", "hidden_neurons")``); empty for
+            another run.
+        out_of_memory: The combinations of values of a sweep that ran out
+            of device memory (no rows), e.g. ``[{"batch_size": 65536}]``.
     """
 
     def __init__(
@@ -122,15 +122,15 @@ class ResourceReport(Serializable):
         environment: Environment,
         tables: dict[str, list[dict[str, Any]]],
         accuracy: float | None = None,
-        stopped: dict[str, Any] | None = None,
-        size: str | None = None,
+        parameters: tuple[str, ...] = (),
+        out_of_memory: list[dict[str, Any]] | None = None,
     ) -> None:
         self.label = label
         self.environment = environment
         self.tables = tables
         self.accuracy = accuracy
-        self.stopped = stopped
-        self.size = size
+        self.parameters = tuple(parameters)
+        self.out_of_memory = list(out_of_memory or [])
 
     @classmethod
     def joined(cls, reports: list[ResourceReport], label: str = "") -> ResourceReport:
@@ -149,7 +149,7 @@ class ResourceReport(Serializable):
             raise ValueError(f"The reports hold a measurement twice: {sorted(names)}.")
         first = reports[0]
         tables = {name: rows for report in reports for name, rows in report.tables.items()}
-        return cls(label, first.environment, tables, first.accuracy, first.stopped, first.size)
+        return cls(label, first.environment, tables, first.accuracy, first.parameters, first.out_of_memory)
 
     def table(self, measurement: type) -> pd.DataFrame:
         """The rows of `measurement` (a `Measurement` class, e.g. `Timing`).

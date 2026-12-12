@@ -3,7 +3,9 @@
 - `Timing`: a row per window (compile units alone), the units add up.
 - `PeakMemory`: a function that allocates a known size raises the peak by
   that size on a GPU; on the CPU no backend reports memory.
-- `sweep`: a row group per size; a size that runs out of memory ends it.
+- `sweep`: a row group per combination of the grid's values, a column
+  per name; a combination that runs out of memory is named in the report
+  and the sweep goes on.
 - A report saves and loads unchanged.
 - Misuse raises ValueError: a measurement used twice, two of one kind,
   values of several backends in one unit.
@@ -73,27 +75,29 @@ def test_peak_memory_of_a_known_allocation(backend, device):
 
 @pytest.mark.parametrize("device", DEVICES, ids=str)
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
-def test_sweep_rows_per_size(backend, device):
-    report = sweep(lambda n: matmul_of(backend, device, n), [8, 16, 32], [Timing(), PeakMemory()], size="n", units=3)
-    assert report.table(Timing).groupby("n").units.sum().to_dict() == {8: 4, 16: 4, 32: 4}
-    assert report.table(PeakMemory).n.tolist() == [8, 16, 32]
-    assert report.stopped is None
+def test_sweep_rows_per_combination(backend, device):
+    report = sweep(lambda v: matmul_of(backend, device, v["n"] * v["k"]), {"n": [8, 16], "k": [1, 2]},
+                   [Timing(), PeakMemory()], units=3)
+    assert report.table(Timing).groupby(["n", "k"]).units.sum().to_dict() == {
+        (8, 1): 4, (8, 2): 4, (16, 1): 4, (16, 2): 4}
+    assert report.table(PeakMemory)[["n", "k"]].values.tolist() == [[8, 1], [8, 2], [16, 1], [16, 2]]
+    assert report.parameters == ("n", "k") and report.out_of_memory == []
 
 
 @pytest.mark.slow
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)
-def test_sweep_ends_where_memory_runs_out(backend):
+def test_sweep_names_where_memory_runs_out(backend):
     if backend.__name__ == "NumPyBackend":
         pytest.skip("NumPy has no GPU")
     too_large = 2**40 // 4  # 1 TiB of float32
 
-    def allocate_of(n):
-        return lambda: backend.math.zeros((n,), qd.Float32, cuda(0))
+    def allocate_of(values):
+        return lambda: backend.math.zeros((values["n"],), qd.Float32, cuda(0))
 
-    report = sweep(allocate_of, [1024, too_large, 2048], [Timing()], units=1)
-    assert report.stopped == {"size": too_large, "reason": "out of memory"}
-    assert set(report.table(Timing)["size"]) == {1024}
+    report = sweep(allocate_of, {"n": [1024, too_large, 2048]}, [Timing()], units=1)
+    assert report.out_of_memory == [{"n": too_large}]
+    assert set(report.table(Timing)["n"]) == {1024, 2048}
 
 
 @pytest.mark.parametrize("backend", BACKEND_PARAMS)

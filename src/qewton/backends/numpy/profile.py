@@ -5,7 +5,7 @@ from collections.abc import Iterator
 
 import numpy as np
 
-from qewton.backends.profile import Attribution, DeviceTrace, Event, MemoryStats, ProfileBackend, Scope, ScopeIntervals
+from qewton.backends.profile import DeviceTrace, MemoryStats, ProfileBackend, Scope, ScopeIntervals
 from qewton.config.devices import Device
 
 
@@ -17,17 +17,18 @@ class NumpyTrace(DeviceTrace):
         super().__init__()
         self._origin = 0.0
         self._thread = 0
+        self._name = ""
         self._scopes: list[tuple[float, float, Scope]] = []
 
     def _start(self) -> None:
         self._origin = time.perf_counter()
         self._thread = threading.get_ident()
+        self._name = threading.current_thread().name
 
     def _stop(self) -> None:
-        intervals = ScopeIntervals()
+        intervals = ScopeIntervals(names={self._thread: self._name})
         for start, end, scope in sorted(self._scopes, key=lambda item: (item[0], -item[1])):
-            path = intervals.add(self._thread, start, end, scope)
-            self.events.append(Event("host", False, scope.text, start, end, (Attribution(path),)))
+            self.events.append(intervals.event(self._thread, start, end, scope))
 
     @contextlib.contextmanager
     def record(self, scope: Scope) -> Iterator[None]:

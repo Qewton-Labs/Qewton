@@ -33,7 +33,8 @@ def table_columns(table) -> dict[str, TableColumn]:
 
     Text and object columns become categorical (codes in sorted order of
     the categories), as do boolean ones (``False`` 0, ``True`` 1), since
-    renderers draw codes rather than booleans.
+    renderers draw codes rather than booleans; a pandas categorical column
+    keeps its categories, in their order, used or not.
 
     Args:
         table: Anything whose ``items()`` gives (name, values) pairs, e.g.
@@ -47,6 +48,9 @@ def table_columns(table) -> dict[str, TableColumn]:
     """
     columns = {}
     for name, values in table.items():
+        if str(getattr(values, "dtype", "")) == "category":
+            columns[name] = TableColumn(values.cat.codes.to_numpy(), [str(c) for c in values.cat.categories])
+            continue
         values = np.asarray(values)
         if values.dtype.kind == "b":
             columns[name] = TableColumn(values.astype(int), ["False", "True"])

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import bisect
+import os
+import re
 import threading
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import ClassVar
@@ -39,6 +42,31 @@ class Component(Enum):
     SCHEDULER = "scheduler"
     #: A callback of a trainer.
     CALLBACK = "callback"
+    #: The host waiting for the device or another thread (e.g. for a batch
+    #: being copied, or to read a loss).
+    WAIT = "wait"
+
+
+class Copy(Enum):
+    """The direction of a copy a device ran."""
+
+    HOST_TO_DEVICE = "host→device"
+    DEVICE_TO_HOST = "device→host"
+    DEVICE_TO_DEVICE = "device→device"
+
+    @classmethod
+    def of_kernel(cls, name: str) -> Copy | None:
+        """The copy a profiler names `name` (``"Memcpy HtoD (Pinned ->
+        Device)"`` in torch, ``"MemcpyH2D"`` in XLA, ``"memcpy32_post"``
+        for a copy inside a CUDA graph); None for any other kernel."""
+        if name == "memcpy32_post":
+            return cls.DEVICE_TO_DEVICE
+        found = re.match(r"Memcpy ?(H|D)(?:to|2)(H|D)\b", name)
+        if found is None:
+            return None
+        if found[1] == "H":
+            return cls.HOST_TO_DEVICE
+        return cls.DEVICE_TO_HOST if found[2] == "H" else cls.DEVICE_TO_DEVICE
 
 
 @dataclass(frozen=True)
@@ -99,6 +127,26 @@ class CarriedScopes:
 
 
 @dataclass(frozen=True)
+class ThreadName:
+    """The name of a host thread, announced by the thread in a trace (at
+    its first scope there): profilers number threads in their own way."""
+
+    name: str
+
+    #: The start of the annotation's text.
+    PREFIX = "thread="
+
+    @property
+    def text(self) -> str:
+        return self.PREFIX + self.name
+
+    @classmethod
+    def parse(cls, text: str) -> ThreadName | None:
+        """The thread name `text` announces; None if it announces none."""
+        return cls(text.removeprefix(cls.PREFIX)) if text.startswith(cls.PREFIX) else None
+
+
+@dataclass(frozen=True)
 class Attribution:
     """Where work came from: the scopes around it, outermost first, and
     whether it computes the backward pass of the innermost one (the
@@ -120,8 +168,9 @@ class Event:
     """An interval a profiler recorded.
 
     Args:
-        lane: Where it ran: ``"host"`` (a scope on the host thread that ran
-            the computation) or a device stream (e.g. ``"GPU:0 stream 13"``).
+        lane: Where it ran: a host thread (``"host MainThread"``; ``"host"``
+            where its name is not known) or a device stream (e.g.
+            ``"GPU:0 stream 13"``).
         on_device: Whether it ran on the device.
         name: The scope's text or the kernel's name.
         start: Seconds since the trace started.
@@ -129,6 +178,9 @@ class Event:
         attributions: Where it came from: one for a scope (its own path) or
             a kernel of one node; several for a kernel the compiler fused
             from several nodes; none where unknown.
+        carried: Whether it is work a thread did for scopes of another
+            (`CarriedScopes`), not a scope of its own.
+        copy: The direction of a copy on the device; None for other work.
     """
 
     lane: str
@@ -137,6 +189,8 @@ class Event:
     start: float
     end: float
     attributions: tuple[Attribution, ...] = ()
+    carried: bool = False
+    copy: Copy | None = None
 
 
 class DeviceTrace(AbstractContextManager, ABC):
@@ -152,6 +206,10 @@ class DeviceTrace(AbstractContextManager, ABC):
     #: a backend's profiler runs once at a time.
     running: ClassVar[DeviceTrace | None] = None
 
+    #: Counts the traces started, so that a thread announces its name once
+    #: per trace (`ThreadName`).
+    started: ClassVar[int] = 0
+
     def __init__(self) -> None:
         self.events: list[Event] = []
 
@@ -162,6 +220,7 @@ class DeviceTrace(AbstractContextManager, ABC):
         self._start()
         kind.running = self
         DeviceTrace.open += 1
+        DeviceTrace.started += 1
         return self
 
     def __exit__(self, *exc) -> None:
@@ -211,7 +270,14 @@ class ScopeIntervals:
 
     #: Per thread: (start, end, path) of each scope, sorted by start.
     by_thread: dict[object, list[tuple[float, float, tuple[Scope, ...]]]] = field(default_factory=dict)
+    #: The name each thread announced (`ThreadName`).
+    names: dict[object, str] = field(default_factory=dict)
     _open: dict[object, list[tuple[float, Scope]]] = field(default_factory=dict, repr=False)
+
+    def lane(self, thread: object) -> str:
+        """The lane of the events of `thread` (see `Event`)."""
+        name = self.names.get(thread)
+        return "host" if name is None else f"host {name}"
 
     def add(self, thread: object, start: float, end: float, scope: Scope) -> tuple[Scope, ...]:
         """Adds a scope of `thread` (scopes added in the order they start,
@@ -225,10 +291,25 @@ class ScopeIntervals:
         self.by_thread.setdefault(thread, []).append((start, end, path))
         return path
 
-    def carry(self, thread: object, start: float, end: float, carried: CarriedScopes) -> None:
+    def carry(self, thread: object, start: float, end: float, carried: CarriedScopes) -> Event:
         """Adds the scopes `carried` to `thread` from `start` to `end`:
-        launches inside belong to them (see `at`)."""
+        launches inside belong to them (see `at`); returns the work as an
+        event of `thread`."""
         self.by_thread.setdefault(thread, []).append((start, end, carried.path))
+        return Event(self.lane(thread), False, carried.path[-1].text, start, end, (Attribution(carried.path),),
+                     carried=True)
+
+    def event(self, thread: object, start: float, end: float, scope: Scope) -> Event:
+        """Adds `scope` of `thread` (as `add`) and returns it as an event."""
+        path = self.add(thread, start, end, scope)
+        return Event(self.lane(thread), False, scope.text, start, end, (Attribution(path),))
+
+    def name_threads(self, annotations: Iterable[tuple[object, str]]) -> None:
+        """Takes the names the threads announced among (thread, text) of
+        the host annotations (`ThreadName`)."""
+        for thread, text in annotations:
+            if (announced := ThreadName.parse(text)) is not None:
+                self.names[thread] = announced.name
 
     def at(self, thread: object, time: float) -> tuple[Scope, ...]:
         """The path of the innermost scope of `thread` open at `time`; empty
@@ -264,52 +345,90 @@ class MemoryStats:
     peak: int
 
 
+def host_memory() -> int | None:
+    """The bytes of host memory this process holds (resident set), or None
+    where the system does not tell (it is read from ``/proc``, on Linux);
+    reading costs a microsecond or two."""
+    global _statm
+    try:
+        if _statm is None:
+            _statm = os.open("/proc/self/statm", os.O_RDONLY)
+        return int(os.pread(_statm, 128, 0).split()[1]) * _PAGE_SIZE
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
+#: The open ``/proc/self/statm`` `host_memory` reads, and the page size.
+_statm: int | None = None
+_PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 0
+
+
 @dataclass
 class MemoryEntry:
     """The memory held when a scope started and when it ended (None while
-    it runs), in bytes."""
+    it runs), in bytes: on the device (None where not reported) and on the
+    host (`host_memory`)."""
 
     path: tuple[Scope, ...]
-    before: int
+    before: int | None
     after: int | None = None
+    host_before: int | None = None
+    host_after: int | None = None
 
 
 class MemoryRecording(AbstractContextManager):
-    """Reads the memory a backend holds on a device at the start and end of
-    every scope while the context is open (`ProfileBackend.scope`): in an
+    """Reads the memory a backend holds on a device, and the host memory of
+    the process, at the start and end of every scope of the thread that
+    opened the context while it is open (`ProfileBackend.scope`): in an
     eager run, what each node, the data, the gradient and the update hold
     afterwards. Scopes inside a compiled function run only while it is
-    traced; they are not read.
+    traced; they are not read. Several recordings may run at once (each
+    reads, which takes microseconds per scope).
 
     Args:
         profile: The profiling part of the backend whose memory is read.
         device: The device.
+        per_scope: Whether the memory is attributed to the scopes (a
+            split): work started for a scope is then done inside it (e.g.
+            a copy another thread would make for it, `running_per_scope`);
+            else the reads only follow the memory over the run.
     """
 
-    #: The recording running now, if any.
-    running: ClassVar[MemoryRecording | None] = None
+    #: The recordings running now.
+    running: ClassVar[tuple[MemoryRecording, ...]] = ()
 
-    def __init__(self, profile: type[ProfileBackend], device: Device) -> None:
-        self._profile, self._device = profile, device
+    def __init__(self, profile: type[ProfileBackend], device: Device, per_scope: bool = True) -> None:
+        self._profile, self._device, self.per_scope = profile, device, per_scope
         #: One per scope, in the order they started.
         self.entries: list[MemoryEntry] = []
         self._open: list[Scope] = []
+        self._thread: int | None = None
+
+    @classmethod
+    def running_per_scope(cls) -> bool:
+        """Whether a recording attributing memory to scopes runs."""
+        return any(recording.per_scope for recording in cls.running)
 
     def __enter__(self) -> MemoryRecording:
-        if MemoryRecording.running is not None:
-            raise RuntimeError("A memory recording is already running.")
-        MemoryRecording.running = self
+        if self in MemoryRecording.running:
+            raise RuntimeError("This memory recording is already running.")
+        self._thread = threading.get_ident()
+        MemoryRecording.running += (self,)
         return self
 
     def __exit__(self, *exc) -> None:
-        MemoryRecording.running = None
+        MemoryRecording.running = tuple(r for r in MemoryRecording.running if r is not self)
 
     def around(self, scope: Scope, named: AbstractContextManager) -> AbstractContextManager:
-        """`named` (the backend's scope), with the memory read around it."""
-        return _Read(self, scope, named)
+        """`named` (the backend's scope), with the memory read around it on
+        the recording's thread."""
+        return named if threading.get_ident() != self._thread else _Read(self, scope, named)
 
-    def in_use(self) -> int:
-        return self._profile.memory(self._device).in_use
+    def in_use(self) -> int | None:
+        """The bytes in use on the device; None where the backend does not
+        report its memory (e.g. on the CPU)."""
+        stats = self._profile.memory(self._device)
+        return None if stats is None else stats.in_use
 
 
 class _Read(AbstractContextManager):
@@ -322,7 +441,8 @@ class _Read(AbstractContextManager):
 
     def __enter__(self) -> None:
         recording = self._recording
-        self._entry = MemoryEntry(tuple(recording._open) + (self._scope,), recording.in_use())
+        self._entry = MemoryEntry(tuple(recording._open) + (self._scope,), recording.in_use(),
+                                  host_before=host_memory())
         recording.entries.append(self._entry)
         recording._open.append(self._scope)
         self._named.__enter__()
@@ -333,6 +453,11 @@ class _Read(AbstractContextManager):
         index = len(recording._open) - 1 - recording._open[::-1].index(self._scope)
         del recording._open[index]
         self._entry.after = recording.in_use()
+        self._entry.host_after = host_memory()
+
+
+#: The trace (`DeviceTrace.started`) each thread announced its name in.
+_announced = threading.local()
 
 
 class _Opened(AbstractContextManager):
@@ -374,9 +499,11 @@ class ProfileBackend(Backend[TensorType], protocol=True):
         outside a trace, a host scope costs a few microseconds at most."""
         named = cls._scope(scope)
         if DeviceTrace.open:
+            cls._announce_thread()
             named = _Opened(scope, named)
-        recording = MemoryRecording.running
-        return named if recording is None else recording.around(scope, named)
+        for recording in MemoryRecording.running:
+            named = recording.around(scope, named)
+        return named
 
     @staticmethod
     def open_scopes() -> tuple[Scope, ...]:
@@ -392,14 +519,24 @@ class ProfileBackend(Backend[TensorType], protocol=True):
         inside are attributed to them (`CarriedScopes`)."""
         if not scopes or not DeviceTrace.open:
             return nullcontext()
+        cls._announce_thread()
         return cls._annotation(CarriedScopes(scopes).text)
+
+    @classmethod
+    def _announce_thread(cls) -> None:
+        """Names this thread in the running trace, once per trace
+        (`ThreadName`)."""
+        if getattr(_announced, "trace", None) != DeviceTrace.started:
+            _announced.trace = DeviceTrace.started
+            with cls._annotation(ThreadName(threading.current_thread().name).text):
+                pass
 
     @classmethod
     def host_scope(cls, scope: Scope) -> AbstractContextManager:
         """`scope` around work that only runs on the host and is never
         compiled (e.g. a callback): it names the work while a trace or a
         `MemoryRecording` runs and costs nothing otherwise."""
-        if DeviceTrace.open == 0 and MemoryRecording.running is None:
+        if DeviceTrace.open == 0 and not MemoryRecording.running:
             return nullcontext()
         return cls.scope(scope)
 

@@ -48,9 +48,11 @@ def compilations_per_phase(backend, device, compile: bool) -> int:
     return 2
 
 
-def _trainer(backend, device, compile, optimizer, callbacks, tmp_path, enable_logging=False, lr=0.01, steps=STEPS):
+def _trainer(backend, device, compile, optimizer, callbacks, tmp_path, enable_logging=False, lr=0.01, steps=STEPS,
+             batch_size=20, hidden_neurons=16):
     """A data-driven FCN; `optimizer` is a name of `OPTIMIZERS` or an
-    optimizer class."""
+    optimizer class; `batch_size` and `hidden_neurons` numbers or
+    hyperparameters."""
     backend.random.set_seed(0)
     rng = np.random.default_rng(0)
     x = rng.uniform(-1, 1, (30, 2))
@@ -58,8 +60,8 @@ def _trainer(backend, device, compile, optimizer, callbacks, tmp_path, enable_lo
         configs = [DataConfiguration(BatchAxes(30), FeatureAxes(shape=(2,))),
                    DataConfiguration(BatchAxes(30), FeatureAxes(shape=(1,)))]
         data = [backend.build_tensor(x, qd.Float32), backend.build_tensor(np.sin(x[:, :1]), qd.Float32)]
-        loader = DataLoader(ArrayLikeDataSet(data, configs, backend), 20, shuffle_data=False, drop_last=False)
-        model = FCN(in_neurons=2, hidden_neurons=16, out_neurons=1, n_hidden_layers=2)
+        loader = DataLoader(ArrayLikeDataSet(data, configs, backend), batch_size, shuffle_data=False, drop_last=False)
+        model = FCN(in_neurons=2, hidden_neurons=hidden_neurons, out_neurons=1, n_hidden_layers=2)
         constraint = MSEConstraint()
         graph = qewton.Graph()
         graph.connect(loader.output_ports[0], model.input_ports[0])

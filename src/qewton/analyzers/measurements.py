@@ -12,7 +12,7 @@ from contextlib import AbstractContextManager
 from typing import Any, ClassVar
 
 from qewton.backends import backend_of
-from qewton.backends.profile import Component, DeviceTrace, Event, MemoryRecording, MemoryStats, Scope
+from qewton.backends.profile import Component, DeviceTrace, Event, MemoryEntry, MemoryRecording, MemoryStats, Scope
 from qewton.config.devices import Device, cpu
 
 
@@ -298,12 +298,23 @@ class Trace(Measurement):
 
     Rows, one per event and attribution (a kernel the compiler fused from
     several scopes has a row per scope, ``shared`` their number):
-    ``unit``, ``lane`` (``"host"`` or a device stream), ``on_device``,
-    ``name`` (scope text or kernel name), ``start``, ``end`` (seconds
-    since the first reported unit started), ``component`` and ``label``
-    (the innermost scope inside the unit; None where unknown), ``path``
-    (the scopes inside the unit, ``/``-separated), ``backward``,
-    ``shared``, ``compile`` (the unit compiled).
+    ``unit``, ``lane`` (a host thread, ``"host <thread name>"``, or a
+    device stream), ``on_device``, ``name`` (scope text or kernel name),
+    ``start``, ``end`` (seconds since the first reported unit started),
+    ``component`` and ``label`` (the innermost scope inside the unit; None
+    where unknown), ``path`` (the scopes inside the unit,
+    ``/``-separated), ``backward``, ``shared``, ``compile`` (the unit
+    compiled), ``carried`` (work a thread did for the scopes of another,
+    e.g. a copy for a data loader: no scope of its own), ``copy`` (the
+    direction of a copy on the device, `Copy`; None for other work),
+    ``memory_start`` and ``memory_end`` (bytes in use on the device when a
+    scope of the thread that runs the units started and ended; None for
+    other rows and where the device does not report it),
+    ``host_memory_start`` and ``host_memory_end`` (the same for the host
+    memory of the process, `host_memory`). The memory is read on the host
+    when the scope starts and ends, so it follows the work as the host
+    issues it (a device may run it later), and a compiled function has it
+    only around it.
 
     Args:
         units: Units reported per group.
@@ -313,7 +324,8 @@ class Trace(Measurement):
 
     name = "trace"
     columns = ("unit", "lane", "on_device", "name", "start", "end", "component", "label", "path", "backward",
-               "shared", "compile")
+               "shared", "compile", "carried", "copy", "memory_start", "memory_end", "host_memory_start",
+               "host_memory_end")
 
     def __init__(self, units: int = 3, skip: int = 1) -> None:
         if units < 1 or skip < 1:
@@ -324,6 +336,7 @@ class Trace(Measurement):
         self._ended = 0
         self._last = UnitValues()
         self._trace: DeviceTrace | None = None
+        self._memory: MemoryRecording | None = None
         self._scope: AbstractContextManager | None = None
         self._compiled: list[bool] = []
 
@@ -341,6 +354,8 @@ class Trace(Measurement):
             self._last.wait()
             self._trace = backend.profile.trace(self._last.device)
             self._trace.__enter__()
+            self._memory = MemoryRecording(backend.profile, self._last.device, per_scope=False)
+            self._memory.__enter__()
             return
         self._scope = backend.profile.scope(Scope(Component.UNIT, str(index)))
         self._scope.__enter__()
@@ -362,8 +377,11 @@ class Trace(Measurement):
     def _stop(self, values: UnitValues) -> None:
         values.wait()
         trace, self._trace = self._trace, None
+        memory, self._memory = self._memory, None
+        memory.__exit__(None, None, None)
         trace.__exit__(None, None, None)
         rows = self._rows(trace.events)
+        self._read_memory(rows, memory.entries)
         if values.device is not None and values.device != cpu and not any(row["on_device"] for row in rows):
             warnings.warn(
                 f"The profiler of {values.backend.__name__} recorded no kernels on {values.device}: another "
@@ -399,8 +417,32 @@ class Trace(Measurement):
                 "backward": attribution.backward,
                 "shared": len(event.attributions),
                 "compile": self._compiled[unit] if unit < len(self._compiled) else False,
-            })
+                "carried": event.carried,
+                "copy": None if event.copy is None else event.copy.value,
+            } | dict.fromkeys(("memory_start", "memory_end", "host_memory_start", "host_memory_end")))
         return rows
+
+    @staticmethod
+    def _read_memory(rows: list[dict[str, Any]], entries: list[MemoryEntry]) -> None:
+        """Gives the scope rows of the thread that ran the units the memory
+        read around them: the k-th scope of a path in a unit is the k-th
+        entry of that path."""
+        read: dict[tuple[int, str], list[MemoryEntry]] = {}
+        for entry in entries:
+            unit, inner = _in_unit(entry.path)
+            if unit is not None and (entry.after is not None or entry.host_after is not None):  # ended
+                read.setdefault((unit, "/".join(scope.text for scope in inner)), []).append(entry)
+        scopes = sorted((row for row in rows if not row["on_device"] and not row["carried"]), key=lambda r: r["start"])
+        lanes = {row["lane"] for row in scopes if row["path"] == ""}  # the thread that ran the units
+        taken: dict[tuple[int, str], int] = {}
+        for row in scopes:
+            key = (row["unit"], row["path"])
+            if row["lane"] not in lanes or taken.get(key, 0) >= len(read.get(key, ())):
+                continue
+            entry = read[key][taken.get(key, 0)]
+            taken[key] = taken.get(key, 0) + 1
+            row.update(memory_start=entry.before, memory_end=entry.after, host_memory_start=entry.host_before,
+                       host_memory_end=entry.host_after)
 
     def device_busy(self) -> float | None:
         """The share of the time of the reported units the device computes:

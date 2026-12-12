@@ -15,6 +15,10 @@ function is traced with `analyze`. Expected:
   which library call they belong to); the backward pass is told apart
   where the backend records it (`BACKWARD`);
 - `device_busy` is a share in (0, 1] on a GPU, None on the CPU;
+- the host scopes lie on the lane of their thread (``host MainThread``)
+  with the host memory read at their bounds, the device memory too on a
+  GPU; there the data (in host memory) is copied host→device, by a
+  worker thread of its own where the backend copies in one (`WORKER`);
 - a function call is a unit with its kernels on a GPU; NumPy has host
   scopes only; a torch kernel launched through the CUDA driver (a Triton
   kernel of `torch.compile`) is in its unit too;
@@ -42,6 +46,7 @@ from test_matrix_training_callbacks import PHASES, _trainer
 
 from qewton.analyzers import Timing, Trace, TraceCallback, TrainingTimeCallback, analyze
 from qewton.backends import backend_named
+from qewton.backends.profile import Copy
 from qewton.config import dtypes as qd
 from qewton.config.devices import cpu, cuda
 
@@ -79,6 +84,11 @@ BACKWARD = {
 }
 
 
+#: Whether a backend copies data in host memory to the GPU in a worker
+#: thread (its scope carried there, on a lane of its own).
+WORKER = {"TorchBackend": False, "JaxBackend": False, "TensorflowBackend": True}
+
+
 def in_own_process(check, backend, *args) -> None:
     """Runs `check(backend, *args)`, in a process of its own for a torch
     trace where a GPU exists."""
@@ -114,11 +124,21 @@ def check_training(backend, device, compile: bool, tmp_path) -> None:
         assert HOST_SCOPES <= set(unit.component.dropna())
     assert "callback:TrainingTimeCallback#1" in set(rows.name)
 
+    host = rows[~rows.on_device & ~rows.carried]
+    assert set(host.lane) == {"host MainThread"}
+    assert host.host_memory_start.notna().all() and host.host_memory_end.notna().all()
+    assert host.memory_start.notna().all() == (device != cpu)
+
     kernels = rows[rows.on_device]
     busy = trainer.train_state.callback_info["Device busy [%]"]
     if device == cpu:
         assert kernels.empty and busy is None
         return
+    copies = kernels[kernels["copy"] == Copy.HOST_TO_DEVICE.value]
+    assert "data" in set(copies.component)
+    carried = rows[rows.carried]
+    assert (not carried.empty) == WORKER[backend.__name__]
+    assert set(carried.component) <= {"data"} and "host MainThread" not in set(carried.lane)
     key = (backend.__name__, compile)
     assert DEVICE_COMPONENTS <= set(kernels.component.dropna())
     detailed = kernels[kernels.component.notna() & (kernels.component != "step")]

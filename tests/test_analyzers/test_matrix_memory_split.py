@@ -125,6 +125,8 @@ def test_recording_reads_nested_scopes_and_scopes_ending_out_of_order(backend):
     assert paths == [(outer,), (outer, inner)]
     held = [entry.after - entry.before for entry in recording.entries]
     assert held == pytest.approx([2 * size, size], rel=0.1)
-    assert MemoryRecording.running is None and a is not None and b is not None
-    with MemoryRecording(backend.profile, device), pytest.raises(RuntimeError, match="already running"):
-        MemoryRecording(backend.profile, device).__enter__()
+    assert MemoryRecording.running == () and a is not None and b is not None
+    with MemoryRecording(backend.profile, device) as running, MemoryRecording(backend.profile, device):
+        assert len(MemoryRecording.running) == 2
+        with pytest.raises(RuntimeError, match="already running"):
+            running.__enter__()

@@ -199,7 +199,8 @@ class ColorScale(Scale):
         cmap (ColormapRole or QewtonColormap or str or list, optional): A
             colormap role (e.g. ``cmaps.diverging``), resolved against the
             figure's theme, a qewton colormap, or a renderer-native
-            colormap. None uses the theme's palette for a categorical
+            colormap; a list of colors for a categorical scale, one per
+            category. None uses the theme's palette for a categorical
             scale, else its sequential colormap.
         reduce: How a value with several components becomes one color
             value: :attr:`Reduce.MAGNITUDE` or the index of a component.

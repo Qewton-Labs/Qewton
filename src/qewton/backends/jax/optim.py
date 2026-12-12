@@ -132,7 +132,8 @@ class JaxLBFGSStep(StepFunction):
 
         def loss_and_grad(flat: jax.Array) -> tuple[float, jax.Array]:
             total, gradient, last["losses"], last["states"] = self._evaluate(flat, values, last["states"], inputs)
-            return float(total), gradient
+            with JaxProfileBackend.scope(Scope(Component.WAIT)):  # the loss on the host
+                return float(total), gradient
 
         with JaxProfileBackend.scope(Scope(Component.OPTIMIZER)):
             flat = self.optimizer.update(_flat([_as_real(v) for v in values]), loss_and_grad)

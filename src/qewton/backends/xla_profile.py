@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from qewton.backends.profile import Attribution, CarriedScopes, Event, Scope, ScopeIntervals
+from qewton.backends.profile import Attribution, CarriedScopes, Copy, Event, Scope, ScopeIntervals
 
 #: An element wrapped by a transformation, e.g. ``"transpose(jvp(forward))"``.
 _WRAPPED = re.compile(r"^([A-Za-z_]\w*)\((.*)\)$")
@@ -248,7 +248,8 @@ def events_of(
         program, instruction = instructions.get(id(kernel), (None, None))
         inner = () if instruction is None else program.attributions(instruction, scope_of, backward_prefix)
         attributions = tuple(a.within(outer) for a in inner) or ((Attribution(outer),) if outer else ())
-        events.append(Event(str(kernel.lane), True, kernel.name, kernel.start, kernel.end, attributions))
+        events.append(Event(str(kernel.lane), True, kernel.name, kernel.start, kernel.end, attributions,
+                            copy=Copy.of_kernel(kernel.name)))
     return events
 
 
@@ -283,14 +284,15 @@ def _instructions(kernels: list[Span], programs: dict[str, XlaProgram]) -> dict[
 def _host_scopes(host: Iterable[Span], scope_of) -> tuple[ScopeIntervals, list[Event]]:
     """The scopes among the host spans (sorted by start): as intervals per
     thread and as events, each with its path."""
+    host = list(host)
     intervals, events = ScopeIntervals(), []
+    intervals.name_threads((span.lane, span.name) for span in host)
     for span in host:
         carried = CarriedScopes.parse(span.name)
         if carried is not None:
-            intervals.carry(span.lane, span.start, span.end, carried)
+            events.append(intervals.carry(span.lane, span.start, span.end, carried))
             continue
         scope = scope_of(span.name)
         if scope is not None:
-            path = intervals.add(span.lane, span.start, span.end, scope)
-            events.append(Event("host", False, scope.text, span.start, span.end, (Attribution(path),)))
+            events.append(intervals.event(span.lane, span.start, span.end, scope))
     return intervals, events

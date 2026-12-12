@@ -4,12 +4,14 @@ import re
 from dataclasses import dataclass
 
 import torch
+from torch._C._profiler import _ExperimentalConfig
 from torch.profiler import ProfilerActivity, profile, record_function
 
 from qewton.backends.profile import (
     Attribution,
     CarriedScopes,
     Component,
+    Copy,
     DeviceTrace,
     Event,
     MemoryStats,
@@ -42,6 +44,9 @@ class _Kernel:
     attribution: Attribution | None
     launch: int  # correlation id of the launch
 
+    def event(self, attributions: tuple[Attribution, ...]) -> Event:
+        return Event(self.lane, True, self.name, self.start, self.end, attributions, copy=Copy.of_kernel(self.name))
+
 
 class TorchTrace(DeviceTrace):
     """`torch.profiler` (CPU activities, and CUDA for a trace of a GPU).
@@ -69,7 +74,9 @@ class TorchTrace(DeviceTrace):
 
     def _start(self) -> None:
         activities = [ProfilerActivity.CPU] + ([ProfilerActivity.CUDA] if self._cuda else [])
-        self._profiler = profile(activities=activities, acc_events=True)
+        # every thread: work other threads do for a step (e.g. copying data) shows on their lanes
+        self._profiler = profile(activities=activities, acc_events=True,
+                                 experimental_config=_ExperimentalConfig(profile_all_threads=True))
         self._profiler.start()
 
     def _stop(self) -> None:
@@ -87,15 +94,17 @@ class TorchTrace(DeviceTrace):
         host = sorted((e for e in raw if e.device_type() == torch.autograd.DeviceType.CPU),
                       key=lambda e: (e.start_ns(), -e.duration_ns()))
         scopes, events = ScopeIntervals(), []
+        scopes.name_threads((e.start_thread_id(), e.name()) for e in host)
         for e in host:
+            thread, start, end = e.start_thread_id(), seconds(e.start_ns()), seconds(e.end_ns())
             if (carried := CarriedScopes.parse(e.name())) is not None:
-                scopes.carry(e.start_thread_id(), seconds(e.start_ns()), seconds(e.end_ns()), carried)
+                events.append(scopes.carry(thread, start, end, carried))
                 continue
             if (scope := Scope.parse(e.name())) is None:
                 continue
-            path = scopes.add(e.start_thread_id(), seconds(e.start_ns()), seconds(e.end_ns()), scope)
+            path = scopes.add(thread, start, end, scope)
             if not _marks_recording(scope):  # recording marks only serve the attribution
-                events.append(Event("host", False, e.name(), seconds(e.start_ns()), seconds(e.end_ns()),
+                events.append(Event(scopes.lane(thread), False, e.name(), start, end,
                                     (Attribution(_unmarked(path)),)))
         # kernels launched through the runtime (cudaLaunchKernel) or the driver (cuLaunchKernel, e.g. cutlass)
         launches = {e.correlation_id(): e for e in host if e.activity_type() in ("cuda_runtime", "cuda_driver")}
@@ -169,12 +178,11 @@ def _replays_attributed(kernels: list[_Kernel]) -> list[Event]:
     for kernel in kernels:
         marker = _recording_marker(kernel.attribution)
         if marker is None:
-            events.append(Event(kernel.lane, True, kernel.name, kernel.start, kernel.end,
-                                () if kernel.attribution is None else (kernel.attribution,)))
+            events.append(kernel.event(() if kernel.attribution is None else (kernel.attribution,)))
         elif marker[0] == TEMPLATE:
             templates.setdefault(marker[1], []).append(kernel)
             attribution = Attribution(_unmarked(kernel.attribution.path), kernel.attribution.backward)
-            events.append(Event(kernel.lane, True, kernel.name, kernel.start, kernel.end, (attribution,)))
+            events.append(kernel.event((attribution,)))
         else:
             replays.setdefault((marker[1], kernel.launch), []).append(kernel)
     for (recording, _), replayed in replays.items():
@@ -184,7 +192,7 @@ def _replays_attributed(kernels: list[_Kernel]) -> list[Event]:
             outer = _unmarked(kernel.attribution.path)
             inner = matched.get(id(kernel))
             attributions = (Attribution(outer),) if inner is None else (inner.within(outer),)
-            events.append(Event(kernel.lane, True, kernel.name, kernel.start, kernel.end, attributions))
+            events.append(kernel.event(attributions))
     return events
 
 
@@ -255,8 +263,13 @@ class TorchProfileBackend(ProfileBackend[torch.Tensor]):
     def memory(device: Device) -> MemoryStats | None:
         if not isinstance(device, CUDA):
             return None
-        target = get_torch_device(device)
-        return MemoryStats(torch.cuda.memory_allocated(target), torch.cuda.max_memory_allocated(target))
+        # torch.cuda.memory_allocated flattens all statistics into a dict
+        # (~80 µs); a memory recording reads at every scope.
+        if not torch.cuda.is_initialized():
+            return MemoryStats(0, 0)
+        index = torch.cuda._get_device_index(get_torch_device(device), optional=True)
+        allocated = torch._C._cuda_memoryStats(index)["allocated_bytes"]["all"]
+        return MemoryStats(allocated["current"], allocated["peak"])
 
     @staticmethod
     def reset_peak(device: Device) -> bool:

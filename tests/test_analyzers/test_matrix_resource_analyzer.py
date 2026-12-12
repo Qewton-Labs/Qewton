@@ -5,11 +5,19 @@ Expected:
 
 - a training measured by every callback gives every table: totals, the
   components of a step adding up to its host time, the variants, a
-  timeline, the memory split (on a GPU) and their plots;
-- a function whose scope waits on the host leaves the device idle there
-  (T4);
+  timeline (a lane for the main thread, on a GPU for the kernels; parts
+  of `TimelinePart`) with the memory over
+  it (on the device on a GPU only), the memory split (on a GPU; the
+  overview a row per phase, its first recorded unit, the details every
+  unit with its eager peak) and their plots;
+- a function whose scope waits on the host leaves the device without
+  kernels there (T4);
 - a callback that works every other step forms a variant of its own
   (T4);
+- a training swept over two hyperparameters (one given by itself, one by
+  its name) has a row per combination and phase, with a line plot (per
+  a swept value) and a heatmap; a name that is none of the trainer's
+  hyperparameters, or one swept twice, raises ValueError;
 - the trace export holds an event per interval and opens as JSON (T4);
 - reports save and load unchanged, filter by their columns (T6);
 - the Qewton and the native step of a benchmark case compare per
@@ -39,10 +47,13 @@ from qewton.analyzers import (
     ResourceReport,
     Timing,
     Trace,
+    TimelinePart,
     TraceCallback,
     TrainingTimeCallback,
     analyze,
+    sweep_training,
 )
+from qewton.optim import DiscreteHyperparameter
 from qewton.backends.precision import Float32Precision
 from qewton.backends.profile import Component, Scope
 from qewton.config import dtypes as qd
@@ -110,13 +121,19 @@ def check_training(backend, device, tmp_path) -> None:
     per_phase = tables["components"].groupby("phase").host_seconds.sum()
     assert per_phase.to_numpy() == pytest.approx(unit_seconds.to_numpy(), rel=0.05)
 
-    idle = tables["timeline"][tables["timeline"].lane == "idle"]
-    assert idle.empty != on_gpu
-    memory = tables["memory"]
-    split = memory[memory.unit.notna()]
+    timeline = tables["timeline"]
+    lanes = {"CPU · MainThread"} | ({"GPU · computes"} if on_gpu else set())
+    assert lanes <= set(timeline.lane) and set(timeline.part) <= {part.value for part in TimelinePart}
+    memory_over_unit = analyzer.timeline_memory()
+    assert (memory_over_unit.host_memory > 0).all()
+    assert memory_over_unit.memory.notna().all() == on_gpu
+    memory, details = tables["memory"], analyzer.memory_details()
+    split = details[details.unit.notna()]
     assert split.empty != on_gpu
+    assert memory.phase.tolist() == [0, 1] and "eager_peak" not in memory and "unit" not in memory
     if on_gpu:
         assert (split.parameters > 0).all() and (split.nodes > 0).all()
+        assert memory.parameters.tolist() == split.drop_duplicates("phase").parameters.tolist()
     for figure in (analyzer.components_plot(), analyzer.timeline_plot()):
         figure.draw()
     if on_gpu:
@@ -163,6 +180,39 @@ def check_variants(backend, callbacks: str, tmp_path) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("device", DEVICES, ids=str)
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+def test_sweep_of_a_training(backend, device, tmp_path):
+    batch = DiscreteHyperparameter((10, 30), name="batch_size")
+    width = DiscreteHyperparameter((4, 32), name="hidden_neurons")
+    trainer, _ = _trainer(backend, device, False, "adam", [TrainingTimeCallback(window=1), MemoryCallback()], tmp_path,
+                          batch_size=batch, hidden_neurons=width)
+    report = sweep_training(trainer, {batch: [10, 30], "hidden_neurons": [4, 32]}, label="sweep")
+    assert report.parameters == ("batch_size", "hidden_neurons") and report.out_of_memory == []
+    analyzer = ResourceAnalyzer([report])
+    table = analyzer.sweep()
+    combinations = {(b, w) for b in (10, 30) for w in (4, 32)}
+    assert set(zip(table.batch_size, table.hidden_neurons)) == combinations
+    assert len(table) == len(combinations) * 2 and table.seconds_per_unit.notna().all()  # two phases
+    analyzer.sweep_plot(x=batch, per=batch).draw()
+    analyzer.sweep_heatmap(batch, "hidden_neurons").draw()
+
+
+#: Grids a training sweep rejects, by the swept width (a hyperparameter).
+REJECTED = {"unknown name": lambda width: {"width": [4]},
+            "swept twice": lambda width: {width: [4], "hidden_neurons": [8]}}
+
+
+@pytest.mark.parametrize("grid_of", REJECTED.values(), ids=REJECTED)
+def test_sweep_of_a_training_rejects_names(grid_of, tmp_path):
+    width = DiscreteHyperparameter((4, 32), name="hidden_neurons")
+    trainer, _ = _trainer(DL_BACKEND_PARAMS[0].values[0], cpu, False, "adam", [TrainingTimeCallback()], tmp_path,
+                          hidden_neurons=width)
+    with pytest.raises(ValueError, match="none of|twice"):
+        sweep_training(trainer, grid_of(width))
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("device", GPU, ids=str)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
 def test_the_device_idles_while_the_host_works(backend, device):
@@ -181,9 +231,10 @@ def check_idle(backend, device) -> None:
     analyzer = ResourceAnalyzer([analyze(f, [Trace(units=3)], units=6)])
     timeline = analyzer.timeline()
     host = timeline[timeline.label == "on the host"].iloc[0]
-    idle = timeline[timeline.lane == "idle"]
-    overlap = (np.minimum(idle.end, host.end) - np.maximum(idle.start, host.start)).clip(lower=0).sum()
-    assert overlap >= 0.9 * (host.end - host.start)
+    kernels = timeline[timeline.on_device.astype(bool)]
+    assert not kernels.empty
+    overlap = (np.minimum(kernels.end, host.end) - np.maximum(kernels.start, host.start)).clip(lower=0).sum()
+    assert overlap <= 0.1 * (host.end - host.start)
 
 
 @pytest.mark.slow

@@ -257,7 +257,8 @@ class TensorflowLBFGSStep(StepFunction):
 
         def loss_and_grad(flat: tf.Tensor) -> tuple[float, tf.Tensor]:
             total, gradients, last["losses"], last["states"] = self._evaluate(unflat(flat), last["states"], inputs)
-            return float(total), _flat(gradients)
+            with TensorflowProfileBackend.scope(Scope(Component.WAIT)):  # the loss on the host
+                return float(total), _flat(gradients)
 
         with on_device_of(values), TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
             values = unflat(self.optimizer.update(_flat(values), loss_and_grad))

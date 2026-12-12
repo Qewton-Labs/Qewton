@@ -24,7 +24,9 @@ the same measurement classes:
 
 - in a training: callbacks, one per quantity (D5);
 - for a function: `analyze(f, measurements)` and
-  `sweep(f_of_size, sizes, measurements)` (D6).
+  `sweep(f_of_values, grid, measurements)` (D6);
+- for a training over hyperparameter values:
+  `sweep_training(trainer, grid)` (D6).
 
 Each measurement gives its result; the results of one run, with the
 hardware and settings, form a `ResourceReport`. The `ResourceAnalyzer`
@@ -44,6 +46,7 @@ backend scope (D3). It holds no measurement and does nothing else for it.
 |---|---|
 | `measurements.py` | `UnitValues`, `Measurement` (ABC), `Timing`, `PeakMemory`, `Trace`, `MemorySplit` |
 | `analyze.py` | `analyze`, `sweep` |
+| `training_sweep.py` | `sweep_training` |
 | `callbacks.py` | `MeasuringCallback`, `TrainingTimeCallback`, `MemoryCallback`, `TraceCallback`, `MemorySplitCallback`, `EvaluationTimeCallback`, `ModelParameterSizeCallback` (moved) |
 | `report.py` | `ResourceReport` (`Serializable`), `Environment` |
 | `resource_analyzer.py` | `ResourceAnalyzer` |
@@ -62,7 +65,7 @@ A new part `profile` of `ComputingBackend` (backends D1), protocol
 | `wait(values)` | return once `values` are computed and the work queued before them has run (JAX can wait only for values, not for a device) |
 | `memory(device) -> MemoryStats` | bytes in use now and peak since the last reset; `None` where the backend does not report it |
 | `reset_peak(device) -> bool` | start a new peak; False where the backend cannot (JAX) |
-| `is_out_of_memory(error)` | whether an error says the device memory ran out (ends a sweep) |
+| `is_out_of_memory(error)` | whether an error says the device memory ran out (a sweep names the combination and goes on) |
 | `scope(Scope)` | context naming the work inside it (`component:label`), on the host and, while tracing a compiled function, in its program; the base class reads the memory around it while a `MemoryRecording` runs (the backend's own context is `_scope`) |
 | `trace(device) -> DeviceTrace` | context running the backend profiler; its events after it closes |
 | `environment(device) -> dict` | device model, library and CUDA versions |
@@ -203,24 +206,34 @@ where a measurement needs it. An evaluation is
 `lambda: graph.run(compiled=True)`, a native step or a classical solver
 likewise; no wrapper type.
 
-`sweep(f_of_size, sizes, measurements, ...) -> ResourceReport`:
-`f_of_size(size)` builds the function for one size; the user decides
-what the size is (batch size, number of points, mesh size). A size that
-runs out of device memory is recorded and ends the sweep.
+`sweep(f_of_values, grid, measurements, ...) -> ResourceReport`: `grid`
+maps names to values (`{"batch_size": [...], "n_points": [...]}`); every
+combination is a group, `f_of_values(values)` builds its function.
+`sweep_training(trainer, grid)`: `grid` maps hyperparameters (the
+objects or their names, as the tuner sets them) to values; each
+combination trains a copy of the trainer (`set_hyperparameter`, as a
+trial of the tuner) and its measuring callbacks' reports are joined, the
+values a column of every row. A name that is none or several of the
+trainer's hyperparameters, or swept twice, is an error (as for tuning).
+A combination that runs out of device memory is recorded
+(`out_of_memory`) and the sweep goes on. Every swept value is a
+parameter like any other: nothing is divided by a size (a plot can
+divide by any swept value, `per`).
 
 ### D7 Report (R2, R6, R13, R14)
 
 `ResourceReport`: the result table of each measurement (pandas), the
 `Environment` (from `profile.environment` plus Qewton settings: backend,
 dtype, precision, compiled, determinism), `label`, `accuracy`; a sweep
-names its size column (`size`) and where it stopped (`stopped`).
+names its swept columns (`parameters`) and the combinations that ran out
+of memory (`out_of_memory`).
 
 | Measurement | Table |
 |---|---|
 | `Timing` | per window: group columns (phase or size), `units`, `seconds_per_unit`, `compile`, `traced` |
 | `PeakMemory` | per phase or size: `device`, `in_use_bytes`, `peak_bytes` (None where unknown) |
 | `MemorySplit` | per unit and scope: `unit`, `path`, `component`, `label`, `in_use_bytes` (at its start), `held_bytes` (after minus before); the unit row also `peak_bytes`, `data_bytes`, `nodes_bytes`, `parameters_bytes`, `optimizer_state_bytes` (noted by the callback, `resident`), so a report holds the whole split. `parts(unit row)`: resident (in use at the start), data and nodes (held by the outermost data and node scopes), working (rest of the peak; below zero where the step frees what was resident, e.g. torch's last gradients). Units that compile are not reported: their scopes are those of the tracing |
-| `Trace` | per event and attribution: `unit`, `lane`, `on_device`, `name`, `start`, `end`, `component`, `label` (innermost scope), `path`, `backward`, `shared`, `compile` |
+| `Trace` | per event and attribution: `unit`, `lane` (`host <thread>` or device stream), `on_device`, `name`, `start`, `end`, `component`, `label` (innermost scope), `path`, `backward`, `shared`, `compile`, `carried` (a scope carried to another thread), `copy` (direction of a copy kernel), `memory_start/end` and `host_memory_start/end` (read at the scope bounds on the thread running the units) |
 
 `Serializable` (`qewton.save`/`load`), round trip tested;
 `ResourceAnalyzer.export_trace(path)` writes the trace event format (JSON, standard library only); viewers such as ui.perfetto.dev or `chrome://tracing` open it in a browser, nothing is installed.
@@ -242,10 +255,10 @@ columns (`phase`, a size, none). Each measurement names its own columns
 | `summary()` | per report and group: median time per unit, compile time, peak (`PeakMemory`), device busy share, accuracy |
 | `variants()` | per report and group: variants, units, share, median time, compile, scope sequence |
 | `components(variant)`, `components_plot` | time per unit per component and node: host time exclusive (outside inner scopes; `unit` outside every scope), so the parts add up to the unit; device time of the attributed kernels; `TableBar` per component |
-| `timeline(variant)`, `timeline_plot` | the typical unit of a variant (median host time): host lanes per scope depth (`host 0` the unit), device streams, device idle times as lane `idle`; `TableBar` from start to end |
+| `timeline(variant)`, `timeline_memory(variant)`, `timeline_plot` | the typical unit of a variant (median host time, neighbours traced): a lane per host thread with its innermost scope, `GPU · computes`, `GPU · copies` (empty where nothing runs); each interval a part of `TimelinePart` (an enum: `TimelinePart.of(component, backward)`, its color) (the neighbouring units' work `other unit`, a blocked thread `wait`); device and host memory over the window; plot: one panel with the memory change since the unit started (GPU, CPU) above `TableBar` lanes on one time axis, fixed part colors |
 | `export_trace(path)` | trace event JSON (a process per report and group, a thread per lane) |
 | `memory()`, `memory_plot()` | peak of the real run and per recorded unit the parts (`MemorySplit.parts`); stacked `TableBar` |
-| `sweep()`, `sweep_plot(column)` | per sweep report (`ResourceReport.size` names the size column) and size: time per unit, per sample, throughput, peak; `TableLine`, a line per report |
+| `sweep()`, `sweep_plot(x, lines, y, per)`, `sweep_heatmap(x, y, color)` | per sweep report and combination (`ResourceReport.parameters`): time per unit, peak, `out_of_memory`; line plot: x a swept value, a line per value of a second (`OverlayAxis`), a slider per further one, `per` divides by a swept value; heatmap over two swept values (`TableHeatMap`), combinations out of memory empty |
 | `compare(a, b)` | per component and node (host, device seconds) and memory part: a, b, difference |
 | `tradeoff()`, `tradeoff_plot()` | time over accuracy with `on_front` (Pareto); `TableScatter` |
 

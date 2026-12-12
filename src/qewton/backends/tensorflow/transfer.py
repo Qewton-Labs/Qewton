@@ -2,7 +2,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 
 import tensorflow as tf
 
-from qewton.backends.profile import MemoryRecording, Scope
+from qewton.backends.profile import Component, MemoryRecording, Scope
 from qewton.backends.tensorflow.device import get_tf_device
 from qewton.backends.tensorflow.profile import TensorflowProfileBackend
 from qewton.backends.transfer import CompletedTransfer, Transfer, TransferBackend
@@ -11,13 +11,15 @@ from qewton.config.dtypes import Int32, Int64
 
 
 class ThreadTransfer(Transfer[tf.Tensor]):
-    """Values copied by a worker thread; `result` waits for the copy."""
+    """Values copied by a worker thread; `result` waits for the copy (a
+    `WAIT` scope)."""
 
     def __init__(self, copy: Future) -> None:
         self._copy = copy
 
     def result(self) -> list[tf.Tensor]:
-        return self._copy.result()
+        with TensorflowProfileBackend.scope(Scope(Component.WAIT)):
+            return self._copy.result()
 
 
 def _copy(values: list[tf.Tensor], device: Device | str, scopes: tuple[Scope, ...] = ()) -> list[tf.Tensor]:
@@ -31,8 +33,8 @@ class TensorflowTransferBackend(TransferBackend[tf.Tensor]):
     (except int32, which TensorFlow keeps on the host), so only the worker
     waits, and the caller goes on queueing steps. The copy belongs to the
     scopes open where it started (`ProfileBackend.carried`); while a
-    `MemoryRecording` runs, it is made at once, in those scopes, so that
-    their memory is read with it."""
+    `MemoryRecording` splits the memory by scope, it is made at once, in
+    those scopes, so that their memory is read with it."""
 
     _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qewton-transfer")
 
@@ -43,6 +45,6 @@ class TensorflowTransferBackend(TransferBackend[tf.Tensor]):
 
     @classmethod
     def start(cls, values: list[tf.Tensor], device: Device | str) -> Transfer[tf.Tensor]:
-        if MemoryRecording.running is not None:
+        if MemoryRecording.running_per_scope():
             return CompletedTransfer(_copy(values, device))
         return ThreadTransfer(cls._worker.submit(_copy, values, device, TensorflowProfileBackend.open_scopes()))
