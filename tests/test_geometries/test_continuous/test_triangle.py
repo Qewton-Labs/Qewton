@@ -1,23 +1,15 @@
-import inspect
 import pytest
 import math
 
-from qewton.backends.base import ComputingBackend, DeepLearningBackend
+from qewton.backends.base import DeepLearningBackend
 from qewton.geometries.continuous.domains_2d.triangle import Triangle
 from qewton.config.variables import Variable
 from qewton.config.devices import cpu, cuda, cuda_available
+from backend_registry import BACKENDS
 
 
-def all_subclasses(cls):
-    result = []
-    for sub_cls in cls.__subclasses__():
-        if not inspect.isabstract(sub_cls) and hasattr(sub_cls, "math"):
-            result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(ComputingBackend)
 X = Variable("x", 2)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 
@@ -52,7 +44,7 @@ def test_sample_random_uniform(backend, device):
         assert 0.0 <= float(p[1]) <= 1.0
         assert float(p[0] + p[1]) <= 1.0
     if issubclass(backend, DeepLearningBackend):
-        assert points.device == backend.get_device(device)
+        assert backend.device_of(points) == device
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

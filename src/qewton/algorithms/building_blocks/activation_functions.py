@@ -4,9 +4,10 @@ from qewton.config.axes import EllipsisAxes
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.graphs import Graph
 from qewton.graphs.control_nodes.graph_node import GraphNode
-from qewton.backends import DEFAULT_DL_BACKEND, TensorType, DeepLearningBackend
+from qewton.backends import TensorType, DeepLearningBackend
 from qewton.algorithms.building_blocks.math import Multiply
 from qewton.algorithms.building_blocks.parameters import ParameterNode
+from qewton.backends.selection import backend_or_in_use
 
 
 class AdaptiveActivation(GraphNode[TensorType]):
@@ -20,7 +21,7 @@ class AdaptiveActivation(GraphNode[TensorType]):
             Defaults to 1.0.
         name (str): Name of the node. Defaults to "AdaptiveActivation".
         backend (type[DeepLearningBackend[TensorType]]): The deep learning backend
-            to use. Defaults to DEFAULT_DL_BACKEND.
+            to use. Defaults to the backend in use.
     """
 
     ellipsis_axes = EllipsisAxes()
@@ -30,9 +31,10 @@ class AdaptiveActivation(GraphNode[TensorType]):
         activation_function: Node[TensorType],
         initial_slope=1.0,
         name: str = "AdaptiveActivation",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         if isinstance(initial_slope, (int, float)):
             initial_slope = backend.build_tensor(initial_slope)
         self.initial_slope = initial_slope

@@ -33,7 +33,9 @@ scale in every state).
   column names or Selectors of them; controls reference a column and draw
   the rows of one of its values; log columns are drawn by their log10
   with ticks labeled by values. Types: `TableScatter`, `TableLine` (rows
-  joined in the order of x), `TableHeatMap`, `ParallelCoordinatesPlot`.
+  joined in the order of x), `TableBar` (a bar per row from a start
+  column or 0, vertical or horizontal), `TableHeatMap`,
+  `ParallelCoordinatesPlot`.
 - **`GeometryPlot`** (`geometry/`): a geometry without data: points,
   curves, surfaces with edges, volumes by their boundary.
 - **`GraphPlot`** (`graph/`): a computation graph as a node-link diagram,
@@ -49,7 +51,7 @@ scale in every state).
 | `SurfaceResult` | triangles, flat in 2D or a surface in 3D | `HeatmapPlot` (mesh), `SurfacePlot`, `GeometryPlot` |
 | `LineResult` | segments through points | `LinePlot`, `TableLine`, `GeometryPlot` |
 | `MarkerResult` | a marker per point | `ScatterPlot`, `TableScatter`, `GeometryPlot` |
-| `BarResult` | a bar per point | `BarPlot` |
+| `BarResult` | a bar per point, from a start (0 by default), vertical or horizontal | `BarPlot`, `TableBar` |
 | `ArrowResult` | an arrow per point | `VectorPlot` |
 | `ImageResult` | colors on a uniform grid | `ImagePlot` |
 | `ParallelCoordinatesResult` | a line per row through one axis per column | `ParallelCoordinatesPlot` |

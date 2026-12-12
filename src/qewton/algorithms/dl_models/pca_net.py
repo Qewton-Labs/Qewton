@@ -4,7 +4,6 @@ from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.data.dataloaders.base import DataNode
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.algorithms.building_blocks.activation_functions import Tanh
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.algorithms.dl_models.fcn import FCN
@@ -20,6 +19,7 @@ from qewton.graphs.nodes import NodeState
 from qewton.graphs.graphs import Graph
 from qewton.config.axes import EllipsisAxes, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
+from qewton.backends.selection import backend_or_in_use
 
 
 class PCANet(GraphNode[TensorType], DataProcessingNode[TensorType]):
@@ -52,7 +52,7 @@ class PCANet(GraphNode[TensorType], DataProcessingNode[TensorType]):
             normalization to circumvent division by zero. Defaults to 1.0e-6.
         name (str, optional): Defaults to "PCANet".
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -68,8 +68,9 @@ class PCANet(GraphNode[TensorType], DataProcessingNode[TensorType]):
         normalize_data: bool | HyperParameter = True,
         normalization_eps: float = 1.0e-6,
         name: str = "PCANet",
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.pca_n_input = HyperParameter.from_value(pca_n_input, "PCA input n")
         self.pca_n_output = HyperParameter.from_value(pca_n_output, "PCA output n")
         self.normalize_data = HyperParameter.from_value(
@@ -174,7 +175,7 @@ class PCANet(GraphNode[TensorType], DataProcessingNode[TensorType]):
         return (
             graph,
             [self.input_pca.input, self.output_pca.input],
-            self.output_pca.output,
+            self.inverse_pca.output_ports[0],
         )
 
     def reset(self):

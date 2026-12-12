@@ -41,7 +41,7 @@ from .plots.data import (
 )
 from .plots.geometry import GeometryPlot
 from .plots.graph import GraphPlot, node_category
-from .plots.table import TablePlot, TableLine, TableScatter, TableHeatMap, ParallelCoordinatesPlot
+from .plots.table import TablePlot, TableBar, TableLine, TableScatter, TableHeatMap, ParallelCoordinatesPlot
 from .layout import Layout, Overlay, Row, Column, auto_layout
 from .auto import AutoPlots, auto_plot
 from .renderers.base import Artist, Renderer

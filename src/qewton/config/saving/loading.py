@@ -45,10 +45,6 @@ class Deserializer:
         self.id_to_obj: dict[int, Any] = {}
         self.reference_node = None  # Placeholder for a reference node, if needed
 
-        from qewton.backends import BACKEND_DICT
-
-        self.backend_dict = BACKEND_DICT
-
     def load(self):
         """Loads the serialized data from the specified path and
         reconstructs the objects. Saves the reconstructed objects in
@@ -222,7 +218,9 @@ class Deserializer:
             )
             return cls
         if obj_type == SavingKeys.KEY_BACKEND_PARAMETER:
-            backend_class = self.backend_dict[obj_data[SavingKeys.KEY_CLASS]]
+            from qewton.backends import backend_named
+
+            backend_class = backend_named(obj_data[SavingKeys.KEY_CLASS])
             param_path = self.parameter_path / obj_data[SavingKeys.KEY_VALUES]
             self.obj_finished_loading[obj_id] = True
             return backend_class.load_data(param_path)  # type: ignore

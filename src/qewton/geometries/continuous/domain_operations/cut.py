@@ -22,8 +22,7 @@ class CutGeometry(ContinuousGeometry[TensorType]):
         geometry_b (ContinuousGeometry): The second geometry.
         contained (bool): Whether geometry_b is fully contained within geometry_a.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -42,7 +41,7 @@ class CutGeometry(ContinuousGeometry[TensorType]):
     def _related_geometries(self) -> list:
         return [self.geometry_a, self.geometry_b, *super()._related_geometries()]
 
-    def contains(self, points):
+    def _contains(self, points):
         in_a = self.geometry_a.contains(points)
         in_b = self.geometry_b.contains(points)
         return self.backend.math.logical_and(in_a, self.backend.math.logical_not(in_b))
@@ -50,12 +49,12 @@ class CutGeometry(ContinuousGeometry[TensorType]):
     def bounding_box(self):
         return self.geometry_a.bounding_box()
 
-    def sample_random_uniform(self, n_points: int, device: Device = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device = cpu):
         return _inside_random_with_n(
             self.geometry_a, self.geometry_b, n_points, invert=True, device=device
         )
 
-    def sample_grid(self, n_points: int, device: Device = cpu):
+    def _sample_grid(self, n_points: int, device: Device = cpu):
         return _inside_grid_with_n(
             self.geometry_a,
             self.geometry_b,
@@ -86,7 +85,7 @@ class CutBoundaryGeometry(ContinuousBoundaryGeometry):
         super().__init__(geometry)
         self.geometry: CutGeometry = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         in_a = self.geometry.geometry_a.contains(points)
         in_b = self.geometry.geometry_b.contains(points)
         on_a_bound = self.geometry.geometry_a.boundary.contains(points)
@@ -111,7 +110,7 @@ class CutBoundaryGeometry(ContinuousBoundaryGeometry):
         volume_b = self.geometry.geometry_b.boundary.volume()
         return volume_a + volume_b
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         points = _boundary_random_with_n(
@@ -126,7 +125,7 @@ class CutBoundaryGeometry(ContinuousBoundaryGeometry):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         points = _boundary_grid_with_n(
@@ -141,7 +140,7 @@ class CutBoundaryGeometry(ContinuousBoundaryGeometry):
             return points, normals
         return points
 
-    def normal(self, points, device: Device = cpu):
+    def _normal(self, points, device: Device = cpu):
         a_normals = self.geometry.geometry_a.boundary.normal(points, device=device)
         b_normals = self.geometry.geometry_b.boundary.normal(points, device=device)
         on_a = self.geometry.geometry_a.boundary.contains(points)

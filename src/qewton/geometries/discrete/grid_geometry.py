@@ -7,10 +7,10 @@ import numpy as np
 from qewton.config.variables import Variable
 from qewton.geometries.base import Geometry, DiscreteGeometry, Structure
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Bool
 from qewton.geometries.discrete.product_mesh_geometry import product_of
+from qewton.backends.selection import backend_or_in_use
 
 
 def _grid_cells(shape: tuple[int, ...]) -> np.ndarray:
@@ -60,7 +60,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         discretization_of (Geometry | None, optional): The geometry this
             grid is a discretization of. Defaults to None.
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
 
     Attributes:
         structure (Structure): :attr:`~qewton.geometries.base.Structure.GRID`
@@ -83,8 +83,9 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         point_grid: TensorType,
         point_filter: TensorType | None = None,
         discretization_of: Geometry | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert (
             len(point_grid.shape) - 1 == variable.dim
         ), f"The point grid should have as many axis as the dimension \
@@ -110,7 +111,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
 
         if point_filter is None:
             self.point_filter = self.backend.math.ones(
-                shape=point_grid.shape[:-1] + (1,), dtype=self.backend.dtypes[Bool]
+                shape=point_grid.shape[:-1] + (1,), dtype=Bool
             )
         else:
             self.point_filter = self.backend.build_tensor(point_filter, dtype=Bool)
@@ -216,7 +217,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         cls,
         variable: Variable,
         resolution: int,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ) -> GridGeometry:
         """Builds an equidistant grid in the unit cube fitting the provided
         variable.
@@ -226,11 +227,12 @@ class GridGeometry(DiscreteGeometry[TensorType]):
             resolution (int): How many points should be used in each
                 direction.
             backend (type[ComputingBackend[TensorType]], optional):
-                Defaults to DEFAULT_DL_BACKEND.
+                Defaults to the backend in use.
 
         Returns:
             GridGeometry: The grid geometry.
         """
+        backend = backend_or_in_use(backend)
         axis = backend.math.linspace(0, 1, resolution)
         axis_list = [axis] * variable.dim
         grid = backend.math.stack(backend.math.meshgrid(*axis_list), axis=-1)
@@ -286,14 +288,14 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         valid_points = points[valid]
         valid_idx = self.backend.math.arange(0, len(valid_points), device=device)
         idx = self.backend.random.choice(valid_idx, shape=(n_points, 1), device=device)
-        return self._transfer(valid_points[idx], target_device)
+        return self._moved_to(valid_points[idx], target_device)
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
         return self.sample_random_uniform_from_discretization(n_points, device)
 
-    def sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
+    def _sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
         return self.sample_grid_from_discretization(n_points=n_points, device=device)
 
     def sample_grid_from_discretization(
@@ -306,7 +308,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         )
         point_count = len(points)
         if n_points <= point_count:
-            return self._transfer(points[:n_points], target_device)
+            return self._moved_to(points[:n_points], target_device)
 
         reps = n_points // point_count
         rem = n_points % point_count
@@ -316,17 +318,18 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         extra_idx = self.backend.random.permutation(point_count, device=device)[:rem]
         extra = points[extra_idx]
 
-        return self._transfer(self.backend.math.vstack([base, extra]), target_device)
+        return self._moved_to(self.backend.math.vstack([base, extra]), target_device)
 
-    def contains(self, points):
+    def _contains(self, points):
         points_device = self._device_of(points)
-        points = self._transfer(points, self.device)
-        point_check = self.backend.math.zeros(
-            (len(points), 1), dtype=self.backend.dtypes[Bool], device=self.device
-        )
-        for i, p in enumerate(points):
-            point_check[i] = p in self.discretization_points
-        return self._transfer(point_check, points_device, warn=False)
+        points = self._moved_to(points, self.device)
+        # a point is contained if all its coordinates equal those of one
+        # discretization point
+        math = self.backend.math
+        known = self.discretization_points.reshape(-1, points.shape[-1])
+        equal = math.all(points[:, None, :] == known[None, :, :], axis=2)
+        point_check = math.any(equal, axis=1)[:, None]
+        return self._moved_to(point_check, points_device, warn=False)
 
     def create_boundary(self):
         raise NotImplementedError("Boundary of a point grid currently not implemented.")

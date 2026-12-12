@@ -10,11 +10,13 @@ The main training is controlled via callbacks.
 
 from typing import Any, Callable
 
+from qewton.backends.profile import Component, Scope
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.history import loss_history_plot
 from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallback
 from qewton.optim.trainer.training_controllers import OptimizationPhase, TrainerState
+from qewton.optim.trainer.training_step import TrainingStep
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.config.devices import Device, cpu
@@ -69,6 +71,11 @@ class Trainer:
             progress_bar = ProgressBarCallback()
         self.optimization_phases = optimization_phases
         self.trainable_parameters: _TrainableParameterBase
+        #: The StateNodes the training runs change (see :meth:`collect_state_nodes`).
+        self.state_nodes: list = []
+        #: The training step (its losses), made by the subclass at the start
+        #: of training (see :meth:`on_training_start`).
+        self.training_step: TrainingStep
         callbacks.append(progress_bar)  # add progress bar by default
         self.callbacks = sorted(callbacks, key=lambda cb: cb.priority)
 
@@ -91,6 +98,14 @@ class Trainer:
                 parameters to update during training.
         """
         self.trainable_parameters = parameters
+
+    def collect_state_nodes(self, nodes) -> None:
+        """Remember the StateNodes of `nodes` (at any depth), which the
+        optimization steps bind and assign like the parameters."""
+        found: list = []
+        for node in nodes:
+            found.extend(n for n in node.state_nodes if n not in found)
+        self.state_nodes = found
 
     def plot_history(self, phase: EvaluationPhase = EvaluationPhase.TRAIN):
         """The losses recorded so far, as a plot (see
@@ -130,6 +145,7 @@ class Trainer:
 
             # Run iterations inside the stage
             for local_idx in range(phase.max_iterations.current_value):
+                self.on_training_step(local_idx)
                 phase.do_optimization_step(
                     self.training_step, local_idx, self.train_state
                 )
@@ -159,24 +175,35 @@ class Trainer:
         for cb in self.callbacks:
             cb.on_optimization_phases_start(self.train_state)
 
-    def training_step(self, idx: int):
-        """Execute a single training iteration and notify callbacks.
+    def on_training_step(self, idx: int):
+        """Notify the callbacks of a training iteration before its
+        optimization step (e.g. a validation due at it).
 
         Args:
             idx (int): Local index of the current iteration within the current phase.
         """
         self.train_state.clear_data_dict()
 
-        for cb in self.callbacks:
-            cb.training_step(idx, self.train_state)
+        for index, cb in enumerate(self.callbacks):
+            with self._callback_scope(cb, index):
+                cb.training_step(idx, self.train_state)
 
     def on_training_step_end(self):
         """Finalize the current training iteration and update training state."""
         self.train_state.log_step()
 
         self.train_state.iteration += 1  # global iteration counter
-        for cb in self.callbacks:
-            cb.on_train_step_end(self.train_state)
+        for index, cb in enumerate(self.callbacks):
+            with self._callback_scope(cb, index):
+                cb.on_train_step_end(self.train_state)
+
+    def _callback_scope(self, callback: Callback, index: int):
+        """The scope a callback runs in during a training step, labeled by
+        its class and its place `index` among the callbacks
+        (``TraceCallback#0``), which tells callbacks of one class apart."""
+        backend = self.train_state.current_optimization_phase.optimizer.backend
+        label = f"{type(callback).__name__}#{index}"
+        return backend.profile.host_scope(Scope(Component.CALLBACK, label))
 
     def on_optimization_phases_end(self):
         """Notify callbacks that the current optimization phase has finished."""
@@ -217,8 +244,7 @@ class Trainer:
         output names before training begins.
         """
 
-    def cleanup(self) -> Callable:
-        """Perform cleanup tasks after the last optimization phase completes."""
-        return self.optimization_phases[-1].cleanup()
-        # for op_phase in self.optimization_phases:
-        #     op_phase.cleanup()
+    def cleanup_function(self) -> Callable[[], None]:
+        """The function releasing the memory the backend keeps after the
+        last optimization phase (e.g. called in the process of a trial)."""
+        return self.optimization_phases[-1].cleanup_function()

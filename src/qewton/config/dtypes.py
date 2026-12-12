@@ -84,6 +84,25 @@ else:
         pass
 
 
+#: Every concrete element dtype; `Number` stands for any of them.
+ELEMENT_DTYPES = (
+    BFloat16, Float16, Float32, Float64, Complex32, Complex64, Complex128,
+    UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Bool,
+)
+
+#: The element dtypes of floating values, real and complex.
+FLOATING_DTYPES = (BFloat16, Float16, Float32, Float64, Complex32, Complex64, Complex128)
+
+
+def is_not_floating(dtype: Any) -> bool:
+    """Whether `dtype` is an element dtype of integers or truth values; a
+    floating one, `Number` or anything else is not (compared by identity:
+    a dtype of a library may compare equal to anything)."""
+    return any(dtype is element for element in ELEMENT_DTYPES) and not any(
+        dtype is floating for floating in FLOATING_DTYPES
+    )
+
+
 def merge_dtypes(first: Any, second: Any) -> Any:
     """The dtype that data of both `first` and `second` has.
 
@@ -154,7 +173,7 @@ def saved_dtype(dtype: Any) -> Any:
     import types
     import typing
 
-    from qewton.backends import BACKEND_DICT
+    from qewton.backends import name_of, registered_backends
     from qewton.backends.base import TensorType
 
     if dtype is None or dtype is type(None):
@@ -177,9 +196,9 @@ def saved_dtype(dtype: Any) -> Any:
         return "..."
     if _BUILTINS.get(getattr(dtype, "__name__", None)) is dtype:
         return {"builtin": dtype.__name__}
-    for name, backend in BACKEND_DICT.items():
+    for backend in registered_backends():
         if backend.default_dtype is dtype:
-            return {"backend": name}
+            return {"backend": name_of(backend)}
     return dtype
 
 
@@ -189,7 +208,7 @@ def loaded_dtype(saved: Any) -> Any:
     from operator import or_
     import typing
 
-    from qewton.backends import BACKEND_DICT
+    from qewton.backends import backend_named
     from qewton.backends.base import TensorType
 
     markers = {"None": None, "Any": Any, "TensorType": TensorType, "...": Ellipsis}
@@ -206,7 +225,7 @@ def loaded_dtype(saved: Any) -> Any:
         return loaded_dtype(saved["generic"])[tuple(loaded_dtype(a) for a in saved["args"])]
     if "builtin" in saved:
         return _BUILTINS[saved["builtin"]]
-    return BACKEND_DICT[saved["backend"]].default_dtype
+    return backend_named(saved["backend"]).default_dtype
 
 
 def _members(dtype: Any) -> tuple:

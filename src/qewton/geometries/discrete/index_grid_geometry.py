@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.backends.base import ComputingBackend, TensorType
 from qewton.config.devices import Device
 from qewton.config.dtypes import Bool, Float32, Int32
 from qewton.config.variables import Variable
 from qewton.geometries.base import DiscreteGeometry
 from qewton.geometries.discrete.grid_geometry import GridGeometry
+from qewton.backends.selection import backend_or_in_use
 
 
 class IndexGridGeometry(GridGeometry[TensorType]):
@@ -24,8 +24,7 @@ class IndexGridGeometry(GridGeometry[TensorType]):
             False an excluded one. Defaults to None (every point
             included).
         backend (type[ComputingBackend[TensorType]], optional): What
-            backend the geometry should use for computations. Defaults to
-            DEFAULT_DL_BACKEND.
+            backend the geometry should use for computations. Defaults to the backend in use.
     """
 
     def __init__(
@@ -33,8 +32,9 @@ class IndexGridGeometry(GridGeometry[TensorType]):
         variable: Variable,
         shape: tuple[int, ...],
         point_filter: TensorType | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         assert len(shape) == variable.dim, (
             f"Grid has {len(shape)} axes but the variable has dimension "
             f"{variable.dim}; they must match."
@@ -57,14 +57,14 @@ class IndexGridGeometry(GridGeometry[TensorType]):
 
         if point_filter is None:
             self.point_filter = self.backend.math.ones(
-                shape=self._grid_shape + (1,), dtype=self.backend.dtypes[Bool]
+                shape=self._grid_shape + (1,), dtype=Bool
             )
         else:
             assert (
                 tuple(point_filter.shape[:-1]) == self._grid_shape
             ), "Filter and grid shape do not match."
             self.point_filter = self.backend.cast_dtype(
-                point_filter, dtype=self.backend.dtypes[Bool]
+                point_filter, dtype=Bool
             )
 
         self.discretization_of = None  # not a discretization of a continuous domain
@@ -112,7 +112,7 @@ class IndexGridGeometry(GridGeometry[TensorType]):
         """
         math = self.backend.math
         axes = [
-            self.backend.cast_dtype(math.arange(n), dtype=self.backend.dtypes[Int32])
+            self.backend.cast_dtype(math.arange(n), dtype=Int32)
             for n in self._grid_shape
         ]
         grid = math.stack(math.meshgrid(*axes, indexing="ij"), axis=-1)
@@ -153,10 +153,10 @@ class IndexGridGeometry(GridGeometry[TensorType]):
         point_filter."""
         math = self.backend.math
         cell_shape = tuple(n - 1 for n in self._grid_shape)
-        volumes = math.ones(shape=cell_shape, dtype=self.backend.dtypes[Float32])
+        volumes = math.ones(shape=cell_shape, dtype=Float32)
         lower_corner = tuple(slice(0, n - 1) for n in self._grid_shape)
         volumes = volumes * self.backend.cast_dtype(
             self.point_filter[lower_corner][..., 0],
-            dtype=self.backend.dtypes[Float32],
+            dtype=Float32,
         )
         self.cell_volumes = self.backend.to(volumes, device=self._device)

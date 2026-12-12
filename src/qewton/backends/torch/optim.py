@@ -1,102 +1,394 @@
-from typing import Callable
-import torch
+import contextlib
 import gc
+import warnings
+from collections.abc import Callable
+from typing import Any
 
-from qewton.backends.optim import OptimBackend
+import torch
+from torch.profiler import record_function
+
+from qewton.backends.optim import OptimBackend, RunInputs, StepFunction
+from qewton.backends.profile import Component, Scope
+from qewton.backends.torch.profile import TorchProfileBackend, TorchTrace, replay_scope, template_scope
+from qewton.backends.torch.random import TorchRandomBackend
 
 
 class TorchOptimBackend(OptimBackend[torch.Tensor]):
-    """Torch implementations of optimization algorithms."""
+    """Optimization with `torch.optim`: the parameter values are torch's leaf
+    tensors, differentiated by `backward` and updated in place.
+
+    Adam and SGD update all parameters in one fused kernel (`fused=True`)
+    when every parameter is a floating tensor on a GPU, unless `fused` or
+    `foreach` is given."""
 
     @staticmethod
-    def adam(*args, **kwargs):
-        return torch.optim.Adam(*args, **kwargs)
+    def adam(parameters: list, lr: float, **options: Any) -> torch.optim.Optimizer:
+        return torch.optim.Adam(parameters, lr, **_fused_if_possible(parameters, options))
 
     @staticmethod
-    def sgd(*args, **kwargs):
-        return torch.optim.SGD(*args, **kwargs)
+    def sgd(parameters: list, lr: float, **options: Any) -> torch.optim.Optimizer:
+        return torch.optim.SGD(parameters, lr, **_fused_if_possible(parameters, options))
 
     @staticmethod
-    def lbfgs(*args, **kwargs):
-        return torch.optim.LBFGS(*args, **kwargs)
-
-    # lr scheduler creators
-    @staticmethod
-    def step_lr(*args, **kwargs):
-        return torch.optim.lr_scheduler.StepLR(*args, **kwargs)
+    def lbfgs(parameters: list, lr: float, **options: Any) -> torch.optim.Optimizer:
+        return torch.optim.LBFGS(parameters, lr, **options)
 
     @staticmethod
-    def exponential_lr(*args, **kwargs):
-        return torch.optim.lr_scheduler.ExponentialLR(*args, **kwargs)
+    def step_lr(optimizer: Any, step_size: int, gamma: float) -> Any:
+        return torch.optim.lr_scheduler.StepLR(optimizer, step_size, gamma)
 
     @staticmethod
-    def cosine_annealing_lr(*args, **kwargs):
-        return torch.optim.lr_scheduler.CosineAnnealingLR(*args, **kwargs)
-
-    # File contains how each backend should setup the optimizers and do the
-    # optimization step.
-    # This is then used in the training controller to do the optimization step for each
-    # backend in a unified way.
+    def exponential_lr(optimizer: Any, gamma: float) -> Any:
+        return torch.optim.lr_scheduler.ExponentialLR(optimizer, gamma)
 
     @staticmethod
-    def setup_optimizer(optimization_phase, trainer):
-        torch_params = []
-        for param in trainer.trainable_parameters:
-            torch_params.append(param.parameters)
-
-        optimizer_obj = optimization_phase.optimizer(
-            torch_params,  # type: ignore
-            optimization_phase.lr.value,
-            **optimization_phase.optimizer_args,
-        )
-        return optimizer_obj
+    def cosine_annealing_lr(optimizer: Any, T_max: int, eta_min: float = 0.0) -> Any:
+        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max, eta_min)
 
     @staticmethod
-    def do_optimization_step(
-        optimization_phase,
-        eval_function: Callable,
-        step_idx: int,
-        train_state,
-    ):
-        if optimization_phase.optimizer.requires_closure:
-            optimization_phase.optimizer_obj.step(
-                lambda: TorchOptimBackend._closure(
-                    optimization_phase, eval_function, step_idx, train_state
-                )
-            )
-            total_loss = TorchOptimBackend._closure(
-                optimization_phase, eval_function, step_idx, train_state
-            )
-        else:
-            total_loss = TorchOptimBackend._closure(
-                optimization_phase, eval_function, step_idx, train_state
-            )
-            optimization_phase.optimizer_obj.step()
-
-        train_state.total_train_loss = total_loss.item()  # type: ignore
+    def step_function(optimizer: torch.optim.Optimizer, losses_of: Callable, compiled: bool) -> StepFunction:
+        """Compiled on a GPU, the step is recorded as a CUDA graph
+        (:class:`TorchGraphStep`); else it runs eagerly
+        (:class:`TorchStep`)."""
+        eager = TorchStep(optimizer, losses_of)
+        if not compiled or not all(p.is_cuda for group in optimizer.param_groups for p in group["params"]):
+            return eager
+        return TorchGraphStep(optimizer, losses_of, eager)
 
     @staticmethod
-    def _closure(
-        optimization_phase,
-        eval_function: Callable,
-        step_idx: int,
-        train_state,
-    ):
-        from qewton.optim.base import EvaluationPhase
-
-        optimization_phase.optimizer_obj.zero_grad()
-        eval_function(step_idx)
-
-        total_loss = 0.0
-        for loss_value in train_state.losses[EvaluationPhase.TRAIN].values():
-            total_loss += loss_value
-
-        total_loss.backward()  # type: ignore
-        return total_loss
+    def state_size(optimizer: torch.optim.Optimizer) -> int:
+        def size(state: Any) -> int:
+            if isinstance(state, torch.Tensor):
+                return state.nelement() * state.element_size()
+            if isinstance(state, dict):
+                return sum(size(v) for v in state.values())
+            if isinstance(state, (list, tuple)):
+                return sum(size(v) for v in state)
+            return 0
+        return size(list(optimizer.state.values()))
 
     @staticmethod
-    def _cleanup():
+    def cleanup() -> None:
         gc.collect()
-        torch.cuda.empty_cache()
         if torch.cuda.is_available():
+            torch.cuda.empty_cache()
             torch.cuda.ipc_collect()
+
+
+class TorchStep(StepFunction):
+    """A step of a torch optimizer, eagerly: the optimizer calls a closure
+    evaluating the losses and differentiating their sum (`backward`);
+    L-BFGS calls it repeatedly, every evaluation starting from the states
+    of the previous one; other optimizers get it called before their
+    update. The optimizer updates its parameters in place;
+    values given other than them (set from outside) are copied into them
+    first (`hold`)."""
+
+    def __init__(self, optimizer: torch.optim.Optimizer, losses_of: Callable) -> None:
+        super().__init__()
+        self.optimizer, self.losses_of = optimizer, losses_of
+        self.parameters = [p for group in optimizer.param_groups for p in group["params"]]
+        self._lbfgs = isinstance(optimizer, torch.optim.LBFGS)
+
+    def hold(self, values: list) -> list:
+        """The optimizer's parameters, holding `values`."""
+        with torch.no_grad():
+            for parameter, value in zip(self.parameters, values, strict=True):
+                if value is not parameter:
+                    parameter.copy_(value)
+        return self.parameters
+
+    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
+        values = self.hold(values)
+        last: dict[str, torch.Tensor] = {}
+        current = list(states)
+
+        def closure() -> torch.Tensor:
+            with TorchProfileBackend.scope(Scope(Component.GRADIENT)):
+                self.optimizer.zero_grad()
+                losses, new_states = self.losses_of(values, current, inputs)
+                last.clear()
+                last.update(losses)
+                current[:] = [state.detach() for state in new_states]
+                total = sum(last.values())
+                total.backward(inputs=_differentiated(values))
+            return total
+
+        if not self._lbfgs:
+            closure()
+        with TorchProfileBackend.scope(Scope(Component.OPTIMIZER)):
+            self.optimizer.step(closure if self._lbfgs else None)
+        return {name: loss.detach() for name, loss in last.items()}, values, current
+
+
+class TorchGraphStep(StepFunction):
+    """A step of a torch optimizer recorded once as a CUDA graph and
+    replayed: the losses, `backward` and the update run as one call,
+    without Python between the kernels.
+
+    The run inputs are read as the backend keeps them:
+
+    - fixed inputs (e.g. data arrays) in place: a recording reads the very
+      tensors it was made with, another object gets its own recording;
+    - varying tensors on the GPU through tensors of the recording, into
+      which they are copied before a replay when they are other objects
+      than in the step before (a position each step, the order of the data
+      once per epoch);
+    - the keys seed the CUDA generator before a replay, and the random
+      draws of the recording come from it (one generator for the step,
+      where an eager step seeds it per node: the draws differ from those of
+      the eager step, as determined by the keys); the generator is restored
+      afterwards.
+
+    A recording is made per shape of the inputs and states (e.g. a smaller
+    last batch gets its own); the recordings share one memory pool. To
+    record, the optimizer gets its learning rate as a tensor (schedules
+    fill it in place) and Adam `capturable=True`; one step runs before on
+    a side stream to create the optimizer state, and the parameters and
+    the optimizer state are reset afterwards (new state to zeros, as torch
+    starts it, except that SGD's momentum then starts from zero instead of
+    the first gradient, which differs only with `dampening`).
+
+    The recording reads the optimizer's parameters; values given other than
+    them are copied into them first (`TorchStep.hold`).
+
+    In a running trace, the first step of each recording runs eagerly, as
+    the template whose kernels the replays' kernels are attributed by
+    (`TorchTrace`).
+
+    L-BFGS records the evaluation (losses and `backward`), which its loop
+    calls as closure. A step that cannot be recorded (e.g. a NumPy node,
+    which needs the host, or an input on the CPU) runs eagerly, with a
+    warning.
+    """
+
+    def __init__(self, optimizer: torch.optim.Optimizer, losses_of: Callable, eager: TorchStep) -> None:
+        super().__init__()
+        self.optimizer, self.losses_of, self.eager = optimizer, losses_of, eager
+        self._lbfgs = isinstance(optimizer, torch.optim.LBFGS)
+        self._recordings: dict[tuple, _Recording | None] = {}
+        self._pool = None
+        if not self._lbfgs:
+            for group in optimizer.param_groups:
+                device = group["params"][0].device
+                group["lr"] = torch.tensor(float(group["lr"]), device=device)
+                if "capturable" in group:
+                    group["capturable"] = True
+
+    def __call__(self, values: list, states: list, inputs: RunInputs) -> tuple[dict, list, list]:
+        values = self.eager.hold(values)
+        fixed, varying = _flatten(inputs.fixed), _flatten(inputs.varying)
+        signature = (
+            tuple(id(t) for t in fixed),
+            tuple((t.shape, t.dtype, t.device) if isinstance(t, torch.Tensor) else type(t) for t in varying),
+            tuple((s.shape, s.dtype, s.device) for s in states),
+        )
+        if signature not in self._recordings:
+            self._recordings[signature] = self._record(values, states, inputs, fixed, varying)
+            self.compilations += self._recordings[signature] is not None
+        recording = self._recordings[signature]
+        if recording is None:
+            return self.eager(values, states, inputs)
+        trace = TorchTrace.running
+        if trace is None:
+            return self._replay(recording, values, states, inputs, varying)
+        if id(recording) not in trace.templated:
+            trace.templated.add(id(recording))
+            with record_function(template_scope(id(recording)).text):
+                return self._template(values, states, inputs)
+        with record_function(replay_scope(id(recording)).text):
+            return self._replay(recording, values, states, inputs, varying)
+
+    def _replay(self, recording: "_Recording", values: list, states: list, inputs: RunInputs,
+                varying: list) -> tuple[dict, list, list]:
+        """The step replayed from `recording`."""
+        with torch.no_grad():  # inputs may be prepared for derivatives
+            for index, value in enumerate(varying):
+                if recording.last[index] is not value:
+                    recording.inputs[index].copy_(value)
+                    recording.last[index] = value
+            for buffer, state in zip(recording.states, states):
+                buffer.copy_(state)
+        device, keys = values[0].device, _flatten(inputs.keys)
+        if self._lbfgs:
+            def closure() -> torch.Tensor:
+                # seeded per evaluation: a replay advances the generator, and
+                # every evaluation of a step draws what the first drew
+                with _seeded(device, keys):
+                    recording.graph.replay()
+                with torch.no_grad():  # the next evaluation starts from these
+                    for buffer, state in zip(recording.states, recording.new_states):
+                        buffer.copy_(state)
+                return recording.total
+
+            self.optimizer.step(closure)
+        else:
+            with _seeded(device, keys):
+                recording.graph.replay()
+        losses = {name: loss.clone() for name, loss in recording.losses.items()}
+        return losses, values, [state.clone() for state in recording.new_states]
+
+    def _template(self, values: list, states: list, inputs: RunInputs) -> tuple[dict, list, list]:
+        """The step as recorded, run eagerly (the same kernels in the same
+        order as a replay)."""
+        if self._lbfgs:
+            return self.eager(values, states, inputs)
+        losses, new_states, _ = self._evaluate(values, states, inputs)
+        self._update()
+        return losses, values, new_states
+
+    def _evaluate(self, values: list, states: list, inputs) -> tuple[dict, list, torch.Tensor]:
+        with TorchProfileBackend.scope(Scope(Component.GRADIENT)):
+            self.optimizer.zero_grad(set_to_none=False)
+            losses, new_states = self.losses_of(values, states, inputs)
+            total = sum(losses.values())
+            total.backward(inputs=_differentiated(values))
+        return {name: loss.detach() for name, loss in losses.items()}, [s.detach() for s in new_states], total.detach()
+
+    def _update(self) -> None:
+        with TorchProfileBackend.scope(Scope(Component.OPTIMIZER)):
+            self.optimizer.step()
+
+    def _record(self, values: list, states: list, inputs: RunInputs, fixed: list,
+                varying: list) -> "_Recording | None":
+        outside = [t for t in [*fixed, *states, *varying] if not (isinstance(t, torch.Tensor) and t.is_cuda)]
+        if outside:
+            warnings.warn(
+                "The training step cannot be recorded as CUDA graph and runs eagerly: it reads "
+                f"an input that is no tensor on the GPU ({type(outside[0]).__name__}).",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return None
+        buffers = [t.clone() for t in varying]
+        state_buffers = [s.clone() for s in states]
+        structured = RunInputs(inputs.fixed, _unflatten(inputs.varying, iter(buffers)), inputs.keys)
+        update = not self._lbfgs
+
+        def step():
+            result = self._evaluate(values, state_buffers, structured)
+            if update:
+                self._update()
+            return result
+
+        reset = _Reset(self.optimizer, values)
+        with torch.cuda.device(values[0].device):
+            recorded = self._record_on_device(step, reset)
+        if recorded is None:
+            return None
+        graph, (losses, new_states, total) = recorded
+        return _Recording(graph, fixed, buffers, list(varying), state_buffers, losses, new_states, total)
+
+    def _record_on_device(self, step, reset) -> tuple | None:
+        """The graph of `step` and its results, recorded after one step on
+        a side stream; None, with a warning, if it cannot be recorded."""
+        side = torch.cuda.Stream()
+        side.wait_stream(torch.cuda.current_stream())
+        try:
+            with torch.cuda.stream(side):
+                step()
+            torch.cuda.current_stream().wait_stream(side)
+            reset()
+            graph = torch.cuda.CUDAGraph()
+            if self._pool is None:
+                self._pool = torch.cuda.graph_pool_handle()
+            with torch.cuda.graph(graph, pool=self._pool):
+                results = step()
+        except Exception as error:  # what the recording cannot hold runs eagerly
+            torch.cuda.synchronize()
+            reset()
+            while error.__context__ is not None:  # the first error, not those it caused
+                error = error.__context__
+            warnings.warn(
+                f"The training step cannot be recorded as CUDA graph and runs eagerly: "
+                f"{str(error).splitlines()[0] if str(error) else type(error).__name__}",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+            return None
+        return graph, results
+
+
+class _Recording:
+    """A recorded step: the graph, the tensors it reads (the fixed inputs
+    in place, a tensor per varying input, the states), the varying inputs
+    last copied in, and the tensors it writes (losses, new states, the
+    summed losses). It holds the fixed inputs although it reads them in
+    place: the recordings are found by their `id`, which a new tensor
+    could take over once the old one is freed."""
+
+    def __init__(self, graph, fixed, inputs, last, states, losses, new_states, total) -> None:
+        self.graph, self.fixed, self.inputs, self.last, self.states = graph, fixed, inputs, last, states
+        self.losses, self.new_states, self.total = losses, new_states, total
+
+
+@contextlib.contextmanager
+def _seeded(device: torch.device, keys: list):
+    """The CUDA generator of `device` seeded from `keys` (none: as it is),
+    restored afterwards."""
+    if not keys:
+        yield
+        return
+    seed = hash(tuple(TorchRandomBackend.seed_of(key) for key in keys)) & (2**63 - 1)
+    generator = torch.cuda.default_generators[device.index if device.index is not None else torch.cuda.current_device()]
+    state = generator.get_state()
+    generator.manual_seed(seed)
+    try:
+        yield
+    finally:
+        generator.set_state(state)
+
+
+class _Reset:
+    """Resets the parameters and the optimizer state to those at its
+    creation, in place (new optimizer state to zeros)."""
+
+    def __init__(self, optimizer: torch.optim.Optimizer, values: list) -> None:
+        self.optimizer = optimizer
+        self.values = [(v, v.detach().clone()) for v in values]
+        self.state = {
+            id(p): {k: t.clone() for k, t in state.items() if isinstance(t, torch.Tensor)}
+            for p, state in optimizer.state.items()
+        }
+
+    def __call__(self) -> None:
+        with torch.no_grad():
+            for value, saved in self.values:
+                value.copy_(saved)
+            for p, state in self.optimizer.state.items():
+                saved = self.state.get(id(p), {})
+                for k, t in state.items():
+                    if isinstance(t, torch.Tensor):
+                        t.copy_(saved[k]) if k in saved else t.zero_()
+
+
+def _differentiated(values: list) -> list:
+    """The parameter values `backward` accumulates gradients into: only
+    those, not inputs prepared for derivatives (e.g. the points of a
+    PINN)."""
+    return [value for value in values if value.requires_grad]
+
+
+def _flatten(inputs) -> list:
+    """The arrays of nested lists, in order."""
+    if isinstance(inputs, (list, tuple)):
+        return [t for item in inputs for t in _flatten(item)]
+    return [inputs]
+
+
+def _unflatten(inputs, arrays):
+    """`inputs` with its arrays replaced by the next of `arrays`."""
+    if isinstance(inputs, (list, tuple)):
+        return [_unflatten(item, arrays) for item in inputs]
+    return next(arrays)
+
+
+def _fused_if_possible(parameters: list, options: dict[str, Any]) -> dict[str, Any]:
+    """`options` with `fused=True` if torch can fuse the update of
+    `parameters` and the caller chose no implementation."""
+    if "fused" in options or "foreach" in options:
+        return options
+    fusable = bool(parameters) and all(
+        p.is_cuda and p.is_floating_point() for p in parameters
+    )
+    return {**options, "fused": True} if fusable else options

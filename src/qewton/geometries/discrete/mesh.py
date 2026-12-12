@@ -3,10 +3,10 @@ from typing import Generic
 import math
 
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Int32, Float32
 from qewton.config.saving.saving import Serializable
+from qewton.backends.selection import backend_or_in_use
 
 
 class Mesh(Serializable, Generic[TensorType]):
@@ -30,7 +30,7 @@ class Mesh(Serializable, Generic[TensorType]):
             a key and maps it to a tuple of (marker integer, entity dimension).
             Defaults to None.
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -41,7 +41,7 @@ class Mesh(Serializable, Generic[TensorType]):
         faces: list[list[int]] | None | TensorType = None,
         face_markers: list[int] | None | TensorType = None,
         marker_labels: dict[str, tuple[int, int]] | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         device: Device | str = cpu,
     ) -> None:
         # Only matters when vertices/cells are plain lists/arrays, not
@@ -52,6 +52,7 @@ class Mesh(Serializable, Generic[TensorType]):
         # already-moved origin/corners), so this must not silently override
         # that. `device` is still needed below, for the boundary-facet
         # bookkeeping this constructor builds fresh either way.
+        backend = backend_or_in_use(backend)
         self.backend = backend
         self.vertices = backend.build_tensor(vertices, dtype=Float32, device=device)
         self.cells = backend.build_tensor(cells, dtype=Int32, device=device)
@@ -173,10 +174,11 @@ class Mesh(Serializable, Generic[TensorType]):
             )
             normals /= self.backend.linalg.norm(normals, order=2, axis=1, keepdims=True)
         elif self.boundary_faces.shape[1] == 2:
-            normals = b_vertex[:, 1] - b_vertex[:, 0]
-            normals_save = self.backend.math.copy(normals[:, 0])
-            normals[:, 0] = normals[:, 1]
-            normals[:, 1] = -normals_save
+            tangents = b_vertex[:, 1] - b_vertex[:, 0]
+            # the tangent turned by -90 degrees in its first two coordinates
+            normals = self.backend.math.concatenate(
+                [tangents[:, 1:2], -tangents[:, 0:1], tangents[:, 2:]], axis=1
+            )
             normals /= self.backend.linalg.norm(normals, order=2, axis=1, keepdims=True)
         else:  # 1d case:
             normals = b_vertex[:, 0, :] - opposite_v
@@ -190,24 +192,32 @@ class Mesh(Serializable, Generic[TensorType]):
                 )
                 > 0
             )
-            normals[flip] *= -1
+            normals = self.backend.math.where(flip[:, None], -normals, normals)
         self.boundary_normals = normals
         # Compute also the normals at the vertices (take the average of the
         # adjacent faces)
         if self.boundary_faces.shape[1] >= 2:
             vertex_ids = self.boundary_faces.ravel()
-            num_vertices = vertex_ids.max() + 1
-            self.boundary_normals_at_vertex = self.backend.math.zeros(
-                (num_vertices, self.boundary_normals.shape[1]), device=device
+            num_vertices = int(vertex_ids.max()) + 1
+            # sum of the normals of the faces at their first two vertices
+            math = self.backend.math
+            corners = self.boundary_faces[:, :2].ravel()
+            face_normals = math.repeat(normals, 2, axis=0)
+            sums = math.stack(
+                [
+                    math.bincount(corners, weights=face_normals[:, d], minlength=num_vertices)
+                    for d in range(normals.shape[1])
+                ],
+                axis=1,
             )
-            for f, verts in enumerate(self.boundary_faces):
-                self.boundary_normals_at_vertex[verts[0]] += normals[f]
-                self.boundary_normals_at_vertex[verts[1]] += normals[f]
+            self.boundary_normals_at_vertex = self.backend.cast_dtype(
+                sums, self.backend.dtype_of(normals)
+            )
 
             normal_norm = self.backend.linalg.norm(
                 self.boundary_normals_at_vertex, axis=1, order=2, keepdims=True
             )
-            normal_norm[self.backend.math.where(normal_norm < 1.0e-9)[0]] += 1.0e-9
+            normal_norm = math.where(normal_norm < 1.0e-9, normal_norm + 1.0e-9, normal_norm)
 
             self.boundary_normals_at_vertex /= normal_norm
 
@@ -217,7 +227,7 @@ class Mesh(Serializable, Generic[TensorType]):
         file_path,
         marker_key: str | None = None,
         default_cell_tags: int = -1,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         prune_z: bool = False,
     ) -> Mesh:
         """Load a mesh from the disk. The mesh should already be a "volume" mesh.
@@ -230,7 +240,7 @@ class Mesh(Serializable, Generic[TensorType]):
             default_cell_tags (int, optional): A default cell tag for all cells that
                 dont have any markers. Defaults to -1.
             backend (type[ComputingBackend[TensorType]], optional):
-                Defaults to DEFAULT_DL_BACKEND.
+                Defaults to the backend in use.
             prune_z (bool, optional): If True, the z-coordinate of the
                 vertices will be pruned if the mesh is 3D. Defaults to False.
 
@@ -241,6 +251,7 @@ class Mesh(Serializable, Generic[TensorType]):
         Returns:
             Mesh: The mesh object containing the mesh from the file.
         """
+        backend = backend_or_in_use(backend)
         try:
             from qewton.geometries.discrete.load_meshes_helper import (
                 load_file_with_meshio,
@@ -301,15 +312,17 @@ class Mesh(Serializable, Generic[TensorType]):
         # Map faces to new vertex ordering, on the device of the mesh data:
         inverse_map = self.backend.move_to_same_device(
             self.backend.math.full(
-                self.vertices.shape[0], -1, dtype=self.backend.dtypes[Int32]
+                self.vertices.shape[0], -1, dtype=Int32
             ),
             self.vertices,
         )
-        inverse_map[boundary_indices] = self.backend.move_to_same_device(
-            self.backend.math.arange(
-                len(boundary_indices), dtype=self.backend.dtypes[Int32]
+        inverse_map = self.backend.math.set_at(
+            inverse_map,
+            boundary_indices,
+            self.backend.move_to_same_device(
+                self.backend.math.arange(len(boundary_indices), dtype=Int32),
+                self.vertices,
             ),
-            self.vertices,
         )
         remapped_faces = inverse_map[self.boundary_faces]
 
@@ -371,10 +384,12 @@ class Mesh(Serializable, Generic[TensorType]):
         remaining_vertices = self.vertices[remaining_indices]
 
         inverse_map = self.backend.math.full(
-            self.vertices.shape[0], -1, dtype=self.backend.dtypes[Int32]
+            self.vertices.shape[0], -1, dtype=Int32
         )
-        inverse_map[remaining_indices] = self.backend.math.arange(
-            len(remaining_indices), dtype=self.backend.dtypes[Int32]
+        inverse_map = self.backend.math.set_at(
+            inverse_map,
+            remaining_indices,
+            self.backend.math.arange(len(remaining_indices), dtype=Int32),
         )
         new_cells = inverse_map[new_cells]
 
@@ -480,7 +495,7 @@ class Mesh(Serializable, Generic[TensorType]):
 
         # (Dirichlet sampling via exponential function)
         w = self.backend.random.exponential(shape=verts.shape[:2], device=device)
-        w /= w.sum(axis=1, keepdims=True)
+        w = w / self.backend.math.sum(w, axis=1, keepdims=True)
 
         # Convex combination
         return self.backend.math.einsum("ni,nid->nd", w, verts), chosen_cells

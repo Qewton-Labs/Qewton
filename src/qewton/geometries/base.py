@@ -14,9 +14,7 @@ from qewton.config.variables import Variable
 from qewton.config.devices import Device, cpu
 from qewton.config.saving.saving import Serializable
 from qewton.backends.base import ComputingBackend, TensorType
-from qewton.backends import DEFAULT_DL_BACKEND
-
-
+from qewton.backends.selection import backend_or_in_use
 def vertex_distance_for(
     max_vertex_distance: float | dict[Variable, float] | None, variable: Variable
 ) -> float | None:
@@ -90,18 +88,22 @@ class Geometry(Serializable, Generic[TensorType]):
         variable: Variable | None = None,
         dim: int | None = None,
         shape: tuple[int | None, ...] | EllipsisType = ...,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
         self.variable = variable if variable is not None else Variable.empty()
         self.name: str | None = None
         self._dim = dim
+        # a tuple, also where the shape of a tensor is an object of its
+        # library (TensorFlow's TensorShape)
+        if shape is not ... and not isinstance(shape, int):
+            shape = tuple(shape)
         self.shape: tuple[int | None, ...] | EllipsisType = shape
         if variable is not None and dim is not None:
             assert variable.dim == dim
         self.markers = {}
         self._user_volume = None
         self.boundary_object: BoundaryGeometry | None = None
-        self.backend = backend
+        self.backend = backend_or_in_use(backend)
         self._device: Device | str = cpu
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
@@ -160,7 +162,7 @@ class Geometry(Serializable, Generic[TensorType]):
         """
         return self.backend.to(data, device)
 
-    def _transfer(self, data, device: Device | str, warn: bool = True):
+    def _moved_to(self, data, device: Device | str, warn: bool = True):
         """`data` (e.g. points or a result) moved to `device`.
 
         Used by discrete geometries, which compute on their own device: points
@@ -183,10 +185,12 @@ class Geometry(Serializable, Generic[TensorType]):
         or scalar tensors, on this geometry's device."""
         return self.backend.build_tensor([float(b) for b in bounds], device=self.device)
 
-    @staticmethod
-    def _device_of(points) -> Device | str:
-        """The device of `points`, the CPU for data without one."""
-        return getattr(points, "device", cpu)
+    def _device_of(self, points) -> Device:
+        """The device of `points`: that of a tensor of this geometry's
+        backend, the CPU for other data (e.g. lists)."""
+        if isinstance(points, self.backend.default_dtype):
+            return self.backend.device_of(points)
+        return cpu
 
     @property
     def boundary(self) -> BoundaryGeometry:
@@ -348,6 +352,12 @@ class Geometry(Serializable, Generic[TensorType]):
         Raises:
             NotImplementedError: If the geometry does not support meshing.
         """
+        with self.backend.on(device):
+            return self._create_mesh(max_vertex_distance=max_vertex_distance, device=device)
+
+    def _create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
+        """:meth:`create_mesh`, computing on `device`; implemented by the
+        geometries that can be meshed."""
         raise NotImplementedError()
 
     def set_marker(self, marker, marker_description):
@@ -396,6 +406,12 @@ class Geometry(Serializable, Generic[TensorType]):
         Returns:
             TensorType: The sampled points, shape ``(n_points, dim)``.
         """
+        with self.backend.on(device):
+            return self._sample_random_uniform(n_points, device=device)
+
+    def _sample_random_uniform(self, n_points: int, device: Device | str = cpu) -> TensorType:
+        """:meth:`sample_random_uniform`, computing on `device`; implemented
+        by every geometry that can be sampled."""
         raise NotImplementedError()
 
     def sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
@@ -408,6 +424,12 @@ class Geometry(Serializable, Generic[TensorType]):
         Returns:
             TensorType: The sampled points, shape ``(n_points, dim)``.
         """
+        with self.backend.on(device):
+            return self._sample_grid(n_points, device=device)
+
+    def _sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
+        """:meth:`sample_grid`, computing on `device`; implemented by every
+        geometry that can be sampled on a grid."""
         raise NotImplementedError()
 
     def __and__(self, other):
@@ -448,6 +470,12 @@ class Geometry(Serializable, Generic[TensorType]):
             TensorType: Boolean tensor of shape ``(n_points, 1)``, ``True``
                 where the point lies inside.
         """
+        with self.backend.placed((points,)):
+            return self._contains(points)
+
+    def _contains(self, points):
+        """:meth:`contains`, computing on the device of the points;
+        implemented by every concrete geometry."""
         raise NotImplementedError()
 
     @classmethod
@@ -517,7 +545,7 @@ class Geometry(Serializable, Generic[TensorType]):
                 computed volume.
         """
         if self._user_volume is None:
-            return self._get_volume()
+            return float(self._get_volume())
         return self._user_volume
 
 
@@ -613,8 +641,9 @@ class DiscreteGeometry(Geometry[TensorType]):
         variable: Variable | None = None,
         dim: int | None = None,
         discretization_points: TensorType | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(variable=variable, dim=dim, shape=shape, backend=backend)
         self.discretization_of: Geometry | None = None
         self.discretization_points = discretization_points
@@ -825,13 +854,19 @@ class BoundaryGeometry(Geometry[TensorType]):
         Returns:
             TensorType: The normal vectors, shape ``(n_points, dim)``.
         """
+        with self.backend.on(device):
+            return self._normal(points, device=device)
+
+    def _normal(self, points, device: Device | str = cpu) -> TensorType:
+        """:meth:`normal`, computing on `device`; implemented by every
+        boundary."""
         raise NotImplementedError()
 
     def sample_grid(
         self,
         n_points: int,
         device: Device | str = cpu,
-        include_normals: bool = False,  # pylint: disable=unused-argument
+        include_normals: bool = False,
     ) -> TensorType | tuple[TensorType, TensorType]:
         """Sample grid points on the boundary.
 
@@ -845,13 +880,20 @@ class BoundaryGeometry(Geometry[TensorType]):
             TensorType or tuple of TensorType: The points, or
                 ``(points, normals)`` if `include_normals` is ``True``.
         """
-        return super().sample_grid(n_points)
+        with self.backend.on(device):
+            return self._sample_grid(n_points, device=device, include_normals=include_normals)
+
+    def _sample_grid(
+        self, n_points: int, device: Device | str = cpu, include_normals: bool = False
+    ) -> TensorType | tuple[TensorType, TensorType]:
+        """:meth:`sample_grid`, computing on `device`."""
+        raise NotImplementedError()
 
     def sample_random_uniform(
         self,
         n_points: int,
         device: Device | str = cpu,
-        include_normals: bool = False,  # pylint: disable=unused-argument
+        include_normals: bool = False,
     ) -> TensorType | tuple[TensorType, TensorType]:
         """Sample uniformly distributed random points on the boundary.
 
@@ -865,7 +907,14 @@ class BoundaryGeometry(Geometry[TensorType]):
             TensorType or tuple of TensorType: The points, or
                 ``(points, normals)`` if `include_normals` is ``True``.
         """
-        return super().sample_random_uniform(n_points)
+        with self.backend.on(device):
+            return self._sample_random_uniform(n_points, device=device, include_normals=include_normals)
+
+    def _sample_random_uniform(
+        self, n_points: int, device: Device | str = cpu, include_normals: bool = False
+    ) -> TensorType | tuple[TensorType, TensorType]:
+        """:meth:`sample_random_uniform`, computing on `device`."""
+        raise NotImplementedError()
 
 
 ####################################

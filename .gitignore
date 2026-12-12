@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 **tuner_results/
 **examples/Tuning/results/**
+**examples/analyzers/results/**
 **data_generation/
 **test_code/
 build/

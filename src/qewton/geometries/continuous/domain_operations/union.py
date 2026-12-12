@@ -1,3 +1,4 @@
+import math
 from qewton.geometries.continuous.base import (
     ContinuousGeometry,
     ContinuousBoundaryGeometry,
@@ -42,7 +43,7 @@ class UnionGeometry(ContinuousGeometry[TensorType]):
         volume_b = self.geometry_b.volume()
         return volume_a + volume_b
 
-    def contains(self, points):
+    def _contains(self, points):
         in_a = self.geometry_a.contains(points)
         in_b = self.geometry_b.contains(points)
         return self.backend.math.logical_or(in_a, in_b)
@@ -56,7 +57,7 @@ class UnionGeometry(ContinuousGeometry[TensorType]):
             bounds.append(max([bounds_a[2 * i + 1], bounds_b[2 * i + 1]]))
         return self._bounds(bounds)
 
-    def sample_random_uniform(self, n_points: int, device: Device = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device = cpu):
         # sample n points in both domains
         points_a = self.geometry_a.sample_random_uniform(n_points=n_points, device=device)
         points_b = self.geometry_b.sample_random_uniform(n_points=n_points, device=device)
@@ -72,10 +73,10 @@ class UnionGeometry(ContinuousGeometry[TensorType]):
         rand_index = self.backend.math.logical_or(in_a, rand_index <= volume_ratio)
         return self.backend.math.where(rand_index, points_a, points_b)
 
-    def sample_grid(self, n_points: int, device: Device = cpu):
+    def _sample_grid(self, n_points: int, device: Device = cpu):
         volume_approx = self._get_volume()
         volume_a = self.geometry_a.volume()
-        scaled_n = int(self.backend.math.ceil(n_points * volume_a / volume_approx))
+        scaled_n = int(math.ceil(n_points * volume_a / volume_approx))
         points_a = self.geometry_a.sample_grid(n_points=scaled_n, device=device)
         if n_points > scaled_n:
             return self._sample_in_b(n_points, points_a, device=device)
@@ -103,7 +104,7 @@ class UnionBoundaryDomain(ContinuousBoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: UnionGeometry = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         in_a = self.geometry.geometry_a.contains(points)
         in_b = self.geometry.geometry_b.contains(points)
         on_a_bound = self.geometry.geometry_a.boundary.contains(points)
@@ -121,7 +122,7 @@ class UnionBoundaryDomain(ContinuousBoundaryGeometry[TensorType]):
         # via a normal test
         overlap_points = self.backend.math.ones_like(on_both, dtype=Bool)
         if self.backend.math.any(on_both):
-            index_tensor = on_both.copy().flatten()
+            index_tensor = on_both.flatten()
 
             normals_a = self.geometry.geometry_a.boundary.normal(points[index_tensor])
             normals_b = self.geometry.geometry_b.boundary.normal(points[index_tensor])
@@ -130,7 +131,7 @@ class UnionBoundaryDomain(ContinuousBoundaryGeometry[TensorType]):
                 self.backend.math.sum(normals_a * normals_b, axis=-1, keepdims=True)
                 >= self.overlap_tol
             )
-            overlap_points[index_tensor] = inner_product_ok
+            overlap_points = self.backend.math.set_at(overlap_points, index_tensor, inner_product_ok)
 
         default_check = self.backend.math.logical_or(
             on_a_part, self.backend.math.logical_or(on_b_part, on_both)
@@ -142,7 +143,7 @@ class UnionBoundaryDomain(ContinuousBoundaryGeometry[TensorType]):
         volume_b = self.geometry.geometry_b.boundary.volume()
         return volume_a + volume_b
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         points = _boundary_random_with_n(
@@ -157,7 +158,7 @@ class UnionBoundaryDomain(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         points = _boundary_grid_with_n(
@@ -172,7 +173,7 @@ class UnionBoundaryDomain(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def normal(self, points, device: Device = cpu):
+    def _normal(self, points, device: Device = cpu):
         a_normals = self.geometry.geometry_a.boundary.normal(points, device=device)
         b_normals = self.geometry.geometry_b.boundary.normal(points, device=device)
         on_a = self.geometry.geometry_a.boundary.contains(points)

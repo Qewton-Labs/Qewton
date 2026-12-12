@@ -143,6 +143,7 @@ score = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 norecursedirs = ["examples", ".*", "build", "dist", "venv"]
 
 # Development-only dependencies (PEP 735): not published as extras.

@@ -10,7 +10,6 @@ from qewton.optim.parameters.number_hyperparameter import ContinuousHyperparamet
 from qewton.graphs.nodes import InputPort, NodeState
 from qewton.graphs.graphs import Graph
 from qewton.graphs.control_nodes.graph_node import GraphNode
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.algorithms.building_blocks.math import (
     Subtract,
     Square,
@@ -20,6 +19,7 @@ from qewton.algorithms.building_blocks.math import (
     Add,
 )
 from qewton.optim.base import EvaluationPhase
+from qewton.backends.selection import backend_or_in_use
 
 
 class MetricConstraint(Constraint):
@@ -51,10 +51,11 @@ class MetricConstraint(Constraint):
         relative: bool | BooleanHyperparameter = False,
         evaluated_in_mode: EvaluationPhase = EvaluationPhase.ALWAYS,
         weight: float | ContinuousHyperparameter = 1,
-        backend=DEFAULT_DL_BACKEND,
+        backend=None,
         epsilon=1e-6,
         **kwargs,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(
             name=name,
             weight=weight,
@@ -105,9 +106,10 @@ class MSEConstraint(MetricConstraint, GraphNode):
         evaluated_in_mode: EvaluationPhase = EvaluationPhase.ALWAYS,
         weight: float | ContinuousHyperparameter = 1,
         activation_condition: ConstraintWeightFunction | None = None,
-        backend=DEFAULT_DL_BACKEND,
+        backend=None,
         epsilon=1e-8,
     ):
+        backend = backend_or_in_use(backend)
         self.subtract_node = Subtract(backend=backend)
         self.sum_node = Sum(backend=backend, axis=-1)
         self.square_node = Square(backend=backend)

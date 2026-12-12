@@ -5,12 +5,12 @@ from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.algorithms.building_blocks.math import Subtract, Divide, Add, Multiply
 from qewton.data.dataloaders.base import DataNode
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs.nodes import NodeState, Node
 from qewton.graphs.graphs import Graph
 from qewton.config.axes import EllipsisAxes, BatchAxes
 from qewton.config.data_configurations import DataConfiguration
+from qewton.backends.selection import backend_or_in_use
 
 
 class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]):
@@ -25,7 +25,7 @@ class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]
             to avoid dividing by 0. Defaults to 1.0e-6.
         name (str, optional): Defaults to "Normalization Node".
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     data_axes = EllipsisAxes()
@@ -36,8 +36,9 @@ class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]
         data_source_node: DataNode,
         eps: float = 1.0e-6,
         name: str = "Normalization Node",
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         graph = Graph()
         self.sub_node = Subtract(backend=backend)
         self.divide_node = Divide(backend=backend)
@@ -58,7 +59,6 @@ class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]
         self._graph.setup(plan=False)
         self.data_source_node: DataNode = data_source_node
         self.backend: type[ComputingBackend[TensorType]] = backend
-
     def reset(self):
         self._state = NodeState.UNINITIALIZED
         self._set_port_values(None, None)

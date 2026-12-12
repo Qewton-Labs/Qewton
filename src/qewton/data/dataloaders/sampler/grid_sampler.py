@@ -1,6 +1,6 @@
 from typing import Callable
 
-from qewton.backends import DEFAULT_DL_BACKEND, ComputingBackend, TensorType
+from qewton.backends import ComputingBackend, TensorType
 from qewton.config.variables import Variable
 from qewton.data.dataloaders.sampler.random_sampler import RandomUniformSampler
 from qewton.geometries.base import Geometry
@@ -38,7 +38,7 @@ class GridSampler(PointSampler[TensorType]):
         normal_name: str | Variable = "normals",
         name: str = "PointSampler",
         state: NodeState = NodeState.FIXED,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ) -> None:
         super().__init__(
             geometry,

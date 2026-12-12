@@ -7,9 +7,9 @@ from qewton.geometries.continuous.base import (
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry, Mesh
 from qewton.config.variables import Variable
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32, Int32
+from qewton.backends.selection import backend_or_in_use
 
 
 class Triangle(ContinuousGeometry[TensorType]):
@@ -25,8 +25,7 @@ class Triangle(ContinuousGeometry[TensorType]):
         corner_2 (TensorType | list[float] | tuple[float, float]):
             The third corner of the triangle.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -35,8 +34,9 @@ class Triangle(ContinuousGeometry[TensorType]):
         origin: TensorType | list[float] | tuple[float, float],
         corner_1: TensorType | list[float] | tuple[float, float],
         corner_2: TensorType | list[float] | tuple[float, float],
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert variable.dim == 2
         super().__init__(variable=variable, backend=backend)
         self.origin = self._to_vector(origin)
@@ -48,7 +48,7 @@ class Triangle(ContinuousGeometry[TensorType]):
         self.corner_1 = self.backend.to(self.corner_1, device=device)
         self.corner_2 = self.backend.to(self.corner_2, device=device)
 
-    def create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
+    def _create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
         origin = self._on(self.origin, device)
         corner_1 = self._on(self.corner_1, device)
         corner_2 = self._on(self.corner_2, device)
@@ -91,12 +91,12 @@ class Triangle(ContinuousGeometry[TensorType]):
         triangles = self.backend.build_tensor(triangles, dtype=Int32, device=device).reshape(-1, 3)  # type: ignore
         return MeshGeometry(
             variable=self.variable,
-            mesh=Mesh(vertices=vertices, cells=triangles, device=device),
+            mesh=Mesh(vertices=vertices, cells=triangles, backend=self.backend, device=device),
             discretization_of=self,
             backend=self.backend,
         )
 
-    def contains(self, points):
+    def _contains(self, points):
         origin = self._on(self.origin, self._device_of(points))
         corner_1 = self._on(self.corner_1, self._device_of(points))
         corner_2 = self._on(self.corner_2, self._device_of(points))
@@ -116,7 +116,7 @@ class Triangle(ContinuousGeometry[TensorType]):
         maxs = self.backend.math.max(corners, axis=0)
         return self.backend.math.concatenate((mins[0:1], maxs[0:1], mins[1:2], maxs[1:2]))
 
-    def sample_random_uniform(self, n_points: int, device: Device = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device = cpu):
         origin = self._on(self.origin, device)
         corner_1 = self._on(self.corner_1, device)
         corner_2 = self._on(self.corner_2, device)
@@ -132,7 +132,7 @@ class Triangle(ContinuousGeometry[TensorType]):
         points = origin + (b[:, None] * dir_1) + (c[:, None] * dir_2)
         return points
 
-    def sample_grid(self, n_points: int, device: Device = cpu):
+    def _sample_grid(self, n_points: int, device: Device = cpu):
         origin = self._on(self.origin, device)
         corner_1 = self._on(self.corner_1, device)
         corner_2 = self._on(self.corner_2, device)
@@ -142,14 +142,15 @@ class Triangle(ContinuousGeometry[TensorType]):
         v = self.backend.math.linspace(0, 1, n_side, device=device)
         uu, vv = self.backend.math.meshgrid(u, v)
         bary = self.backend.math.stack([uu.ravel(), vv.ravel()], axis=-1)
-        mask = bary.sum(axis=1) <= 1
+        mask = self.backend.math.sum(bary, axis=1) <= 1
         bary = bary[mask]
         if len(bary) < n_points:
             # pad with random points if grid too coarse
             extra = n_points - len(bary)
             bary_rand = self.backend.random.uniform((extra, 2), device=device)
-            sum_ge_1 = bary_rand.sum(axis=1) >= 1
-            bary_rand[sum_ge_1] = 1 - bary_rand[sum_ge_1]
+            # points beyond the diagonal mirrored into the triangle
+            sum_ge_1 = (self.backend.math.sum(bary_rand, axis=1) >= 1)[:, None]
+            bary_rand = self.backend.math.where(sum_ge_1, 1 - bary_rand, bary_rand)
             bary = self.backend.math.vstack([bary, bary_rand])
         random_choice = self.backend.random.permutation(len(bary), device=device)
         bary = bary[random_choice[:n_points]]
@@ -194,7 +195,7 @@ class TriangleBoundary(ContinuousBoundaryGeometry):
         super().__init__(geometry)
         self.geometry: Triangle = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         origin = self._on(self.geometry.origin, self._device_of(points))
         corner_1 = self._on(self.geometry.corner_1, self._device_of(points))
         corner_2 = self._on(self.geometry.corner_2, self._device_of(points))
@@ -235,36 +236,31 @@ class TriangleBoundary(ContinuousBoundaryGeometry):
         total = self.backend.math.sum(lengths)
         return edges, lengths, total
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         # sample uniformly along triangle edges proportional to edge length
         edges, lengths, total = self._compute_edge_length(device)
         probs = lengths / total
         choices = self.backend.random.choice(3, shape=(n_points,), p=probs, device=device)
-        points = self.backend.math.zeros((n_points, 2), device=device)
-        for i in range(3):
-            idx = self.backend.math.where(choices == i)[0]
-            if idx.size == 0:
-                continue
-            a, b = edges[i]
-            t = self.backend.random.uniform((len(idx), 1), device=device)
-            points[idx] = a + t * (b - a)
+        starts = self.backend.math.stack([a for a, _ in edges])[choices]
+        ends = self.backend.math.stack([b for _, b in edges])[choices]
+        t = self.backend.random.uniform((n_points, 1), device=device)
+        points = starts + t * (ends - starts)
         if include_normals:
             normals = self.normal(points, device=device)
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         # distribute roughly equally across edges
         edges, lengths, total = self._compute_edge_length(device)
-        counts = self.backend.math.floor(n_points * (lengths / total))
-        counts = self.backend.cast_dtype(counts, Int32)
-        # ensure total count
-        rem = n_points - counts.sum()
-        for i in range(rem):
+        # numbers of points per edge (Python ints), the rest spread over the edges
+        shares = self.backend.to_numpy(self.backend.math.floor(n_points * (lengths / total)))
+        counts = [int(c) for c in shares]
+        for i in range(n_points - sum(counts)):
             counts[i % 3] += 1
         points = []
         for (a, b), c in zip(edges, counts):
@@ -286,7 +282,7 @@ class TriangleBoundary(ContinuousBoundaryGeometry):
             return points, normals
         return points
 
-    def normal(self, points, device: Device = cpu):
+    def _normal(self, points, device: Device = cpu):
         origin = self._on(self.geometry.origin, self._device_of(points))
         corner_1 = self._on(self.geometry.corner_1, self._device_of(points))
         corner_2 = self._on(self.geometry.corner_2, self._device_of(points))
@@ -319,19 +315,20 @@ class TriangleBoundary(ContinuousBoundaryGeometry):
         bary_x, bary_y = self.geometry.solve_barycentric(
             points - origin, dir_1, dir_2
         )
-        out = self.backend.math.zeros_like(points)
         # edge mapping: x==0 -> edge CA (index 2), y==0 -> edge AB (index 0),
         # x+y==1 -> edge BC (index 1)
+        math = self.backend.math
         lower_bound = self.backend.build_tensor(0.0, dtype=Float32)
         upper_bound = self.backend.build_tensor(1.0, dtype=Float32)
-        idx_x0 = self.backend.math.isclose(bary_x, lower_bound)
-        idx_y0 = self.backend.math.isclose(bary_y, lower_bound)
-        idx_sum1 = self.backend.math.isclose(bary_x + bary_y, upper_bound)
-        # Add normals (corners get sum of normals) then normalize
-        out[idx_x0] += normals[2]
-        out[idx_y0] += normals[0]
-        out[idx_sum1] += normals[1]
-        # handle corner cases where multiple conditions true
+        idx_x0 = math.isclose(bary_x, lower_bound)
+        idx_y0 = math.isclose(bary_y, lower_bound)
+        idx_sum1 = math.isclose(bary_x + bary_y, upper_bound)
+        # the normals of the edges a point is on (corners: their sum), normalized
+        out = (
+            math.where(idx_x0[:, None], normals[2], 0.0)
+            + math.where(idx_y0[:, None], normals[0], 0.0)
+            + math.where(idx_sum1[:, None], normals[1], 0.0)
+        )
         norms = self.backend.linalg.norm(out, order=2, axis=1, keepdims=True)
-        norms[norms == 0] = 1.0
+        norms = math.where(norms == 0, 1.0, norms)
         return out / norms

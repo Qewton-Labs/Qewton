@@ -1,10 +1,11 @@
 from typing import Annotated
 
-from qewton.backends import DEFAULT_DL_BACKEND, TensorType
+from qewton.backends import TensorType
 from qewton.backends.base import Backend
 from qewton.graphs.nodes import Node, NodeState
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.axes import EllipsisAxes
+from qewton.backends.selection import backend_or_in_use
 
 
 class Identity(Node[TensorType]):
@@ -27,8 +28,9 @@ class Zeros(Node[TensorType]):
         shape: int | tuple[int, ...],
         name: str | None = None,
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         if isinstance(shape, int):
             shape = (shape,)
         self.shape = shape
@@ -54,8 +56,9 @@ class Ones(Node[TensorType]):
         shape: int | tuple[int, ...],
         name: str | None = None,
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         if isinstance(shape, int):
             shape = (shape,)
         self.shape = shape

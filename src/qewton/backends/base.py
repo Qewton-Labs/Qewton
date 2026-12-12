@@ -1,7 +1,14 @@
 from __future__ import annotations
+import contextlib
+import inspect
 from pathlib import Path
+from collections.abc import Callable
 from typing import Generic, TypeVar, ClassVar, TYPE_CHECKING, Protocol, Any
 
+import numpy as np
+
+from qewton.backends.dtype_table import DTypeTable
+from qewton.backends.unsupported import Unsupported
 from qewton.config import dtypes as qt_dtypes
 from qewton.config.devices import Device, cpu
 from qewton.config.saving.loading import Deserializer
@@ -16,6 +23,9 @@ if TYPE_CHECKING:
     from qewton.backends.nn import NNBackend
     from qewton.backends.linalg import LinAlgBackend
     from qewton.backends.random import RandomBackend
+    from qewton.backends.transfer import TransferBackend
+    from qewton.backends.profile import ProfileBackend
+    from qewton.backends.precision import Float32Precision
 
 
 class ArrayLike(Protocol):
@@ -49,6 +59,9 @@ class ArrayLike(Protocol):
 
 TensorType = TypeVar("TensorType", bound=ArrayLike)
 
+#: The context of a computation that needs none (reentrant, so shared).
+_NOWHERE = contextlib.nullcontext()
+
 
 class Backend(Serializable, Generic[TensorType]):
     """A Container that allows the connection of Qewton to any other library,
@@ -56,9 +69,51 @@ class Backend(Serializable, Generic[TensorType]):
     Pre-defined subclasses require the implementation of certain methods.
 
     All backends are expected to be stateless, and only contain class methods.
+
+    A protocol (e.g. `MathBackend`, declared with `protocol=True`) declares
+    its ops as abstract static methods. A part of a backend implementing a
+    protocol (e.g. `TorchMathBackend`) implements every op or declares it
+    `Unsupported`; otherwise defining the class raises `TypeError`.
     """
 
     default_dtype: ClassVar[type[TensorType]]  # type: ignore
+
+    def __init_subclass__(cls, protocol: bool = False, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if protocol:
+            return
+        missing = sorted(
+            name
+            for name in dir(cls)
+            if getattr(inspect.getattr_static(cls, name), "__isabstractmethod__", False)
+        )
+        if missing:
+            raise TypeError(
+                f"{cls.__name__} must implement or declare Unsupported: {', '.join(missing)}."
+            )
+
+    @classmethod
+    def placed(cls, values: tuple | list) -> contextlib.AbstractContextManager:
+        """The context a computation on `values` runs in so that it runs on
+        their device, as a node call does (`Node.__call__`). Nothing in
+        libraries that compute where their inputs are (NumPy, torch, JAX);
+        TensorFlow places computations on its first GPU unless told
+        otherwise."""
+        return _NOWHERE
+
+    @classmethod
+    def on(cls, device: Device | str) -> contextlib.AbstractContextManager:
+        """The context computations run in so that they run on `device`, as a
+        geometry's do when it samples onto `device`. Nothing in libraries
+        that compute where their inputs are (see :meth:`placed`)."""
+        return _NOWHERE
+
+    @classmethod
+    def unsupported_ops(cls) -> frozenset[str]:
+        """The ops of the protocol this backend part declares `Unsupported`."""
+        return frozenset(
+            name for name in dir(cls) if isinstance(inspect.getattr_static(cls, name), Unsupported)
+        )
 
     @classmethod
     def save(cls, serializer: Serializer) -> None:
@@ -78,40 +133,35 @@ class ComputingBackend(Backend[TensorType]):
     math: ClassVar[type[MathBackend]]
     random: ClassVar[type[RandomBackend]]
     linalg: ClassVar[type[LinAlgBackend]]
+    transfer: ClassVar[type[TransferBackend]]
+    profile: ClassVar[type[ProfileBackend]]
 
-    dtypes: ClassVar[dict]
+    dtypes: ClassVar[DTypeTable]
 
-    def __init_subclass__(cls, **kwargs):
-        super().__init_subclass__(**kwargs)
+    @classmethod
+    def parts(cls) -> dict[str, type[Backend]]:
+        """The parts of this backend by name, each implementing a protocol."""
+        return {
+            "math": cls.math,
+            "random": cls.random,
+            "linalg": cls.linalg,
+            "transfer": cls.transfer,
+            "profile": cls.profile,
+        }
 
-        # check only non abstract classes
-        required_keys = [
-            qt_dtypes.BFloat16,
-            qt_dtypes.Float16,
-            qt_dtypes.Float32,
-            qt_dtypes.Float64,
-            qt_dtypes.Complex32,
-            qt_dtypes.Complex64,
-            qt_dtypes.Complex128,
-            qt_dtypes.UInt8,
-            qt_dtypes.UInt16,
-            qt_dtypes.UInt32,
-            qt_dtypes.UInt64,
-            qt_dtypes.Int8,
-            qt_dtypes.Int16,
-            qt_dtypes.Int32,
-            qt_dtypes.Int64,
-            qt_dtypes.Number,
-            qt_dtypes.Bool,
-        ]
+    @staticmethod
+    def constant(x: TensorType) -> TensorType:
+        """`x` as a value derivatives do not follow, holding no record of
+        the derivatives it was computed with; this backend computes none,
+        so `x` itself."""
+        return x
 
-        if not hasattr(cls, "dtypes") or not isinstance(cls.dtypes, dict):
-            raise TypeError(f"Backend {cls.__name__} requires a 'dtypes' dictionary.")
-
-        missing = [str(k) for k in required_keys if k not in cls.dtypes]
-        if missing:
-            raise KeyError(f"In {cls.__name__}.dtypes the following keys are missing:\
-                    {', '.join(missing)}")
+    @classmethod
+    def unsupported_ops(cls) -> frozenset[str]:
+        """The ops its parts declare `Unsupported`, as `"part.op"`."""
+        return frozenset(
+            f"{name}.{op}" for name, part in cls.parts().items() for op in part.unsupported_ops()
+        )
 
     @classmethod
     def build_tensor(
@@ -143,6 +193,86 @@ class ComputingBackend(Backend[TensorType]):
         raise NotImplementedError(
             "The moving to a different device is backend dependent."
         )
+
+    @classmethod
+    def apply_float32_precision(cls, precision: "Float32Precision") -> None:
+        """Sets the library to compute float32 matrix products and
+        convolutions in `precision` (process-wide); called through
+        :func:`~qewton.backends.set_float32_precision`."""
+        raise NotImplementedError("The float32 precision is backend dependent.")
+
+    @classmethod
+    def apply_determinism(cls, deterministic: bool) -> None:
+        """Sets the library to compute deterministically or not
+        (process-wide); called through
+        :func:`~qewton.backends.set_deterministic`."""
+        raise NotImplementedError("Deterministic computing is backend dependent.")
+
+    @classmethod
+    def compile(
+        cls, function: Callable[[list], list], differentiated: bool
+    ) -> Callable[[list], list]:
+        """`function` (from a list of tensors to a list of tensors, without
+        effects) as the backend runs it best: compiled where the backend
+        compiles it, else unchanged. Called once per function; the result
+        may be called with inputs of other shapes.
+
+        Args:
+            function: The function, e.g. a region of a plan.
+            differentiated: Whether its outputs are differentiated with
+                respect to its inputs inside the run, so that training
+                differentiates these derivatives again.
+        """
+        raise NotImplementedError("Compiling is backend dependent.")
+
+    @classmethod
+    def numpy_call(cls, f: Callable, args: tuple | list, results: tuple | list) -> tuple:
+        """`f` called on NumPy arrays of `args`, also inside compiled and
+        differentiated code; its outputs as values on the device of the
+        first argument.
+
+        Args:
+            f: Takes NumPy arrays, returns a tuple of arrays (e.g. NumPy,
+                SciPy, FEM packages).
+            args: The values passed as arrays.
+            results: `(shape, dtype)` of every output, a Qewton dtype;
+                outputs are converted to it.
+
+        Raises:
+            ValueError: If an output of `f` has another shape.
+
+        Not differentiable: differentiating through it raises; give `f`
+        a rule with `grad.custom_vjp` (see `NumPyNode`).
+        """
+        return cls._numpy_call(f, args, results)
+
+    @classmethod
+    def _numpy_call(cls, f: Callable, args: tuple | list, results: tuple | list) -> tuple:
+        """`numpy_call` on concrete values, for backends running eagerly."""
+        device = cls.device_of(args[0]) if args else cpu
+        outputs = checked_outputs(f(*[cls.to_numpy(arg) for arg in args]), results)
+        return tuple(cls.build_tensor(output, dtype, device) for output, (_, dtype) in zip(outputs, results))
+
+    @classmethod
+    def dtype_of(cls, data) -> Any:
+        """The Qewton dtype (e.g. `Float32`) of `data`.
+
+        Raises:
+            ValueError: If the dtype of `data` has no Qewton dtype.
+        """
+        return cls.dtypes.qewton(data.dtype)
+
+    @classmethod
+    def device_of(cls, data) -> Device:
+        """The device `data` lives on.
+
+        Args:
+            data (TensorType): A tensor of this backend.
+
+        Returns:
+            Device: `cpu` or `cuda(i)`.
+        """
+        raise NotImplementedError("The device of data is backend dependent.")
 
     @classmethod
     def move_to_same_device(cls, data, reference) -> TensorType:
@@ -229,25 +359,18 @@ class DeepLearningBackend(ComputingBackend[TensorType]):
     nn: ClassVar[type[NNBackend]]
     param: ClassVar[type[ParameterBackend]]
 
-    dtypes = {
-        qt_dtypes.BFloat16: None,
-        qt_dtypes.Float16: None,
-        qt_dtypes.Float32: None,
-        qt_dtypes.Float64: None,
-        qt_dtypes.Complex32: None,
-        qt_dtypes.Complex64: None,
-        qt_dtypes.Complex128: None,
-        qt_dtypes.UInt8: None,
-        qt_dtypes.UInt16: None,
-        qt_dtypes.UInt32: None,
-        qt_dtypes.UInt64: None,
-        qt_dtypes.Int8: None,
-        qt_dtypes.Int16: None,
-        qt_dtypes.Int32: None,
-        qt_dtypes.Int64: None,
-        qt_dtypes.Number: None,
-        qt_dtypes.Bool: None,
-    }
+    @classmethod
+    def parts(cls) -> dict[str, type[Backend]]:
+        return super().parts() | {"nn": cls.nn, "grad": cls.grad, "param": cls.param, "optim": cls.optim}
+
+    @classmethod
+    def constant(cls, x: TensorType) -> TensorType:
+        return cls.grad.constant(x)
+
+    @classmethod
+    def numpy_call(cls, f: Callable, args: tuple | list, results: tuple | list) -> tuple:
+        call = lambda *values: cls._numpy_call(f, values, results)  # noqa: E731
+        return cls.grad.custom_vjp(call, _not_differentiable)(*args)
 
     @classmethod
     def from_numpy(cls, data, dtype=qt_dtypes.Float32):
@@ -268,3 +391,47 @@ class DeepLearningBackend(ComputingBackend[TensorType]):
         raise NotImplementedError(
             "The get_device method must be implemented by subclasses of Backend."
         )
+
+    @classmethod
+    def available_devices(cls) -> list[Device]:
+        """The devices this backend can compute on, the CPU first, e.g. to
+        choose a GPU if there is one::
+
+            device = qewton.cuda(0) if qewton.cuda(0) in backend.available_devices() else qewton.cpu
+        """
+        raise NotImplementedError("The available devices are backend dependent.")
+
+
+def save_array(array: np.ndarray, path: str | Path) -> None:
+    """Saves `array` as `.npz` with the name of its dtype; dtypes NumPy
+    does not know (bfloat16) are stored as their bits."""
+    bits = array if array.dtype.isbuiltin else array.view(f"u{array.dtype.itemsize}")
+    np.savez(Path(path).with_suffix(".npz"), data=bits, dtype=str(array.dtype))
+
+
+def load_array(path: str | Path, numpy_dtype: Callable[[str], Any]) -> np.ndarray:
+    """The array saved by `save_array`, in the dtype `numpy_dtype` gives
+    for the saved name."""
+    with np.load(Path(path).with_suffix(".npz")) as stored:
+        dtype = numpy_dtype(str(stored["dtype"]))
+        array = stored["data"]
+    return array if array.dtype == dtype else array.view(dtype)
+
+
+def checked_outputs(outputs: Any, results: tuple | list) -> tuple:
+    """The outputs of a function of `numpy_call` as a tuple, checked
+    against `results`."""
+    outputs = tuple(np.asarray(output) for output in outputs)
+    if len(outputs) != len(results):
+        raise ValueError(f"The function returned {len(outputs)} outputs, `results` declares {len(results)}.")
+    for i, (output, (shape, _)) in enumerate(zip(outputs, results)):
+        if tuple(output.shape) != tuple(shape):
+            raise ValueError(f"Output {i} of the function has shape {output.shape}, `results` declares {tuple(shape)}.")
+    return outputs
+
+
+def _not_differentiable(inputs, outputs, cotangents):
+    raise ValueError(
+        "A function called with `numpy_call` has no derivative; give it a rule with "
+        "`grad.custom_vjp` (e.g. `NumPyNode.compute_vjp`)."
+    )

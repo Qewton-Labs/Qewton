@@ -9,32 +9,18 @@ try:
 except ImportError:
     HAS_TORCH = False
 
-try:
-    import tensorflow as tf
-    from qewton.backends.tensorflow.base import TensorflowBackend
-
-    HAS_TF = True
-except ImportError:
-    HAS_TF = False
-
 from qewton.algorithms.building_blocks.activation_functions import ReLU, Tanh
+from qewton.backends import resolve_backend
 from qewton.algorithms.dl_models.fcn import FCN, DeepRitzNet
 from qewton.algorithms.dl_models.harmonic_fcn import HarmonicEmbedding, HarmonicFCN
 from qewton.backends.base import ComputingBackend, DeepLearningBackend
 from qewton.backends.numpy.base import NumPyBackend
 from qewton.config.variables import Variable
+from backend_registry import DL_BACKENDS
 
 
-def all_subclasses(cls):
-    """Recursively get all subclasses of a class."""
-    result = []
-    for sub_cls in cls.__subclasses__():
-        result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-DL_BACKENDS = all_subclasses(DeepLearningBackend)
 COMPUTING_BACKENDS = [NumPyBackend, *DL_BACKENDS]
 
 
@@ -45,13 +31,7 @@ def build_input(backend: type[ComputingBackend], data):
 
 
 def to_numpy(tensor):
-    if isinstance(tensor, np.ndarray):
-        return tensor
-    if HAS_TORCH and isinstance(tensor, torch.Tensor):
-        return tensor.detach().cpu().numpy()
-    if HAS_TF and isinstance(tensor, tf.Tensor):
-        return tensor.numpy()
-    raise TypeError(f"Unsupported tensor type: {type(tensor)}")
+    return np.asarray(resolve_backend(tensor).to_numpy(tensor))
 
 
 class TestFCNInitialization:

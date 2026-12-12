@@ -10,12 +10,13 @@ from qewton.algorithms.building_blocks.array_operations import (
 from qewton.algorithms.building_blocks.creation import Identity
 from qewton.config.axes import AxesDim, BatchAxes, EllipsisAxes, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration as DC
-from qewton.backends import DEFAULT_DL_BACKEND, DeepLearningBackend, TensorType
+from qewton.backends import DeepLearningBackend, TensorType
 from qewton.graphs.nodes import NodeState
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import Graph
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.config.variables import Variable
+from qewton.backends.selection import backend_or_in_use
 
 
 class DefaultMerger(GraphNode[TensorType]):
@@ -52,7 +53,7 @@ class DefaultMerger(GraphNode[TensorType]):
               multiplied with all trunk net outputs.
             Defaults to "split".
         backend (type[DeepLearningBackend[TensorType]]): The deep learning backend to use
-            for the merger node. Defaults to DEFAULT_DL_BACKEND.
+            for the merger node. Defaults to the backend in use.
     """
 
     MERGE_TYPES = Literal["split", "split_branch", "split_trunk"]
@@ -62,10 +63,11 @@ class DefaultMerger(GraphNode[TensorType]):
         output_dim: int | Variable | HyperParameter,
         intermediate_neurons: int | HyperParameter,
         output_strategy: MERGE_TYPES = "split",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
         name: str = "DefaultMerger",
         **kwargs,
     ):
+        backend = backend_or_in_use(backend)
         self.output_dim = HyperParameter.from_value(
             output_dim if isinstance(output_dim, (int, HyperParameter)) else output_dim.dim,
             "Output dim",

@@ -1,15 +1,19 @@
 from __future__ import annotations
+
+import os
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
-import time
-import os
 
-from qewton.optim.trainer.optimizers.optimizers import Optimizer
-from qewton.optim.trainer.optimizers.schedulers import LR_Scheduler
+from qewton.backends import resolve_backend
+from qewton.backends.profile import Component, Scope
 from qewton.constraints.base import ConstraintObjective
 from qewton.optim.base import EvaluationPhase
-
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
+from qewton.optim.trainer.optimizers.optimizers import Optimizer
+from qewton.optim.trainer.optimizers.schedulers import LR_Scheduler
+from qewton.optim.trainer.training_step import TrainingStep
 
 
 @dataclass
@@ -48,7 +52,6 @@ class TrainerState:
         self.current_optimization_phase: OptimizationPhase
         self.iteration: int = 0
 
-        self.total_train_loss: float = 0.0
         self.losses: dict[EvaluationPhase, dict[str, float | None]] = {}
         for eval_phase in EvaluationPhase:
             self.losses[eval_phase] = {}
@@ -67,6 +70,15 @@ class TrainerState:
         self.total_train_time = 0.0
         self.start_time = 0.0
         self.termination_reason = ""
+
+    @property
+    def total_train_loss(self) -> float:
+        """The sum of the training losses of the last step, as Python float.
+        The losses stay on the device during training; reading this waits
+        for the step to finish, so read it only where needed (e.g. at a log
+        interval)."""
+        losses = [loss for loss in self.losses[EvaluationPhase.TRAIN].values() if loss is not None]
+        return _as_float(sum(losses)) if losses else 0.0
 
     def start_training_timer(self):
         """Start the training duration timer."""
@@ -113,9 +125,7 @@ class TrainerState:
         for phase_name, phase_loss in data_dict.items():
             new_dict[phase_name] = {}
             for key, loss in phase_loss.items():
-                new_dict[phase_name][key] = loss
-                if hasattr(loss, "detach"):
-                    new_dict[phase_name][key] = loss.detach().cpu().item()  # type: ignore
+                new_dict[phase_name][key] = _as_float(loss)
         return new_dict
 
     def clear_data_dict(self):
@@ -193,11 +203,9 @@ class OptimizationPhase:
         self.max_iterations = HyperParameter.from_value(max_iterations, "Max Iterations")
         self.optimizer_args = optimizer_args if optimizer_args is not None else {}
         self.lr_scheduler = lr_scheduler
-
-        # Find correct function for the optimizer type
-        self.setup_fn: Callable = optimizer.backend.optim.setup_optimizer
-        self.step_fn: Callable = optimizer.backend.optim.do_optimization_step
-        self.cleanup_fn: Callable = optimizer.backend.optim._cleanup
+        #: The parameters it optimizes, set when the phase starts.
+        self.parameters: _TrainableParameterBase | None = None
+        self.state_nodes: list = []
 
     def get_hyperparameter(self) -> set[HyperParameter]:
         """Return the set of HyperParameter instances referenced by this phase.
@@ -227,30 +235,82 @@ class OptimizationPhase:
                 self._scan_for_hyperparameter(value.values(), hp_set)
 
     def setup_optimizer(self, trainer):
-        """Build and initialize the backend optimizer object for this phase.
+        """Build the backend optimizer object for this phase and the step
+        function of the backend from it and the trainer's training step
+        (see :meth:`~qewton.backends.optim.OptimBackend.step_function`).
 
         Args:
             trainer (Trainer): Trainer instance used to configure the optimizer.
         """
-        self.optimizer_obj = self.setup_fn(self, trainer)
+        self.parameters = trainer.trainable_parameters
+        self.state_nodes = trainer.state_nodes
+        self.optimizer_obj = self.optimizer(
+            self.parameters.values(), self.lr.value, **self.optimizer_args
+        )
         if self.lr_scheduler is not None:
             self.lr_scheduler_obj = self.lr_scheduler.build_scheduler(self.optimizer_obj)
+        self._earlier_compilations = 0
+        self._make_step_function(trainer.training_step)
+
+    def _make_step_function(self, training_step: TrainingStep) -> None:
+        """The backend's step function of `training_step` (compiled at its
+        first call), for its current layout."""
+        self.step_function = self.optimizer.backend.optim.step_function(
+            self.optimizer_obj, training_step.losses, training_step.compiled
+        )
+        self._layout = training_step.layout
+
+    @property
+    def compilations(self) -> int:
+        """How often the steps of this phase were compiled since its
+        optimizer was set up (see
+        :attr:`~qewton.backends.optim.StepFunction.compilations`), e.g. to
+        tell the steps that compiled from the others."""
+        return self._earlier_compilations + self.step_function.compilations
 
     def do_optimization_step(
-        self, eval_function: Callable, step_idx: int, train_state: TrainerState
+        self, training_step: TrainingStep, step_idx: int, train_state: TrainerState
     ):
-        """Execute one optimization step using the backend-specific step function.
+        """Execute one optimization step: the backend's step function gets
+        the run inputs of `training_step` and differentiates its losses as a
+        function of the parameter values; the values after the step become
+        the nodes' parameters, the states after it those of the StateNodes,
+        and the losses those of the training phase in `train_state`.
 
         Args:
-            eval_function (Callable): Function invoked to compute losses.
+            training_step (TrainingStep): The losses of the step.
             step_idx (int): Index of the current step in this phase.
             train_state (TrainerState): Shared training state.
         """
-        self.step_fn(self, eval_function, step_idx, train_state)
-        # TODO: Maybe only lr step after one epoch?
+        scope = self.optimizer.backend.profile.scope
+        with scope(Scope(Component.RUN_INPUTS)):
+            inputs = training_step.inputs(train_state.iteration, step_idx, train_state)
+        if training_step.layout != self._layout:  # e.g. a sampler serves a cache now
+            self._earlier_compilations += self.step_function.compilations
+            self._make_step_function(training_step)
+        with scope(Scope(Component.STEP)):
+            losses, values, states = self.step_function(
+                self.parameters.values(), [node.value for node in self.state_nodes], inputs
+            )
+        with scope(Scope(Component.FINISH)):
+            self.parameters.assign(values)
+            for node, state in zip(self.state_nodes, states):
+                node.assign(state)
+            training_step.finish()
+            # the losses stay on the device; they become floats where read
+            train_state.losses[EvaluationPhase.TRAIN].update(losses)
         if self.lr_scheduler is not None:
-            self.lr_scheduler_obj.step()
+            with scope(Scope(Component.SCHEDULER)):
+                self.optimizer.backend.optim.scheduler_step(self.lr_scheduler_obj)
 
-    def cleanup(self):
-        """Perform backend-specific cleanup after the optimization phase ends."""
-        return self.cleanup_fn
+    def cleanup_function(self) -> Callable[[], None]:
+        """The function releasing the memory the backend keeps after this
+        phase."""
+        return self.optimizer.backend.optim.cleanup
+
+
+def _as_float(loss):
+    """A loss as Python float (None stays None)."""
+    if loss is None or isinstance(loss, (int, float)):
+        return loss
+    return float(resolve_backend(loss).to_numpy(loss))

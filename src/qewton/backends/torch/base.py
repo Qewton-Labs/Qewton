@@ -1,28 +1,31 @@
+import importlib.util
+import os
+import sys
+import warnings
 from pathlib import Path
 import torch
 
+# Triton (loaded by torch for compiling, e.g. when the first optimizer is
+# created) and TensorFlow both carry LLVM; Triton's native library binds to
+# TensorFlow's copy if that was loaded first, and the process crashes. Its
+# native library is loaded with its own symbols first (RTLD_DEEPBIND), in
+# any import order.
+if "triton" not in sys.modules and importlib.util.find_spec("triton") is not None:
+    _flags = sys.getdlopenflags()
+    sys.setdlopenflags(_flags | os.RTLD_DEEPBIND)
+    try:
+        import triton._C.libtriton  # noqa: F401
+    finally:
+        sys.setdlopenflags(_flags)
+    import triton  # noqa: F401
+
 from qewton.backends.torch.device import get_torch_device
-from qewton.config.devices import Device, cpu
-from qewton.config.dtypes import (
-    BFloat16,
-    Bool,
-    Complex128,
-    Complex32,
-    Complex64,
-    Float16,
-    Float32,
-    Float64,
-    Int16,
-    Int32,
-    Int64,
-    Int8,
-    Number,
-    UInt16,
-    UInt32,
-    UInt64,
-    UInt8,
-)
+from qewton.config.devices import Device, cpu, cuda
+from qewton.backends.torch.dtypes import DTYPES
+from qewton.config.dtypes import Float32
 from qewton.backends.base import DeepLearningBackend
+from qewton.backends.precision import Float32Precision
+from qewton.backends.selection import register_backend
 from qewton.backends.torch.grad import TorchGradBackend
 from qewton.backends.torch.nn import TorchNNBackend
 from qewton.backends.torch.optim import TorchOptimBackend
@@ -30,6 +33,8 @@ from qewton.backends.torch.linalg import TorchLinAlgBackend
 from qewton.backends.torch.param import TorchParameterBackend
 from qewton.backends.torch.math import TorchMathBackend
 from qewton.backends.torch.random import TorchRandomBackend
+from qewton.backends.torch.transfer import TorchTransferBackend
+from qewton.backends.torch.profile import TorchProfileBackend
 
 
 class TorchBackend(DeepLearningBackend[torch.Tensor]):
@@ -44,28 +49,12 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
     linalg = TorchLinAlgBackend
     param = TorchParameterBackend
     random = TorchRandomBackend
+    transfer = TorchTransferBackend
+    profile = TorchProfileBackend
 
     default_dtype = torch.Tensor
 
-    dtypes = {
-        BFloat16: torch.bfloat16,
-        Float16: torch.float16,
-        Float32: torch.float32,
-        Float64: torch.float64,
-        Complex32: torch.complex32,
-        Complex64: torch.complex64,
-        Complex128: torch.complex128,
-        UInt8: torch.uint8,
-        UInt16: torch.uint16,
-        UInt32: torch.uint32,
-        UInt64: torch.uint64,
-        Int8: torch.int8,
-        Int16: torch.int16,
-        Int32: torch.int32,
-        Int64: torch.int64,
-        Number: None,
-        Bool: torch.bool,
-    }
+    dtypes = DTYPES
 
     @classmethod
     def to(cls, data: torch.Tensor, device):
@@ -73,32 +62,86 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
 
     @classmethod
     def move_to_same_device(cls, data, reference) -> torch.Tensor:
-        if hasattr(reference, "device"):
-            device = reference.device
-            return data.to(device)
+        if isinstance(reference, torch.Tensor):
+            return data.to(reference.device)
         return data
 
     @classmethod
     def from_numpy(cls, data, dtype=Float32):
-        converted_type = cls.dtypes.get(dtype, dtype)
-        return torch.from_numpy(data).to(converted_type)
+        return torch.from_numpy(data).to(DTYPES.native(dtype))
 
     @classmethod
     def get_device(cls, device: Device):
         return get_torch_device(device)
 
     @classmethod
+    def available_devices(cls) -> list[Device]:
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+        return [cpu, *(cuda(i) for i in range(count))]
+
+    @classmethod
+    def apply_float32_precision(cls, precision: Float32Precision) -> None:
+        tf32 = precision is Float32Precision.TF32
+        torch.backends.cuda.matmul.allow_tf32 = tf32
+        torch.backends.cudnn.allow_tf32 = tf32
+
+    #: The cuBLAS workspace setting deterministic matrix products need.
+    _CUBLAS_WORKSPACES = (":4096:8", ":16:8")
+
+    @classmethod
+    def apply_determinism(cls, deterministic: bool) -> None:
+        """`torch.use_deterministic_algorithms` and deterministic cuDNN;
+        cuBLAS needs `CUBLAS_WORKSPACE_CONFIG` before CUDA starts."""
+        if deterministic and os.environ.get("CUBLAS_WORKSPACE_CONFIG") not in cls._CUBLAS_WORKSPACES:
+            if torch.cuda.is_initialized():
+                warnings.warn(
+                    "Deterministic computing was switched on after CUDA started; cuBLAS may "
+                    "still compute non-deterministically. Call set_deterministic before the "
+                    "first computation on the GPU, or set CUBLAS_WORKSPACE_CONFIG=:4096:8.",
+                    stacklevel=3,
+                )
+            os.environ["CUBLAS_WORKSPACE_CONFIG"] = cls._CUBLAS_WORKSPACES[0]
+        torch.use_deterministic_algorithms(deterministic)
+        torch.backends.cudnn.deterministic = deterministic
+
+    @classmethod
+    @torch.compiler.disable
+    def _numpy_call(cls, f, args, results) -> tuple:
+        """Eager, also inside `torch.compile`, which leaves the call out of
+        the compiled graph instead of translating NumPy code into torch."""
+        return super()._numpy_call(f, args, results)
+
+    @classmethod
+    def compile(cls, function, differentiated):
+        """`torch.compile` of `function`, unless it is differentiated:
+        torch 2.12 cannot differentiate compiled functions twice (derivatives
+        on values in training) nor compile the `torch.func` modes. A function
+        Inductor cannot compile (e.g. with complex values) runs eagerly, with
+        a warning."""
+        if differentiated:
+            return function
+        return _CompiledOrEager(function)
+
+    @classmethod
+    def device_of(cls, data: torch.Tensor) -> Device:
+        if data.device.type == "cuda":
+            return cuda(data.device.index)
+        if data.device.type == "cpu":
+            return cpu
+        raise ValueError(f"TorchBackend does not support the device {data.device}.")
+
+    @classmethod
     def build_tensor(
         cls, data, dtype=Float32, device: Device | str = cpu
     ) -> torch.Tensor:
-        converted_type = cls.dtypes.get(dtype, dtype)
+        converted_type = DTYPES.native(dtype)
         if isinstance(data, torch.Tensor):
             return data.to(dtype=converted_type)
-        return torch.as_tensor(data, dtype=converted_type, device=cls.get_device(device))
+        return torch.tensor(data, dtype=converted_type, device=cls.get_device(device))
 
     @classmethod
     def cast_dtype(cls, data: torch.Tensor, dtype):
-        return data.type(cls.dtypes.get(dtype, dtype))
+        return data.type(DTYPES.native(dtype))
 
     @classmethod
     def to_numpy(cls, data: torch.Tensor):
@@ -106,18 +149,46 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
 
     @classmethod
     def save_data(cls, data, path: str | Path):
-        path = Path(path)
-        if path.suffix != ".pt":
-            path = path.with_suffix(".pt")
-        return torch.save(data, path)
+        return torch.save(data, Path(path).with_suffix(".pt"))
 
     @classmethod
     def load_data(cls, path: str | Path):
-        path = Path(path)
-        if path.suffix != ".pt":
-            path = path.with_suffix(".pt")
-        return torch.load(path, weights_only=True)
+        return torch.load(Path(path).with_suffix(".pt"), weights_only=True)
 
     @classmethod
     def memory_consumption(cls, data) -> int:
         return data.element_size() * data.numel()
+
+
+class _CompiledOrEager:
+    """A function run through `torch.compile`, eagerly from the first time
+    the compiler fails on it.
+
+    torch keeps at most `recompile_limit` compiled variants (shapes, closure
+    values) per Python function, and the functions compiled here usually
+    share one (e.g. the regions of a plan differ only in their closure); so
+    every compiled function adds torch's default budget to the limits."""
+
+    VARIANTS = 8
+
+    def __init__(self, function):
+        torch._dynamo.config.recompile_limit += self.VARIANTS
+        torch._dynamo.config.accumulated_recompile_limit += self.VARIANTS
+        self._eager = function
+        self._function = torch.compile(function)
+
+    def __call__(self, inputs: list) -> list:
+        try:
+            return self._function(inputs)
+        except torch._dynamo.exc.BackendCompilerFailed as error:
+            if self._function is self._eager:
+                raise
+            warnings.warn(
+                f"torch.compile cannot compile a region of the graph, it runs eagerly: {error}",
+                stacklevel=2,
+            )
+            self._function = self._eager
+            return self._eager(inputs)
+
+
+register_backend(TorchBackend)

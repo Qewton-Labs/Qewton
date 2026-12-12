@@ -2,10 +2,11 @@
 
 from typing import Annotated
 
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.graphs.nodes import Node
+from qewton.backends.selection import backend_or_in_use
 
 
 class GridEmbeddingND(Node[TensorType]):
@@ -27,7 +28,7 @@ class GridEmbeddingND(Node[TensorType]):
             cube, `((0, 1),) * dim`.
         name (str, optional): Name of the node. Defaults to "grid_embedding".
         backend (type[Backend[TensorType]], optional): The backend used for the
-            computations. Defaults to DEFAULT_DL_BACKEND.
+            computations. Defaults to the backend in use.
 
     Raises:
         ValueError: If `grid_boundaries` does not have one entry per dimension, or if
@@ -40,8 +41,9 @@ class GridEmbeddingND(Node[TensorType]):
         dim: int = 2,
         grid_boundaries: tuple[tuple[float, float], ...] | None = None,
         name: str = "grid_embedding",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         if grid_boundaries is None:
             grid_boundaries = ((0, 1),) * dim
         if len(grid_boundaries) != dim:
@@ -56,12 +58,8 @@ class GridEmbeddingND(Node[TensorType]):
         self.batch_axes = BatchAxes(AxesDim(None))
         self.geo_axes = GeometryAxes(shape=tuple(AxesDim(None) for _ in range(dim)))
         super().__init__(name, backend=backend)
-        self.backend: type[Backend[TensorType]] = backend
-
         # the grid only depends on the boundaries and on the spatial shape, dtype and
         # device of the input
-        self._grid_key = None
-        self._grid = None
 
     @property
     def out_channels(self) -> int:
@@ -109,7 +107,9 @@ class GridEmbeddingND(Node[TensorType]):
         return self.backend.math.concatenate([data, *grids], axis=1)
 
     def _get_grids(self, data: TensorType) -> list[TensorType]:
-        """Returns the coordinates of the grid of the input, computing them only once.
+        """Returns the coordinates of the grid of the input. They are computed
+        in every run, not kept: in a compiled run they are values of the
+        traced function.
 
         Args:
             data (TensorType): Input of shape `(batch, in_channels, x_1, ..., x_dim)`.
@@ -118,21 +118,14 @@ class GridEmbeddingND(Node[TensorType]):
             list[TensorType]: For every dimension the coordinates, with the shape
                 `(1, 1, x_1, ..., x_dim)`.
         """
-        spatial_shape = tuple(data.shape[2:])
-        boundaries = tuple(tuple(bounds) for bounds in self.grid_boundaries)
-        key = (boundaries, spatial_shape, data.dtype, data.device)
-        if key != self._grid_key:
-            math = self.backend.math
-            coordinates = []
-            for resolution, (start, stop) in zip(spatial_shape, self.grid_boundaries):
-                axis_coordinates = math.linspace(
-                    start, stop, resolution + 1, dtype=data.dtype, device=data.device
-                )
-                # the right boundary is excluded
-                coordinates.append(axis_coordinates[:-1])
-            self._grid = [
-                math.expand_dims(math.expand_dims(grid, 0), 0)
-                for grid in math.meshgrid(*coordinates, indexing="ij")
-            ]
-            self._grid_key = key
-        return self._grid
+        math = self.backend.math
+        dtype, device = self.backend.dtype_of(data), self.backend.device_of(data)
+        coordinates = []
+        for resolution, (start, stop) in zip(data.shape[2:], self.grid_boundaries):
+            axis_coordinates = math.linspace(start, stop, resolution + 1, dtype=dtype, device=device)
+            # the right boundary is excluded
+            coordinates.append(axis_coordinates[:-1])
+        return [
+            math.expand_dims(math.expand_dims(grid, 0), 0)
+            for grid in math.meshgrid(*coordinates, indexing="ij")
+        ]

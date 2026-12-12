@@ -2,6 +2,7 @@ from typing import Callable
 
 from qewton.backends.base import Backend, TensorType
 from qewton.config.data_configurations import DataConfiguration
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import Node, OutputPort
 
 
@@ -32,8 +33,16 @@ class FunctionWrappingNode(Node):
         name (str, optional): The name of this node. Defaults to the
             function's `__name__`.
         backend (type[Backend[TensorType]], optional): The backend type
-            for tensor operations. Defaults to Backend.
+            for tensor operations. Defaults to Backend, not the backend in
+            use: the wrapped code may compute with any backend and dtype,
+            so ports without a dtype in their type hint take any dtype (a
+            concrete backend gives them its default dtype).
+
+    The wrapped code is opaque to Qewton, so the node has no properties
+    (it is neither `TRACEABLE` nor `REPLAYABLE`).
     """
+
+    properties: frozenset[NodeProperty] = frozenset()
 
     def __init__(
         self,

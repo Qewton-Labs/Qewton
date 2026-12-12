@@ -1,140 +1,95 @@
-import torch
-from qewton.backends.grad import GradBackend
+from collections.abc import Callable
+from typing import Any
 
-# TODO: Try to use torch.func to improve gradients,
-#       or also just vmap for speed up of the loops
+import torch
+
+from qewton.backends.grad import DifferentiationMode, GradBackend
 
 
 class TorchGradBackend(GradBackend[torch.Tensor]):
-    """Torch implementations of differential operators."""
+    """Differentiation in PyTorch.
+
+    Reverse mode uses autograd on the values at hand, so nothing is computed
+    again; forward mode and reverse mode on functions without values at hand
+    use `torch.func`, which evaluates the function again.
+    """
 
     @staticmethod
-    def gradient_tracking(inp):
-        inp.requires_grad = True
-        return inp
+    def vjp(f: Callable, x: torch.Tensor, u: Any = None, has_aux: bool = False) -> tuple:
+        if u is not None:
+            return (u, lambda cotangent: _autograd(u, x, cotangent), *((None,) if has_aux else ()))
+        u, pullback, *aux = torch.func.vjp(f, x, has_aux=has_aux)
+        return (u, lambda cotangent: pullback(cotangent)[0], *aux)
 
     @staticmethod
-    def gradient(u, x):
-        return torch.autograd.grad(u.sum(), x, create_graph=True)[0]
+    def jvp(f: Callable, x: torch.Tensor, tangent: torch.Tensor, has_aux: bool = False) -> tuple:
+        return torch.func.jvp(f, (x,), (tangent,), has_aux=has_aux)
 
     @staticmethod
-    def laplacian(u, x):
-        laplacian = torch.zeros((*u.shape[:-1], 1), device=u.device)
-
-        # Compute first derivative
-        grad = torch.autograd.grad(u.sum(), x, create_graph=True)[0]
-
-        # If linear w.r.t. x, gradient has no grad_fn, return zeros
-        if grad.grad_fn is None:
-            return laplacian
-
-        # Sum second derivatives
-        for i in range(x.shape[-1]):
-            d2u = torch.autograd.grad(grad.narrow(-1, i, 1).sum(), x, create_graph=True)[
-                0
-            ]
-            laplacian += d2u.narrow(-1, i, 1)
-
-        return laplacian
+    def custom_vjp(f: Callable, vjp: Callable) -> Callable:
+        return lambda *inputs: _WithRule.apply(f, vjp, *inputs)
 
     @staticmethod
-    def normal_derivative(u, normals, x):
-        # Compute gradient
-        grad = torch.autograd.grad(u.sum(), x, create_graph=True)[0]
-
-        # Compute normal derivative as gradient · normals
-        normal_deriv = (grad * normals).sum(dim=-1, keepdim=True)
-
-        return normal_deriv
+    def track(x: torch.Tensor) -> torch.Tensor:
+        """`x` itself if autograd follows it already, else a new leaf
+        sharing its memory (`x` stays unchanged)."""
+        if not x.requires_grad:
+            return x.detach().requires_grad_(True)
+        return x
 
     @staticmethod
-    def divergence(u, x):
-        divergence = torch.zeros((*x.shape[:-1], 1), device=u.device)
-
-        # For each component of the output, compute du_i/dx_i and sum
-        for i in range(u.shape[-1]):
-            du_i = torch.autograd.grad(u.narrow(-1, i, 1).sum(), x, create_graph=True)[0]
-            divergence += du_i.narrow(-1, i, 1)
-
-        return divergence
+    def constant(x: torch.Tensor) -> torch.Tensor:
+        return x.detach()
 
     @staticmethod
-    def jacobian(u, x):
-        jac_rows = []
-
-        # For each output dimension, compute derivatives w.r.t. all input dimensions
-        for i in range(u.shape[-1]):
-            du_i = torch.autograd.grad(u[..., i].sum(), x, create_graph=True)[0]
-            jac_rows.append(du_i)
-
-        # Stack to form jacobian matrix (batch, output_dim, input_dim)
-        return torch.stack(jac_rows, dim=-2)
+    def replays(mode: DifferentiationMode) -> bool:
+        return mode in (DifferentiationMode.FORWARD, DifferentiationMode.FORWARD_OVER_REVERSE)
 
     @staticmethod
-    def partial(u, x):
-        # Compute partial derivative
-        if u.grad_fn is None:
-            return torch.zeros_like(x)
+    def auto_mode(order: int, x_size: int | None, u_size: int | None) -> DifferentiationMode:
+        # Reverse mode on the values computes nothing again; in eager torch
+        # it is faster than forward mode, which evaluates the path again.
+        return DifferentiationMode.REVERSE if order == 1 else DifferentiationMode.REVERSE_OVER_REVERSE
 
-        return torch.autograd.grad(u.sum(), x, create_graph=True)[0]
 
-    @staticmethod
-    def hessian(u, x):
-        # Compute first derivative (gradient)
-        grad = torch.autograd.grad(u.sum(), x, create_graph=True)[0]
+def _autograd(u: torch.Tensor, x: torch.Tensor, cotangent: torch.Tensor) -> torch.Tensor:
+    """The vector-Jacobian product by autograd, keeping the graph for higher
+    derivatives; zeros where u does not depend on x."""
+    if not u.requires_grad:
+        return torch.zeros_like(x)
+    result = torch.autograd.grad(u, x, cotangent, create_graph=True, retain_graph=True, allow_unused=True)[0]
+    return torch.zeros_like(x) if result is None else result
 
-        hessian_rows = []
 
-        # For each component of the gradient, compute its derivative w.r.t. x
-        for i in range(grad.shape[-1]):
-            d2u = torch.autograd.grad(grad[..., i].sum(), x, create_graph=True)[0]
-            hessian_rows.append(d2u)
+#: Marks an input of `_WithRule` kept among the saved tensors.
+_SAVED = object()
 
-        # Stack to form Hessian matrix (batch, input_dim, input_dim)
-        return torch.stack(hessian_rows, dim=-2)
 
-    @staticmethod
-    def matrix_divergence(u, x):
-        matrix_div = torch.zeros((*u.shape[:-2], u.shape[-2]), device=u.device)
-        for i in range(u.shape[-2]):
-            row = u[..., i, :]
-            row_div = torch.zeros((*row.shape[:-1], 1), device=u.device)
-
-            for j in range(row.shape[-1]):
-                grad_ij = torch.autograd.grad(row[..., j].sum(), x, create_graph=True)[0]
-                row_div += grad_ij[..., j : j + 1]
-            matrix_div[..., i : i + 1] = row_div
-
-        return matrix_div
+class _WithRule(torch.autograd.Function):
+    """A function with its own derivative rule (`custom_vjp`); the rule runs
+    on the saved inputs and outputs, so autograd differentiates it again."""
 
     @staticmethod
-    def rotation(u, x):
-        if u.shape[-1] != 3 or x.shape[-1] != 3:
-            raise ValueError("Rotation requires 3-dimensional field and input.")
-
-        jac_rows = [
-            torch.autograd.grad(u[..., i].sum(), x, create_graph=True)[0]
-            for i in range(3)
-        ]
-        jacobian = torch.stack(jac_rows, dim=-2)
-
-        rotation = torch.stack(
-            [
-                jacobian[..., 2, 1] - jacobian[..., 1, 2],
-                jacobian[..., 0, 2] - jacobian[..., 2, 0],
-                jacobian[..., 1, 0] - jacobian[..., 0, 1],
-            ],
-            dim=-1,
-        )
-
-        return rotation
+    def forward(f, vjp, *inputs):
+        return f(*inputs)
 
     @staticmethod
-    def symmetric_gradient(u, x):
-        jac_rows = [
-            torch.autograd.grad(u[..., i].sum(), x, create_graph=True)[0]
-            for i in range(u.shape[-1])
-        ]
-        jacobian = torch.stack(jac_rows, dim=-2)
+    def setup_context(ctx, inputs, output):
+        _, vjp, *values = inputs
+        outputs = output if isinstance(output, tuple) else (output,)
+        tensors = [v for v in values if isinstance(v, torch.Tensor)]
+        ctx.save_for_backward(*tensors, *outputs)
+        ctx.vjp = vjp
+        ctx.values = [_SAVED if isinstance(v, torch.Tensor) else v for v in values]
+        ctx.single = not isinstance(output, tuple)
 
-        return 0.5 * (jacobian + jacobian.transpose(-2, -1))
+    @staticmethod
+    def backward(ctx, *cotangents):
+        saved = list(ctx.saved_tensors)
+        inputs = tuple(saved.pop(0) if v is _SAVED else v for v in ctx.values)
+        outputs, given = (saved[0], cotangents[0]) if ctx.single else (tuple(saved), cotangents)
+        grads = ctx.vjp(inputs, outputs, given)
+        return (None, None, *(
+            None if not isinstance(x, torch.Tensor) or not x.is_floating_point() and not x.is_complex() else g
+            for x, g in zip(inputs, grads)
+        ))

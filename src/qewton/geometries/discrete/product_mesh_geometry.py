@@ -8,10 +8,10 @@ import numpy as np
 from qewton.config.variables import Variable
 from qewton.config.devices import Device, cpu
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.geometries.base import Geometry, DiscreteGeometry, Structure
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
+from qewton.backends.selection import backend_or_in_use
 
 
 def _as_numpy(data, backend) -> np.ndarray:
@@ -156,10 +156,12 @@ class ProductMeshGeometry(DiscreteGeometry[TensorType]):
         variable: Variable | None = None,
         discretization_of: Geometry | None = None,
         device: Device | str = cpu,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
         if len(factors) < 2:
             raise ValueError("A product mesh needs at least two factors.")
+        if backend is None:
+            backend = factors[0].backend
         if variable is None:
             variable = Variable.compose([f.variable for f in factors])
         points = product_points(factors)
@@ -225,7 +227,7 @@ class ProductMeshGeometry(DiscreteGeometry[TensorType]):
             )
         return self._mesh
 
-    def create_mesh(
+    def _create_mesh(
         self, max_vertex_distance=None, device: Device = cpu
     ) -> ProductMeshGeometry:
         """Return this geometry, which is already a mesh.
@@ -306,6 +308,7 @@ class ProductDiscreteGeometry(DiscreteGeometry[TensorType]):
         variable: Variable | None = None,
         backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         if len(factors) < 2:
             raise ValueError("A product needs at least two factors.")
         backend = backend or factors[0].backend

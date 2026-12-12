@@ -4,7 +4,7 @@ them from plain Python functions."""
 from __future__ import annotations
 from collections import deque
 from contextlib import contextmanager, ExitStack, nullcontext
-from typing import Any, Callable, TYPE_CHECKING
+from typing import Any, Callable, Iterable, TYPE_CHECKING
 from warnings import warn
 import inspect
 import numpy as np
@@ -27,6 +27,8 @@ from qewton.graphs.nodes import (
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
+from qewton.backends.selection import backend_of
+from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -95,14 +97,22 @@ class Graph(Serializable):
         # The matching of the configurations, with one place per node at a path
         # of GraphNodes, (path, node). The places whose `relate` waits for more
         # structure. Per place of a port, (path, port): its value in the last
-        # run. The evaluation steps in order; None until planned.
+        # run. The plan of the evaluation steps; None until planned.
         self._matching = Matching()
         self._waiting: list[tuple] = []
         self._values: dict[tuple, Any] = {}
-        self._steps: list | None = None
+        self._plan: Plan | None = None
+        # The GraphNodes whose inner steps the plan runs in their place.
+        self._inner_runs: frozenset = frozenset()
+        # The places the last run was asked to keep; None if it kept all.
+        self._kept: frozenset | None = None
+        # The keys of runs (`seed`): the seed of their first key, None until
+        # drawn; per phase, the step of its next run.
+        self._seed: int | None = None
+        self._runs: dict[EvaluationPhase, int] = {}
 
     #: Rebuilt from the structure when needed, never saved.
-    _TRANSIENT = ("_matching", "_waiting", "_values", "_steps")
+    _TRANSIENT = ("_matching", "_waiting", "_values", "_plan", "_inner_runs", "_kept")
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
         keys = [k for k in self.__dict__ if k not in self._TRANSIENT]
@@ -110,10 +120,73 @@ class Graph(Serializable):
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
-        self._matching, self._waiting, self._values, self._steps = Matching(), [], {}, None
+        self._matching, self._waiting, self._values, self._plan = Matching(), [], {}, None
+        self._inner_runs, self._kept = frozenset(), None
+        # files saved before keys of runs
+        self.__dict__.setdefault("_seed", None)
+        self.__dict__.setdefault("_runs", {})
+
+    def seed(self, seed: int | None) -> None:
+        """Make the random nodes of the following runs draw from keys of
+        `seed`: the run of step n in a phase gives each random node a key
+        from `seed`, the phase, n and the node's place in the graph
+        (`NodeProperty.RANDOM`). Runs of the same step draw the same
+        numbers, as does a replay for a derivative; a node draws the same
+        numbers whatever other random nodes there are. Without a seed, it
+        is drawn from the backend's global generator at the first run
+        (`set_seed` determines it). Seed and steps are saved with the
+        graph; the steps start again at 0.
+
+        Args:
+            seed: The seed; None draws one at the next run.
+        """
+        self._seed = seed
+        self._runs = {}
+
+    def _step_of(self, mode: EvaluationPhase, step: int | None) -> int:
+        """`step`, or the step after the last run of `mode`; the next run
+        of `mode` follows it."""
+        if step is None:
+            step = self._runs.get(mode, 0)
+        self._runs[mode] = step + 1
+        return step
+
+    def _keys_of(self, plan: Plan, mode: EvaluationPhase, step: int) -> dict:
+        """The key of the run of `step` in `mode` for each backend of a
+        random step of `plan`, by place."""
+        return {run_key_place(backend): self.run_key(backend, mode, step) for backend in plan.random_backends}
+
+    def run_key(self, backend: type, mode: EvaluationPhase, step: Any) -> Any:
+        """The key of the run of `step` in `mode` for the random nodes of
+        `backend` (see :meth:`seed`); `step` may be a number or a value of
+        the backend (e.g. inside a compiled step, see `random.fold_data`)."""
+        random = backend.random
+        return random.fold_in(random.fold_in(random.key(self.run_seed(backend)), mode.value), step)
+
+    def run_seed(self, backend: type) -> int:
+        """The seed of the run keys (:meth:`seed`); without one, drawn from
+        `backend`'s global generator, on the host, so before a compiled
+        step derives keys from it."""
+        if self._seed is None:
+            self._seed = backend.random.seed()
+        return self._seed
+
+    def run_keys(self, plan: Plan, mode: EvaluationPhase, step: int | None = None) -> dict:
+        """The keys a run of `plan` (steps of this graph) draws from as
+        step `step` of `mode` (None: the step after the last run), by
+        place (see :meth:`seed`); the run is counted, so the next one
+        follows it."""
+        return self._keys_of(plan, mode, self._step_of(mode, step))
+
+    def remember(self, values: dict) -> None:
+        """Keep `values` (by place) as those of the last run, e.g. of a run
+        whose steps ran elsewhere; :meth:`value_of` gives None for the
+        others."""
+        self._values = dict(values)
+        self._kept = None
 
     def _invalidate(self) -> None:
-        self._steps = None
+        self._plan = None
 
     # region: Places
 
@@ -165,12 +238,21 @@ class Graph(Serializable):
             if path and node is path[-1]:
                 return self._source(path[:-1], port)
             return (path, port)
-        if node in structure.nodes and isinstance(node, GraphNode):
+        if node in structure.nodes and isinstance(node, GraphNode) and self._runs_inner_steps(node):
             return self._source(path + (node,), port)
         for edge in structure.edges_to_outside + structure.skip_connections:
             if edge.to_port is port:
                 return self._source(path, edge.from_port)
         return (path, port)
+
+    def _runs_inner_steps(self, node) -> bool:
+        """Whether the steps of the inner graph of the GraphNode `node` run in
+        its place: as planned (a change, e.g. of `FusedGraphNode.fused`,
+        takes effect when the graph plans anew), as the node says while
+        planning."""
+        if self._plan is None:
+            return node.runs_inner_steps
+        return node in self._inner_runs
 
     def config_of(self, port: Port, within=None) -> DataConfiguration | None:
         """The matched data configuration of `port` in this graph.
@@ -214,12 +296,22 @@ class Graph(Serializable):
 
         Raises:
             ValueError: If the node of `port` is not part of this graph, or
-                occurs at several places and `within` is not given.
+                occurs at several places and `within` is not given; if the
+                last run was compiled and did not keep the value.
         """
-        place = self._source(self._path_of(port.node, within), port)
-        if place in self._values:
-            return self._values[place]
-        return getattr(place[1], "default", None)
+        place = self.place_of(port, within)
+        if place not in self._values and self._kept is not None:
+            if place in self._plan.unkept(self._kept):
+                raise ValueError(
+                    f"The value of {port.name} of {port.node.name} was not kept by the last "
+                    "compiled run; pass the port in `keep` of `run`, or run without compiling."
+                )
+        return value_at(self._values, place)
+
+    def place_of(self, port: Port, within=None) -> tuple:
+        """The place whose value `port` has (see :meth:`value_of`): `(path, port)` of
+        the output that computes it."""
+        return self._source(self._path_of(port.node, within), port)
 
     # endregion
     # region: Matching
@@ -509,14 +601,17 @@ class Graph(Serializable):
 
         Uses Kahn's algorithm. Edges from outside of the graph do not
         count towards a node's in-degree, since their data is already
-        available when the graph starts.
+        available when the graph starts. Independent nodes keep the order
+        in which they were created, so every build of a graph runs (and
+        initializes) its nodes in the same order.
 
         Raises:
             ValueError: If a cycle is detected in the graph.
         """
-        in_degree = {node: 0 for node in self.nodes}
-        outgoing_connections = {node: [] for node in self.nodes}
-        for node in self.nodes:
+        nodes = sorted(self.nodes, key=lambda node: node.node_id)
+        in_degree = {node: 0 for node in nodes}
+        outgoing_connections = {node: [] for node in nodes}
+        for node in nodes:
             for edge in self.incoming_edges[node]:
                 if not edge.connects_to_outside:  # don't count incoming, they are ready
                     in_degree[node] += 1
@@ -963,17 +1058,24 @@ class Graph(Serializable):
         # A plan made during the setups (e.g. by run_to) may hold inner graphs
         # that nodes have rebuilt since.
         if plan:
-            self._plan()
+            self._make_plan()
         else:
-            self._steps = None
+            self._plan = None
 
     # region: Planning and running
 
     def _ensure_plan(self) -> None:
-        if self._steps is None:
-            self._plan()
+        if self._plan is None:
+            self._make_plan()
 
-    def _plan(self) -> None:
+    @property
+    def plan(self) -> Plan:
+        """The evaluation steps of this graph in order, planned if needed
+        (see :class:`~qewton.graphs.plan.Plan`)."""
+        self._ensure_plan()
+        return self._plan
+
+    def _make_plan(self) -> None:
         """Match all configurations from the declarations and list the
         evaluation steps.
 
@@ -982,54 +1084,70 @@ class Graph(Serializable):
         graph. Inputs read the place of the output that computes their
         value (see :meth:`_source`).
         """
+        self._plan = None  # sources follow the nodes while planning
         self._rebuild(refine=True)
-        self._steps = []
-        self._list_steps(())
+        inner_runs: set = set()
+        steps = self._list_steps((), inner_runs)
+        self._inner_runs = frozenset(inner_runs)
+        self._plan = plan_steps(steps, lambda place: self.config_of(place[1], within=place[0]))
 
-    def _list_steps(self, path: tuple) -> None:
+    def _list_steps(self, path: tuple, inner_runs: set) -> list[Step]:
+        """The steps of the nodes at `path`; adds the GraphNodes whose inner
+        steps run in their place to `inner_runs`."""
         from qewton.graphs.control_nodes.graph_node import GraphNode
 
         structure = self._structure(path)
         if not structure.graph_was_sorted:
             structure.sort()
         owner = path[0] if path else None
+        steps = []
         for node in structure.sorted_nodes:
-            if isinstance(node, GraphNode):
-                self._list_steps(path + (node,))
+            if isinstance(node, GraphNode) and node.runs_inner_steps:
+                inner_runs.add(node)
+                steps.extend(self._list_steps(path + (node,), inner_runs))
                 continue
             sources = tuple(self._source(path, port) for port in node.input_ports)
             outputs = tuple((path, port) for port in node.output_ports)
-            self._steps.append((node, sources, outputs, owner or node))
+            steps.append(Step(node, sources, outputs, owner or node))
+        return steps
 
-    def _execute(self, mode, owners=None, on_node_done=None, discretization=None) -> None:
+    def _execute(
+        self, mode, owners=None, on_node_done=None, discretization=None, compiled=False, keep=None,
+        step=None, given=None, constant=False,
+    ) -> None:
         """Evaluate the listed steps, only those of `owners` if given; call
         `on_node_done` with each owning node after its last step. Remember
         `discretization`, the mesh distance the samplers run with (None when
-        they sample as usual)."""
+        they sample as usual). `compiled`, `keep` and `step` as in
+        :meth:`run`; `given`: values by place besides those of the last
+        run (e.g. at ports outside the graph); `constant` as in :meth:`run`."""
         self._discretization = discretization
-        values = self._values
-        steps = [step for step in self._steps if owners is None or step[3] in owners]
-        last_step = {id(step[3]): index for index, step in enumerate(steps)}
-        for index, (node, sources, outputs, owner) in enumerate(steps):
-            node.set_mode(mode)
-            result = node(
-                *[
-                    values[s] if s in values else getattr(s[1], "default", None)
-                    for s in sources
-                ]
-            )
-            if len(outputs) == 1:
-                values[outputs[0]] = result
-            elif outputs:
-                values.update(zip(outputs, result))
-            if on_node_done is not None and last_step[id(owner)] == index:
-                on_node_done(owner)
+        plan = self._plan if owners is None else self._plan.of(owners)
+
+        def node_done(owner: Node, values: dict) -> None:
+            self._values = dict(values)  # the owner's values for value_of
+            on_node_done(owner)
+
+        kept = None
+        if compiled and keep is not None and on_node_done is None:
+            kept = frozenset(self.place_of(port) for port in keep)
+        self._kept = None
+        step = self._step_of(mode, step)
+        self._values = plan.evaluate(
+            {**self._values, **self._keys_of(plan, mode, step), **(given or {})}, mode,
+            node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
+        )
+        self._kept = None if owners is not None else kept
+        if constant:
+            self._values = {place: _constant(value) for place, value in self._values.items()}
+        plan.assign_states(self._values)
 
     def evaluate(
         self,
         inputs: dict[Port, Any],
         outputs: list[Port],
         mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        step: int | None = None,
     ) -> list[Any]:
         """Run this graph with the given values at ports outside of it, e.g.
         the input ports of the GraphNode it is the inner graph of.
@@ -1039,14 +1157,13 @@ class Graph(Serializable):
                 lead from.
             outputs: Ports whose values to return.
             mode: The evaluation phase every node is set to.
+            step: The step of the run in `mode`, as in :meth:`run`.
 
         Returns:
             list: The value of each of `outputs` after the run.
         """
         self._ensure_plan()
-        for port, value in inputs.items():
-            self._values[((), port)] = value
-        self._execute(mode)
+        self._execute(mode, step=step, given={((), port): value for port, value in inputs.items()})
         return [self._values.get(self._source((), port)) for port in outputs]
 
     # endregion
@@ -1057,12 +1174,24 @@ class Graph(Serializable):
         discretization: "float | dict[Variable, float] | None" = None,
         on_node_done: "Callable[[Node], None] | None" = None,
         until: "Node | None" = None,
+        compiled: bool = False,
+        keep: Iterable[Port] | None = None,
+        step: int | None = None,
+        constant: bool = False,
     ):
         """Run all nodes in execution order.
 
         Each input receives the value of its incoming edge, or its default
         if it has none. The values are kept in this graph, see
         :meth:`value_of`.
+
+        A compiled run evaluates each maximal run of traceable nodes of one
+        backend as one function compiled by the backend (see
+        :class:`~qewton.graphs.plan.Plan`); it pays off for runs repeated
+        often, e.g. training steps. The first compiled run of each
+        evaluation phase compiles. With `keep`, only the given ports and the
+        values later nodes read are kept, so the compiler may fuse the rest
+        away.
 
         Args:
             mode: The evaluation phase every node is set to.
@@ -1080,11 +1209,32 @@ class Graph(Serializable):
                 run, in execution order, e.g. to report progress.
             until: If given, only this node and the nodes it needs are run
                 (unlike :meth:`run_to`, which leaves the node itself out).
+            compiled: Whether to run compiled. A run reported node by node
+                (`on_node_done`) runs uncompiled.
+            keep: The ports whose values a compiled run keeps for
+                :meth:`value_of`, besides those that later nodes read; None
+                keeps all.
+            step: The step of this run in `mode`; None (default) takes the
+                step after the last run of `mode`. A run depends on the
+                graph's seed (:meth:`seed`), its phase and its step: runs of
+                the same step are repetitions of one evaluation, e.g. the
+                evaluations of an L-BFGS step, with the same random numbers
+                and the same batches. The phases count their steps
+                separately, so a validation run does not shift the training.
+            constant: Whether the values are kept as constants: derivatives
+                do not follow them, and they hold no record of the
+                derivatives they were computed with (e.g. torch's autograd
+                graph of a Laplacian), whose memory is freed after the run.
+                For evaluations, e.g. validation runs; their values stay
+                readable at every port.
         """
         self._ensure_plan()
         owners = self._nodes_needed_for({until}) if until is not None else None
         if discretization is None:
-            self._execute(mode, owners=owners, on_node_done=on_node_done)
+            self._execute(
+                mode, owners=owners, on_node_done=on_node_done, compiled=compiled, keep=keep,
+                step=step, constant=constant,
+            )
             return
         from qewton.data.dataloaders.sampler.point_sampler import (
             PointSampler,
@@ -1102,6 +1252,10 @@ class Graph(Serializable):
                 owners=owners,
                 on_node_done=on_node_done,
                 discretization=discretization,
+                compiled=compiled,
+                keep=keep,
+                step=step,
+                constant=constant,
             )
 
     def _build_path_to_node(self, node: Node) -> set[Node]:
@@ -2094,121 +2248,137 @@ class TrackingObject:
         as_variable_node = AsVariable(variable)
         return as_variable_node(self)
 
-    def track_gradient(self):
-        """Track enabling gradient computation with respect to this value."""
-        from qewton.algorithms.building_blocks.derivatives import GradientTracking
-
-        track_node = GradientTracking()
-        return track_node(self)
-
-    def gradient(self, with_respect_to):
+    def gradient(self, with_respect_to, differentiation=None):
         """Track the gradient of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Gradient
 
-        grad_node = Gradient()
-        return grad_node(self, with_respect_to)
+        return _differential_operator(Gradient, differentiation)(self, with_respect_to)
 
-    def normal_derivative(self, normals, with_respect_to):
+    def normal_derivative(self, normals, with_respect_to, differentiation=None):
         """Track the normal derivative of this value.
 
         Args:
             normals (TrackingObject): The normal vectors.
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import NormalDerivative
 
-        norm_der_node = NormalDerivative()
-        return norm_der_node(self, normals, with_respect_to)
+        return _differential_operator(NormalDerivative, differentiation)(self, normals, with_respect_to)
 
-    def laplacian(self, with_respect_to):
+    def laplacian(self, with_respect_to, differentiation=None):
         """Track the Laplacian of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Laplacian
 
-        lap_node = Laplacian()
-        return lap_node(self, with_respect_to)
+        return _differential_operator(Laplacian, differentiation)(self, with_respect_to)
 
-    def jac(self, with_respect_to):
+    def jac(self, with_respect_to, differentiation=None):
         """Track the Jacobian of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Jacobian
 
-        jac_node = Jacobian()
-        return jac_node(self, with_respect_to)
+        return _differential_operator(Jacobian, differentiation)(self, with_respect_to)
 
-    def div(self, with_respect_to):
+    def div(self, with_respect_to, differentiation=None):
         """Track the divergence of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Divergence
 
-        div_node = Divergence()
-        return div_node(self, with_respect_to)
+        return _differential_operator(Divergence, differentiation)(self, with_respect_to)
 
-    def hessian(self, with_respect_to):
+    def hessian(self, with_respect_to, differentiation=None):
         """Track the Hessian of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Hessian
 
-        hes_node = Hessian()
-        return hes_node(self, with_respect_to)
+        return _differential_operator(Hessian, differentiation)(self, with_respect_to)
 
-    def sym_grad(self, with_respect_to):
+    def sym_grad(self, with_respect_to, differentiation=None):
         """Track the symmetric gradient of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import SymmetricGradient
 
-        sym_grad_node = SymmetricGradient()
-        return sym_grad_node(self, with_respect_to)
+        return _differential_operator(SymmetricGradient, differentiation)(self, with_respect_to)
 
-    def rot(self, with_respect_to):
+    def rot(self, with_respect_to, differentiation=None):
         """Track the rotation (curl) of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Rotation
 
-        rot_node = Rotation()
-        return rot_node(self, with_respect_to)
+        return _differential_operator(Rotation, differentiation)(self, with_respect_to)
 
-    def matrix_div(self, with_respect_to):
+    def matrix_div(self, with_respect_to, differentiation=None):
         """Track the row-wise divergence of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import MatrixDivergence
 
-        matrix_div_node = MatrixDivergence()
-        return matrix_div_node(self, with_respect_to)
-
+        return _differential_operator(MatrixDivergence, differentiation)(self, with_respect_to)
 
 # endregion
+
+
+def _differential_operator(cls, differentiation):
+    """A differential operator of class `cls` in mode `differentiation`
+    (None: the faster mode of the backend)."""
+    from qewton.backends.grad import DifferentiationMode
+
+    return cls(differentiation=differentiation or DifferentiationMode.AUTO)
+
+
+def _constant(value: Any) -> Any:
+    """`value` as a constant of its backend (see `Graph.run`); values of no
+    backend as they are."""
+    backend = backend_of(value)
+    return value if backend is None else backend.constant(value)

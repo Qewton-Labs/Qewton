@@ -1,0 +1,313 @@
+"""The losses of an optimization step as a function, which a backend can
+compile with the gradient and the update."""
+
+from __future__ import annotations
+
+import warnings
+from abc import ABC, abstractmethod
+from contextlib import ExitStack, contextmanager
+from typing import Any, Callable, Iterator
+
+from qewton.backends.optim import RunInputs
+from qewton.config import dtypes as qd
+from qewton.graphs.plan import run_key_place
+from qewton.optim.base import EvaluationPhase
+
+
+class TrainingStep(ABC):
+    """The losses of one optimization step as a function of the parameter
+    values, the states and the run inputs.
+
+    `inputs` prepares on the host what a step needs from outside (batches,
+    keys, constraint weights), `losses` computes the losses from them,
+    without writing into nodes, graphs or the trainer state, so a backend
+    may compile it with the gradient and the update (see
+    :meth:`~qewton.backends.optim.OptimBackend.step_function`).
+
+    Attributes:
+        compiled: Whether the backend compiles the step as a whole.
+    """
+
+    compiled: bool = False
+
+    def __init__(self, parameters, state_nodes: list) -> None:
+        self.parameters = parameters
+        self.state_nodes = state_nodes
+
+    @abstractmethod
+    def inputs(self, iteration: int, phase_idx: int, state) -> RunInputs:
+        """The run inputs of the step of the trainer's `iteration`
+        (`phase_idx`-th of its optimization phase), prepared on the host."""
+
+    @property
+    def layout(self) -> tuple:
+        """What the function of the step is made of beyond its inputs; the
+        backend's step function is made anew when it changes."""
+        return ()
+
+    @abstractmethod
+    def _losses(self, inputs: RunInputs) -> dict[str, Any]:
+        """The losses by name, with the parameters and states bound."""
+
+    def losses(self, values: list, states: list, inputs: RunInputs) -> tuple[dict[str, Any], list]:
+        """The losses by name and the states after the evaluation, for the
+        parameter `values` (in the order of the trainer's parameters) and
+        the `states` of the StateNodes."""
+        with self._bound(values, states):
+            losses = self._losses(inputs)
+            new_states = [node.value for node in self.state_nodes]
+        return losses, new_states
+
+    def finish(self) -> None:
+        """Called after the step with its results assigned."""
+
+    @contextmanager
+    def _bound(self, values: list, states: list) -> Iterator[None]:
+        with self.parameters.bound(values), ExitStack() as stack:
+            for node, state in zip(self.state_nodes, states):
+                stack.enter_context(node.bound_to(state))
+            yield
+
+
+class _GraphPart:
+    """The steps of one training graph: those run on the host before the
+    function (`host`: data, samplers) and those of the function, with the
+    places the function reads from the host, the nodes that run in the
+    function from their step inputs, the backends whose run keys it derives
+    and the places of the losses.
+
+    The split follows which nodes run inside the step
+    (:attr:`~qewton.graphs.nodes.Node.runs_in_step`); it is made anew when
+    that changes (e.g. a sampler starts serving a cache), see `layout`."""
+
+    def __init__(self, graph, constraints: list, bound: set) -> None:
+        self.graph, self.constraints, self.bound = graph, constraints, bound
+        self.loss_places = [graph.place_of(c.loss_port) for c in constraints]
+        self.host_values: dict = {}
+        self.layout: tuple = ()
+        self._split()
+
+    def _current_layout(self) -> tuple:
+        return tuple(step.node.runs_in_step for step in self.graph.plan.steps if not step.sources)
+
+    def _split(self) -> None:
+        self.host, self.function = self.graph.plan.split(self.bound)
+        host_places = {place for step in self.host.steps for place in step.outputs}
+        self.reads = tuple(place for place in self.function.reads_from_outside() if place in host_places)
+        self.in_step = [step for step in self.function.steps if step.inputs is not None]
+        self.key_backends = self.function.random_backends
+        # keys on the host (torch, portable keys) are derived there
+        self.keys_on_host = any(b.random.keys_on_host() for b in self.key_backends)
+        self.layout = self._current_layout()
+
+    def inputs(self, iteration: int) -> tuple[list, list, list]:
+        """The fixed and the varying run inputs and the keys of the step of
+        `iteration`."""
+        if self._current_layout() != self.layout:
+            self._split()
+        train = EvaluationPhase.TRAIN
+        host_keys = self.graph.run_keys(self.host, train, iteration)  # counts the run
+        self.host_values = self.host.evaluate(host_keys, train, step=iteration)
+        fixed, varying = [], []
+        for step in self.in_step:
+            step.node.set_mode(train)
+            step.node.set_step(iteration)
+            try:
+                with step.scoped():
+                    node_fixed, node_varying = step.node.step_inputs()
+            finally:
+                step.node.set_step(None)
+            fixed.append(list(node_fixed))
+            varying.append(list(node_varying))
+        if self.keys_on_host:
+            keys = [self.graph.run_key(b, train, iteration) for b in self.key_backends]
+        else:
+            for backend in self.key_backends:  # drawn here, not while a compiled step traces
+                self.graph.run_seed(backend)
+            keys = [b.random.fold_data(iteration) for b in self.key_backends]
+        return fixed, [[self.host_values[place] for place in self.reads], varying], keys
+
+    def losses(self, fixed: list, varying: list, keys: list, weights: list,
+               compiled_regions: bool) -> dict[str, Any]:
+        host_values, node_varying = varying
+        given = dict(zip(self.reads, host_values))
+        for step, node_fixed, values in zip(self.in_step, fixed, node_varying):
+            given[step.inputs] = (tuple(node_fixed), tuple(values))
+        for backend, data in zip(self.key_backends, keys):
+            key = data if self.keys_on_host else self.graph.run_key(backend, EvaluationPhase.TRAIN, data)
+            given[run_key_place(backend)] = key
+        values = self.function.evaluate(
+            given, EvaluationPhase.TRAIN, compiled=compiled_regions, keep=self.loss_places,
+        )
+        self.function.assign_states(values)
+        losses = {}
+        for constraint, place, weight in zip(self.constraints, self.loss_places, weights):
+            loss = values[place]
+            backend = constraint.backend
+            losses[constraint.name] = loss * backend.cast_dtype(weight, backend.dtype_of(loss))
+        return losses
+
+
+class GraphTrainingStep(TrainingStep):
+    """The training step of graphs: the losses of their training
+    constraints, times the constraint weights.
+
+    The steps of each graph without inputs (data loaders, samplers, fixed
+    parameters) and the untraceable ones fed only by them run on the host
+    before the step (:meth:`~qewton.graphs.plan.Plan.split`); their values,
+    the keys of the run and the weights are the run inputs. The other
+    steps are the function. A run is step `iteration` of the training phase
+    (:meth:`~qewton.graphs.graphs.Graph.run`), so all evaluations of one
+    optimization step (e.g. of L-BFGS) see the same batches and random
+    numbers.
+
+    Args:
+        graphs: The training graphs.
+        constraints: The constraints whose losses are optimized.
+        parameters: The trainable parameters of the trainer.
+        state_nodes: The StateNodes of the trainer.
+        backend: The backend of the parameters (makes the weights arrays).
+        device: The device of the weights.
+        compile: Whether the step is compiled: as a whole if every step of
+            the function is traceable in one backend, else by regions
+            (with a warning naming the node).
+    """
+
+    def __init__(self, graphs, constraints, parameters, state_nodes: list, backend, device,
+                 compile: bool) -> None:
+        super().__init__(parameters, state_nodes)
+        bound = {group.node for group in parameters} | set(state_nodes)
+        self.parts = [
+            _GraphPart(graph, [c for c in constraints if c in graph.nodes], bound)
+            for graph in graphs
+        ]
+        self.backend, self.device = backend, device
+        blocking = next(
+            (node for part in self.parts if (node := part.function.untraceable()) is not None), None
+        )
+        self.compiled = compile and blocking is None
+        self._compiled_regions = compile and not self.compiled
+        if compile and blocking is not None:
+            warnings.warn(
+                f"The training step runs compiled by regions, not as a whole: {blocking.name} "
+                "cannot be traced or is of a second backend.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        self._weights: dict[str, tuple[float, Any]] = {}
+
+    def _weight(self, constraint, iteration: int) -> Any:
+        """The weight of `constraint` at `iteration` as array, made anew only
+        when it changes."""
+        value = float(constraint.weight.value)
+        if constraint.activation_condition is not None:
+            value *= constraint.activation_condition(iteration)
+        cached = self._weights.get(constraint.name)
+        if cached is None or cached[0] != value:
+            cached = (value, self.backend.build_tensor(value, dtype=qd.Float32, device=self.device))
+            self._weights[constraint.name] = cached
+        return cached[1]
+
+    @property
+    def layout(self) -> tuple:
+        """Which nodes run inside the step; the backend's step function is
+        made anew when it changes."""
+        return tuple(part.layout for part in self.parts)
+
+    def inputs(self, iteration: int, phase_idx: int, state) -> RunInputs:
+        fixed, varying, keys = zip(*(part.inputs(iteration) for part in self.parts))
+        weights = [[self._weight(c, iteration) for c in part.constraints] for part in self.parts]
+        return RunInputs(list(fixed), [list(varying), weights], list(keys))
+
+    def _losses(self, inputs: RunInputs) -> dict[str, Any]:
+        losses = {}
+        part_varying, weights = inputs.varying
+        for part, fixed, varying, keys, part_weights in zip(
+            self.parts, inputs.fixed, part_varying, inputs.keys, weights
+        ):
+            losses.update(part.losses(fixed, varying, keys, part_weights, self._compiled_regions))
+        return losses
+
+    def finish(self) -> None:
+        for part in self.parts:
+            part.graph.remember(part.host_values)
+
+
+class NodeIterations:
+    """The iterations of a phase in which functions evaluate nodes outside
+    a graph: in each, the nodes are set to the phase and the iteration
+    (:meth:`~qewton.graphs.nodes.Node.set_step`), and the backend of each
+    node draws random numbers from a key of `seed`, the phase and the
+    iteration (``random.keyed``).
+
+    Args:
+        nodes: The nodes the functions evaluate.
+        phase: The evaluation phase.
+        seed: The seed; None draws it from the backend's generator at the
+            first iteration, so `set_seed` determines it.
+    """
+
+    def __init__(self, nodes: list, phase: EvaluationPhase, seed: int | None = None) -> None:
+        self.nodes, self.phase, self.seed = nodes, phase, seed
+        self.backends = sorted({node.backend for node in nodes}, key=lambda b: b.__name__)
+
+    @contextmanager
+    def at(self, iteration: int) -> Iterator[None]:
+        """The context of `iteration`."""
+        for node in self.nodes:
+            node.set_mode(self.phase)
+            node.set_step(iteration)
+        try:
+            with self._keyed(iteration):
+                yield
+        finally:
+            for node in self.nodes:
+                node.set_step(None)
+
+    def _keyed(self, iteration: int) -> ExitStack:
+        stack = ExitStack()
+        if not self.backends:
+            return stack
+        if self.seed is None:
+            self.seed = self.backends[0].random.seed()
+        for backend in self.backends:
+            random = backend.random
+            phase_key = random.fold_in(random.key(self.seed), self.phase.value)
+            stack.enter_context(random.keyed(random.fold_in(phase_key, iteration)))
+        return stack
+
+
+class FunctionTrainingStep(TrainingStep):
+    """The training step of functions: the value of each function (called
+    with the index of the step in its phase and the trainer state) is the
+    loss of its name. The nodes are set to the training phase and the step,
+    and the functions draw random numbers from a key of `seed`, the phase
+    and the iteration (``random.keyed``). Runs eagerly.
+
+    Args:
+        functions: The functions.
+        nodes: The nodes the functions evaluate.
+        parameters: The trainable parameters of the trainer.
+        state_nodes: The StateNodes of the trainer.
+        seed: The seed of the keys (see :class:`NodeIterations`).
+    """
+
+    def __init__(self, functions: list[Callable], nodes: list, parameters, state_nodes: list,
+                 seed: int | None = None) -> None:
+        super().__init__(parameters, state_nodes)
+        self.functions, self.nodes = functions, nodes
+        self.names = [fn.__name__ for fn in functions]
+        if len(set(self.names)) != len(self.names):
+            raise ValueError(
+                "Two different losses have the same name, so one would overwrite the other. "
+                "Give them distinct names."
+            )
+        self.iterations = NodeIterations(nodes, EvaluationPhase.TRAIN, seed)
+
+    def inputs(self, iteration: int, phase_idx: int, state) -> RunInputs:
+        return RunInputs([], [iteration, phase_idx, state], [])
+
+    def _losses(self, inputs: RunInputs) -> dict[str, Any]:
+        iteration, phase_idx, state = inputs.varying
+        with self.iterations.at(iteration):
+            return dict(zip(self.names, (fn(phase_idx, state) for fn in self.functions)))

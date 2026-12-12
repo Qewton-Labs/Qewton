@@ -7,8 +7,12 @@ and have a .shape property.
 from typing import Any
 import warnings
 
+import numpy as np
+
 from qewton.backends import resolve_backend
 from qewton.backends.base import ComputingBackend
+from qewton.config.devices import cpu
+from qewton.config.dtypes import Int64
 from qewton.config.axes import EllipsisAxes, EllipsisDim
 from qewton.config import DataConfiguration
 
@@ -186,7 +190,44 @@ class ArrayLikeDataSet(DataSet):
         return self._data_configs
 
     def get_batch(self, idcs) -> list[Any]:
-        return [data[idcs] for data in self._data]
+        """The items at `idcs`: NumPy indices, or indices placed by
+        :meth:`placed_indices`. NumPy indices are brought to the device of
+        the data without waiting for it, so taking a batch of data on a GPU
+        does not stall the steps queued before."""
+        indices: dict[Any, Any] = {}
+        batch = []
+        for data in self._data:
+            device = self.backend.device_of(data)
+            if device not in indices:
+                indices[device] = self._indices_on(device, idcs)
+            batch.append(self.backend.math.take(data, indices[device], axis=0))
+        return batch
+
+    @property
+    def arrays(self) -> list | None:
+        """The data items, if all are on one device."""
+        if not self.data_set_loaded:
+            return None
+        devices = {self.backend.device_of(data) for data in self._data}
+        return list(self._data) if len(devices) == 1 else None
+
+    def placed_indices(self, order):
+        """`order` as a tensor on the device of the data, if all data is on
+        one device other than the CPU; else `order`."""
+        devices = {self.backend.device_of(data) for data in self._data}
+        if len(devices) != 1 or cpu in devices:
+            return order
+        return self._indices_on(devices.pop(), order)
+
+    def _indices_on(self, device, idcs):
+        if isinstance(idcs, np.ndarray):
+            if device == cpu:
+                return idcs
+            index = self.backend.build_tensor(idcs, dtype=self.backend.transfer.index_dtype(len(self)))
+            return self.backend.transfer.start([index], device).result()[0]
+        if self.backend.device_of(idcs) != device:  # placed before the data moved
+            return self.backend.to(idcs, device)
+        return idcs
 
     @property
     def data_set_loaded(self) -> bool:

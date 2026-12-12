@@ -3,6 +3,7 @@ and their input and output ports."""
 
 from __future__ import annotations
 from abc import ABC
+from dataclasses import dataclass
 from enum import Enum
 from typing import (
     Any,
@@ -23,8 +24,10 @@ import warnings
 
 from qewton.config.data_configurations import DataConfiguration, DynamicDataConfiguration
 from qewton.config.dtypes import element_dtype_in
+from qewton.graphs.node_properties import DEFAULT_PROPERTIES, NodeProperty
 from qewton.config.variables import Variable
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
+from qewton.backends.profile import Component
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.trainable_parameters import (
@@ -34,6 +37,7 @@ from qewton.optim.parameters.trainable_parameters import (
 from qewton.config.saving.saving import Serializable, Serializer
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
+from qewton.backends.selection import backend_or_in_use
 
 # region: Ports
 
@@ -213,12 +217,39 @@ class OutputPort(Port):
         data_configuration: The static data configuration of this port.
         node: The node owning this port.
         name: The name of this port.
+        updates: The name of the input whose state this output carries the
+            new value of (see :class:`Updates`), else None.
     """
 
+    updates: str | None = None  # also for ports loaded from older files
+
     def __init__(
-        self, data_configuration: DataConfiguration, node: Node, name: str = "Output"
+        self,
+        data_configuration: DataConfiguration,
+        node: Node,
+        name: str = "Output",
+        updates: str | None = None,
     ):
         super().__init__(data_configuration, node, name)
+        self.updates = updates
+
+
+@dataclass(frozen=True)
+class Updates:
+    """Marks an output of `forward` as the new value of the state an input
+    reads (a :class:`~qewton.algorithms.building_blocks.state.StateNode`):
+
+    ```python
+    def forward(self, x, running_mean) -> tuple[
+        Annotated[TensorType, config],
+        Annotated[TensorType, config, Updates("running_mean")],
+    ]: ...
+    ```
+
+    After a run, the graph assigns the last new value to the StateNode.
+    """
+
+    input: str
 
 
 # endregion
@@ -269,6 +300,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
             parameters.
         mode (EvaluationPhase): The current evaluation phase, see
             :meth:`set_mode`.
+        step (int | None): The step of the current run in its phase, see
+            :meth:`set_step`; None outside a graph run.
         node_id (int): Unique ID of this node.
         name (str): The name of the node.
         state (NodeState): The current state of the node.
@@ -284,6 +317,12 @@ class Node(ABC, Serializable, Generic[TensorType]):
             this node. Empty by default.
         memory_consumption (int): The memory consumption of this node in bytes.
             0 by default.
+        properties (frozenset[NodeProperty]): What the node declares about
+            itself (:class:`~qewton.graphs.node_properties.NodeProperty`);
+            `TRACEABLE` and `REPLAYABLE` by default.
+        component (Component): What its evaluation is in a measured run
+            (see :class:`~qewton.backends.profile.Scope`); `FORWARD` by
+            default.
 
     Notes:
         Subclasses must implement :meth:`forward`. They may override
@@ -296,18 +335,22 @@ class Node(ABC, Serializable, Generic[TensorType]):
     _node_id_counter = 0
     _tracking_phase: bool = False
 
+    properties: frozenset[NodeProperty] = DEFAULT_PROPERTIES
+    component: Component = Component.FORWARD
+    step: int | None = None
+
     def __init__(
         self,
         name: str | None = None,
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
         super().__init__()
         _ = kwargs
         self._name = name
         self._state = state
-        self.backend = backend
+        self.backend = backend_or_in_use(backend)
         self.mode: EvaluationPhase = EvaluationPhase.ALWAYS
 
         self._input_ports, self._output_ports = self._build_ports(self.forward, self)
@@ -324,6 +367,13 @@ class Node(ABC, Serializable, Generic[TensorType]):
     @name.setter
     def name(self, value: str):
         self._name = value
+
+    @property
+    def scope_label(self) -> str:
+        """The node in the scopes of a measured run: its name (``/``, which
+        separates scopes, as ``_``) and its `node_id`, since names need not
+        be unique."""
+        return f"{self.name.replace('/', '_')}#{self.node_id}"
 
     @classmethod
     def set_tracking(cls, set_active: bool):
@@ -355,16 +405,16 @@ class Node(ABC, Serializable, Generic[TensorType]):
             for param, config, _ in inputs
         ]
         output_ports = [
-            OutputPort(config, node=owner, name=f"output_{i}")
-            for i, (config, _) in enumerate(outputs)
+            OutputPort(config, node=owner, name=f"output_{i}", updates=updates)
+            for i, (config, _, updates) in enumerate(outputs)
         ]
         return input_ports, output_ports
 
     @classmethod
     def _declarations(cls, func: Callable, owner: Node) -> tuple[list, list]:
         """The configurations `func` declares: (parameter, configuration,
-        whether annotated) per input and (configuration, whether annotated)
-        per output."""
+        whether annotated) per input and (configuration, whether annotated,
+        the input it updates or None) per output."""
         type_hints = get_type_hints(func, include_extras=True)
         inputs = []
         for name, param in inspect.signature(func).parameters.items():
@@ -376,7 +426,9 @@ class Node(ABC, Serializable, Generic[TensorType]):
         outputs = (
             list(get_args(return_values)) if get_origin(return_values) is tuple else [return_values]
         )
-        return inputs, [cls._unwrap_annotated(output, owner) for output in outputs]
+        return inputs, [
+            (*cls._unwrap_annotated(output, owner), _updated_input(output)) for output in outputs
+        ]
 
     @classmethod
     def get_dtype(cls, type_hint, backend: type[Backend[TensorType]]):
@@ -529,12 +581,14 @@ class Node(ABC, Serializable, Generic[TensorType]):
     def __call__(self, *args, **kwargs) -> Any:
         """Apply this node to the inputs.
 
-        Runs :meth:`forward`, or records the call in the tracked graph
-        while tracking is active.
+        Runs :meth:`forward` on the device of the inputs (see
+        :meth:`~qewton.backends.base.Backend.placed`), or records the call
+        in the tracked graph while tracking is active.
         """
         if self._tracking_phase:
             return self._track(*args, **kwargs)
-        return self.forward(*args, **kwargs)
+        with self.backend.placed(args):
+            return self.forward(*args, **kwargs)
 
     def forward(self, *args, **kwargs):
         """Compute the outputs of this node from its inputs.
@@ -606,11 +660,17 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
     @property
     def trainable_parameters(self) -> _TrainableParameterBase:
-        return TrainableParameters.create_empty(self.node_id)
+        return TrainableParameters.create_empty(self)
 
     @property
     def memory_consumption(self) -> int:
         return 0
+
+    @property
+    def state_nodes(self) -> list:
+        """The :class:`~qewton.algorithms.building_blocks.state.StateNode`s
+        of this node (itself, or those of an inner graph)."""
+        return []
 
     @property
     def _trainable_parameters(self) -> _TrainableParameterBase:
@@ -619,7 +679,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
         return (
             self.trainable_parameters
             if self.state != NodeState.FIXED
-            else TrainableParameters.create_empty(self.node_id)
+            else TrainableParameters.create_empty(self)
         )
 
     def to(self, device):
@@ -641,6 +701,46 @@ class Node(ABC, Serializable, Generic[TensorType]):
             new_mode: The new evaluation phase.
         """
         self.mode = new_mode
+
+    def set_step(self, step: int | None):
+        """Set the step of the current run in its phase (see
+        :meth:`~qewton.graphs.graphs.Graph.run`).
+
+        Runs of the same step are repetitions of one evaluation, e.g. the
+        evaluations of one L-BFGS step: a node whose output depends on
+        more than its inputs gives the same output again, e.g. a DataLoader
+        the same batch.
+
+        Args:
+            step: The step; None outside a graph run.
+        """
+        self.step = step
+
+    @property
+    def runs_in_step(self) -> bool:
+        """Whether a node without inputs runs inside a compiled training
+        step, from its :meth:`step_inputs`, instead of on the host before it
+        (where its outputs become inputs of the step). False by default;
+        e.g. a DataLoader whose data is on its device gathers its batch
+        inside the step."""
+        return False
+
+    def step_inputs(self) -> tuple[tuple, tuple]:
+        """What a run of this node inside a compiled step takes from
+        outside, prepared on the host before the step (see
+        :attr:`runs_in_step`), in the node's current mode and step.
+
+        Returns:
+            tuple: The values fixed across steps, read in place (e.g. data
+                arrays), and the values of this step (e.g. a position in the
+                data). The node advances as a run of :meth:`forward` would.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not run inside a step.")
+
+    def forward_in_step(self, fixed: tuple, varying: tuple):
+        """The outputs of :meth:`forward` from the values of
+        :meth:`step_inputs`, in operations that can be traced."""
+        raise NotImplementedError(f"{type(self).__name__} does not run inside a step.")
 
     def reset(self):
         """Make the node unbuilt, so that the next :meth:`setup` builds it
@@ -752,7 +852,9 @@ class Node(ABC, Serializable, Generic[TensorType]):
         if version >= 2:
             return
         inputs, outputs = self._declarations(self.forward, self)
-        declared = [(config, annotated) for _, config, annotated in inputs] + outputs
+        declared = [(config, annotated) for _, config, annotated in inputs] + [
+            (config, annotated) for config, annotated, _ in outputs
+        ]
         for port, (config, annotated) in zip(self.input_ports + self.output_ports, declared):
             if annotated and port.node is self:
                 port.update_static_data_configuration(config)
@@ -795,3 +897,11 @@ class GraphAwareNode(Node[TensorType]):
 
     def _build_in(self, graph) -> None:
         self.build(graph)
+
+
+def _updated_input(type_hint: Any) -> str | None:
+    """The input an output annotated with `type_hint` updates (`Updates`)."""
+    if get_origin(type_hint) is not Annotated:
+        return None
+    marks = [m.input for m in get_args(type_hint)[1:] if isinstance(m, Updates)]
+    return marks[0] if marks else None

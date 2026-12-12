@@ -7,9 +7,9 @@ from qewton.geometries.continuous.base import (
 )
 from qewton.config.variables import Variable
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32
+from qewton.backends.selection import backend_or_in_use
 
 
 class Sphere(ContinuousGeometry[TensorType]):
@@ -21,8 +21,7 @@ class Sphere(ContinuousGeometry[TensorType]):
             The center of the sphere, e.g. [0, 0, 0].
         radius (float): The radius of the sphere.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -30,8 +29,9 @@ class Sphere(ContinuousGeometry[TensorType]):
         variable: Variable,
         center: TensorType | list[float] | tuple[float, float, float],
         radius: float,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert variable.dim == 3
         super().__init__(variable=variable, backend=backend)
         self.center: TensorType = self.backend.build_tensor(center, dtype=Float32)
@@ -41,11 +41,11 @@ class Sphere(ContinuousGeometry[TensorType]):
         self.center = self.backend.to(self.center, device=device)
         self.radius = self.backend.to(self.radius, device=device)
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.center, self._device_of(points))
         radius = self._on(self.radius, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
-        p_device = points.device if hasattr(points, "device") else cpu
+        p_device = self._device_of(points)
         norm = self.backend.linalg.norm(points - center, order=2, axis=1).reshape(
             -1, 1
         )
@@ -58,7 +58,7 @@ class Sphere(ContinuousGeometry[TensorType]):
             bounds.append(self.center[i] + self.radius)
         return self._bounds(bounds)
 
-    def sample_random_uniform(self, n_points: int, device: Device = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device = cpu):
         center = self._on(self.center, device)
         radius = self._on(self.radius, device)
         # Sample directions from normal distribution and scale radii with cube-root
@@ -71,7 +71,7 @@ class Sphere(ContinuousGeometry[TensorType]):
         points = vec * r + center
         return points
 
-    def sample_grid(self, n_points: int, device: Device = cpu):
+    def _sample_grid(self, n_points: int, device: Device = cpu):
         center = self._on(self.center, device)
         radius = self._on(self.radius, device)
         # Create a grid inside the bounding box, keep points inside sphere.
@@ -114,11 +114,11 @@ class SphereBoundary(ContinuousBoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: Sphere = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.geometry.center, self._device_of(points))
         radius = self._on(self.geometry.radius, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
-        p_device = points.device if hasattr(points, "device") else cpu
+        p_device = self._device_of(points)
         norm = self.backend.linalg.norm(
             points - center, order=2, axis=1
         ).reshape(-1, 1)
@@ -128,7 +128,7 @@ class SphereBoundary(ContinuousBoundaryGeometry[TensorType]):
         # Surface area
         return 4.0 * math.pi * self.geometry.radius**2
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         center = self._on(self.geometry.center, device)
@@ -142,7 +142,7 @@ class SphereBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         center = self._on(self.geometry.center, device)
@@ -163,7 +163,7 @@ class SphereBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def normal(self, points: TensorType, device: Device = cpu):
+    def _normal(self, points: TensorType, device: Device = cpu):
         center = self._on(self.geometry.center, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
         normal = points - center

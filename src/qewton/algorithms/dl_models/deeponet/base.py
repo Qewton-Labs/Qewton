@@ -1,4 +1,4 @@
-from qewton.backends import DEFAULT_DL_BACKEND, ComputingBackend, TensorType
+from qewton.backends import ComputingBackend, TensorType
 from qewton.config.axes import AxesDim, FeatureAxes
 from qewton.config.variables import Variable
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
@@ -29,7 +29,7 @@ class DeepONet(GraphNode[TensorType]):
             the connection/merging of the branch and trunk networks.
         name (str, optional): Defaults to "DeepONet".
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend of the branch network.
     """
 
     def __init__(
@@ -38,9 +38,11 @@ class DeepONet(GraphNode[TensorType]):
         trunk_net: Node[TensorType],
         merge_node: Node[TensorType],
         name="DeepONet",
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         **kwargs,
     ):
+        if backend is None:
+            backend = branch_net.backend
         self._check_nodes(branch_net, trunk_net, merge_node, backend)
 
         self.branch_net = branch_net

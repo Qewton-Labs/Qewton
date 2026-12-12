@@ -4,13 +4,13 @@ from typing import Annotated
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.data.dataloaders.base import DataNode
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.nodes import NodeState
 from qewton.graphs.graphs import Graph
 from qewton.config.axes import EllipsisAxes, BatchAxes, AxesDim, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
+from qewton.backends.selection import backend_or_in_use
 
 
 class PCANode(DataProcessingNode[TensorType]):
@@ -30,7 +30,7 @@ class PCANode(DataProcessingNode[TensorType]):
             scaled by the principal components. Defaults to True.
         name (str | None, optional): Defaults to "PCA Node".
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -39,8 +39,9 @@ class PCANode(DataProcessingNode[TensorType]):
         data_source_node: DataNode,
         scale: bool | HyperParameter = True,
         name: str | None = "PCA Node",
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.n = HyperParameter.from_value(n, "PCA Components of " + self.name)
         self.scale = HyperParameter.from_value(
             scale, "Scale by Principal Comp. " + self.name
@@ -211,5 +212,5 @@ class InversePCANode(DataProcessingNode[TensorType]):
         flatt_x = self.backend.math.matmul(
             pca_coefficients, self.backend.math.transpose(self.data_source_node.pca_v)
         )
-        original_shape = (len(flatt_x),) + self.data_source_node.original_shape[1:]
+        original_shape = (-1,) + tuple(self.data_source_node.original_shape[1:])
         return self.backend.math.reshape(flatt_x, shape=original_shape)
