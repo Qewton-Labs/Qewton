@@ -159,6 +159,10 @@ class TensorflowProfileBackend(ProfileBackend[tf.Tensor]):
         return NamedScope(tf.profiler.experimental.Trace(scope.text), names)
 
     @staticmethod
+    def _annotation(text: str) -> contextlib.AbstractContextManager:
+        return tf.profiler.experimental.Trace(text)
+
+    @staticmethod
     def trace(device: Device) -> TensorflowTrace:
         return TensorflowTrace()
 

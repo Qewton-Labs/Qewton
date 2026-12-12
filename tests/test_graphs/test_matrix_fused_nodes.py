@@ -8,7 +8,9 @@ as its inner graph, its decomposition. Each case is run fused and with
 - `vjp`, `jvp`: reverse- and forward-mode derivatives with respect to each
   input;
 - `in_graph`: inside a graph the fused node is one step, and the values
-  equal those of the graph running the inner steps.
+  equal those of the graph running the inner steps;
+- `switched_unplanned`: a graph planned with the node fused computes the
+  same after `fused` is switched off, before it plans anew.
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ CASES = {
     ),
 }
 
-CHECKS = ["forward", "vjp", "jvp", "in_graph"]
+CHECKS = ["forward", "vjp", "jvp", "in_graph", "switched_unplanned"]
 
 
 def _setup(backend, name):
@@ -103,17 +105,24 @@ def test_fused_node(backend, name, check):
         calls = {2: lambda x, w: node(x, w), 3: lambda x, w, b: node(x, w, b)}
         traced = FromFunctionNode(calls[len(inputs)], backend=backend)
         graph = traced.inner_graph
+        if check == "switched_unplanned":
+            graph.setup()
+            fused = [np.asarray(backend.to_numpy(traced(*inputs)))]
+            node.fused = False
+            decomposed = [np.asarray(backend.to_numpy(traced(*inputs)))]
+            node.fused = True
+        else:
 
-        def run():
-            graph.setup()  # plans anew for the current `fused`
-            return [traced(*inputs)]
+            def run():
+                graph.setup()  # plans anew for the current `fused`
+                return [traced(*inputs)]
 
-        fused, decomposed = _both_ways(node, run)
-        graph.setup()
-        assert [s.node for s in graph.plan.steps] == [node]
-        node.fused = False
-        graph.setup()
-        assert [s.node for s in graph.plan.steps] == node.inner_graph.sorted_nodes
-        node.fused = True
+            fused, decomposed = _both_ways(node, run)
+            graph.setup()
+            assert [s.node for s in graph.plan.steps] == [node]
+            node.fused = False
+            graph.setup()
+            assert [s.node for s in graph.plan.steps] == node.inner_graph.sorted_nodes
+            node.fused = True
     for f, d in zip(fused, decomposed):
         np.testing.assert_allclose(f, d, rtol=1e-12, atol=1e-12)

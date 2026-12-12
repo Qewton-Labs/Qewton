@@ -200,7 +200,7 @@ class ArrayLikeDataSet(DataSet):
             device = self.backend.device_of(data)
             if device not in indices:
                 indices[device] = self._indices_on(device, idcs)
-            batch.append(data[indices[device]])
+            batch.append(self.backend.math.take(data, indices[device], axis=0))
         return batch
 
     @property

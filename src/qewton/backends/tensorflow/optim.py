@@ -282,7 +282,8 @@ class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
 
     @staticmethod
     def lbfgs(parameters: list, lr: float, **options: Any) -> LBFGS:
-        return LBFGS(TensorflowMathBackend, lr, **options)
+        # the arithmetic of an update op by op would cost about a dispatch per history entry
+        return LBFGS(TensorflowMathBackend, lr, compile=_XlaOrEager, **options)
 
     @staticmethod
     def step_function(optimizer: TensorflowOptimizer | LBFGS, losses_of: Callable,

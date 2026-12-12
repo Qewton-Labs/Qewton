@@ -5,7 +5,7 @@ import tensorflow as tf
 import tensorflow.experimental.numpy as tnp
 
 from qewton.backends.math import MathBackend
-from qewton.backends.tensorflow.device import get_tf_device
+from qewton.backends.tensorflow.device import get_tf_device, on_device_of
 from qewton.backends.tensorflow.dtypes import DTYPES, as_tensor
 from qewton.backends.unsupported import Unsupported
 from qewton.config.devices import Device, cpu
@@ -400,17 +400,19 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
         # tf.gather, not tnp.take: tnp.take clips the indices with a value
         # copied from the host, which waits until the GPU has run everything
         # queued (as does a size read with tf.shape: hence the static size if
-        # known); negative indices count from the end, as in NumPy
+        # known); negative indices count from the end, as in NumPy. On the
+        # device of x: constants made on the GPU for data on the CPU wait too
         x = tf.convert_to_tensor(x)
-        if axis is None:
-            x, axis = tf.reshape(x, [-1]), 0
-        indices = tf.convert_to_tensor(indices)
-        if indices.dtype.is_integer and not indices.dtype.is_unsigned:
-            size = x.shape[axis]
-            if size is None:
-                size = tf.shape(x, out_type=indices.dtype)[axis]
-            indices = tf.where(indices < 0, indices + tf.cast(size, indices.dtype), indices)
-        return tf.gather(x, indices, axis=axis)
+        with on_device_of([x]):
+            if axis is None:
+                x, axis = tf.reshape(x, [-1]), 0
+            indices = tf.convert_to_tensor(indices)
+            if indices.dtype.is_integer and not indices.dtype.is_unsigned:
+                size = x.shape[axis]
+                if size is None:
+                    size = tf.shape(x, out_type=indices.dtype)[axis]
+                indices = tf.where(indices < 0, indices + tf.cast(size, indices.dtype), indices)
+            return tf.gather(x, indices, axis=axis)
 
     # Reduction
     mean = tnp.mean

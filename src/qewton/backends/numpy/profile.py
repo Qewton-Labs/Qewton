@@ -65,6 +65,11 @@ class NumpyProfileBackend(ProfileBackend[np.ndarray]):
         return contextlib.nullcontext() if trace is None else trace.record(scope)
 
     @staticmethod
+    def _annotation(text: str) -> contextlib.AbstractContextManager:
+        # a NumPy trace records the scopes of one thread and no kernels
+        return contextlib.nullcontext()
+
+    @staticmethod
     def trace(device: Device) -> NumpyTrace:
         return NumpyTrace()
 

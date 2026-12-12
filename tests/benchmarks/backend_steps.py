@@ -10,7 +10,9 @@ of `examples/Workshop/Solution_6.ipynb`: du/dx = f at the points and
 `cnn` (5 convolutions 3×3, 64 channels, 64×64, batch 32), and
 `mlp-host`: `mlp` with the data in host memory (R19: the DataLoader moves
 the next batch while the step runs, so the step takes as long as on data
-on the GPU). The native steps are in `native_steps.py`.
+on the GPU), and `pinn-lbfgs`: `pinn` with L-BFGS instead of Adam, a fixed
+number of updates per step (`native_steps.LBFGS`). The native steps are in
+`native_steps.py`.
 
 Variants per backend: Qewton (`GraphBasedTrainer`, Adam, the data in a
 DataLoader), Qewton compiled (`compile=True`), native, and for torch
@@ -44,6 +46,7 @@ CASES = {
     "deeponet": {"n_data": 4096, "batch": 256, "sensors": 64},
     "pi-deeponet": {"n_data": 4096, "batch": 256, "sensors": 64},
     "cnn": {"n_data": 256, "batch": 32, "grid": 64},
+    "pinn-lbfgs": {"n_points": 4096},
 }
 BACKENDS = ["torch", "jax", "tensorflow"]
 VARIANTS = ["qewton", "qewton-compiled", "native", "native-compiled", "native-graph"]
@@ -79,7 +82,7 @@ def _qewton_case(case: str, sizes: dict, backend, device):
         graph.connect(target, constraint.input_2)
         return graph, constraint
 
-    if case == "pinn":
+    if case in ("pinn", "pinn-lbfgs"):
         X, U = qewton.Variable("x", 2), qewton.Variable("u", 1)
         model = qewton.FCN(in_neurons=X, hidden_neurons=64, out_neurons=U, n_hidden_layers=3,
                            activation=qewton.bb.Tanh)
@@ -164,16 +167,23 @@ def _qewton_case(case: str, sizes: dict, backend, device):
 
 
 def qewton_trainer(case: str, backend_name: str, compiled: bool, steps: int, callbacks: list):
-    """The Qewton training of a case on the first GPU: `steps` Adam steps
-    with `callbacks`."""
+    """The Qewton training of a case on the first GPU: `steps` Adam (or
+    L-BFGS) steps with `callbacks`."""
     import qewton
+    from native_steps import LBFGS
 
     backend = qewton.backends.backend_named(backend_name)
     qewton.backends.set_seed(0)
     device = qewton.cuda(0)
     with qewton.backends.use_backend(backend):
         graph, constraint = _qewton_case(case, CASES[case], backend, device)
-    phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(backend=backend), 1e-3, steps)
+    if case.endswith("-lbfgs"):
+        options = {key: value for key, value in LBFGS.items() if key != "lr"}
+        phase = qewton.optim.OptimizationPhase(
+            qewton.optim.LBFGS(backend=backend), LBFGS["lr"], steps,
+            optimizer_args=options)
+    else:
+        phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(backend=backend), 1e-3, steps)
     # validation only at step 0, before the measurement: native code does not validate
     return qewton.optim.GraphBasedTrainer([phase], [graph], [constraint], callbacks=callbacks, device=device,
                                           enable_logging=False, compile=compiled, validation_interval=steps + 1,

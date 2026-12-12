@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from qewton.backends.profile import Attribution, Event, Scope, ScopeIntervals
+from qewton.backends.profile import Attribution, CarriedScopes, Event, Scope, ScopeIntervals
 
 #: An element wrapped by a transformation, e.g. ``"transpose(jvp(forward))"``.
 _WRAPPED = re.compile(r"^([A-Za-z_]\w*)\((.*)\)$")
@@ -285,6 +285,10 @@ def _host_scopes(host: Iterable[Span], scope_of) -> tuple[ScopeIntervals, list[E
     thread and as events, each with its path."""
     intervals, events = ScopeIntervals(), []
     for span in host:
+        carried = CarriedScopes.parse(span.name)
+        if carried is not None:
+            intervals.carry(span.lane, span.start, span.end, carried)
+            continue
         scope = scope_of(span.name)
         if scope is not None:
             path = intervals.add(span.lane, span.start, span.end, scope)

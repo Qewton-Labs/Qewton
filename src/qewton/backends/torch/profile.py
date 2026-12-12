@@ -8,6 +8,7 @@ from torch.profiler import ProfilerActivity, profile, record_function
 
 from qewton.backends.profile import (
     Attribution,
+    CarriedScopes,
     Component,
     DeviceTrace,
     Event,
@@ -87,6 +88,9 @@ class TorchTrace(DeviceTrace):
                       key=lambda e: (e.start_ns(), -e.duration_ns()))
         scopes, events = ScopeIntervals(), []
         for e in host:
+            if (carried := CarriedScopes.parse(e.name())) is not None:
+                scopes.carry(e.start_thread_id(), seconds(e.start_ns()), seconds(e.end_ns()), carried)
+                continue
             if (scope := Scope.parse(e.name())) is None:
                 continue
             path = scopes.add(e.start_thread_id(), seconds(e.start_ns()), seconds(e.end_ns()), scope)
@@ -264,6 +268,10 @@ class TorchProfileBackend(ProfileBackend[torch.Tensor]):
     @staticmethod
     def _scope(scope: Scope) -> contextlib.AbstractContextManager:
         return contextlib.nullcontext() if TorchTrace.running is None else record_function(scope.text)
+
+    @staticmethod
+    def _annotation(text: str) -> contextlib.AbstractContextManager:
+        return contextlib.nullcontext() if TorchTrace.running is None else record_function(text)
 
     @staticmethod
     def trace(device: Device) -> TorchTrace:

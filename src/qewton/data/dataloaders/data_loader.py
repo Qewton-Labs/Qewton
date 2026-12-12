@@ -276,9 +276,12 @@ class DataLoader(DataNode[TensorType]):
             return last[1]
         start = self._batch_start(split_indices)
         started = self._start_batch(start)
-        batch = started.transfer.result()
         self._batch_done(split_indices, start + len(started.indices))
+        # the next batch starts before this one is waited for: a transfer
+        # that waits for the device's queue (TensorFlow) then waits only for
+        # the steps before this one
         self._next_batches[self.mode] = self._start_batch(self._progress[self.mode])
+        batch = started.transfer.result()
         batch = tuple(batch) if len(batch) > 1 else batch[0]
         if self.step is not None:
             self._last_batches[self.mode] = (self.step, batch)

@@ -21,7 +21,12 @@ models do the work of the Qewton models of `backend_steps.py`:
 - `pi-deeponet`: `deeponet` with tanh, physics-informed for the
   integrator: loss mean((du/dx - f)²) at the 64 points (f given there)
   plus 50·mean(u(x_0)²), the derivative by reverse mode through the trunk;
-- `cnn`: 5 convolutions 3×3 with "same" padding, ReLU between.
+- `cnn`: 5 convolutions 3×3 with "same" padding, ReLU between;
+- `pinn-lbfgs`: `pinn` with one L-BFGS step (`LBFGS`) instead of Adam on
+  the points of the step: torch `torch.optim.LBFGS`, JAX `optax.lbfgs`
+  without line search in one jitted loop (optax's two-loop recursion,
+  scaled as torch's but without torch's first step of at most lr/|g|₁),
+  none in TensorFlow.
 
 torch's builders also take `graphed`: the whole step (forward, backward,
 fused Adam) recorded once as a CUDA graph and replayed, the batch copied
@@ -35,6 +40,12 @@ import math
 import numpy as np
 
 LR = 1e-3
+#: L-BFGS of `pinn-lbfgs`: a fixed number of updates per step, so every
+#: variant evaluates the loss as often: no line search, and tolerances of
+#: -inf (torch's loop also stops at a direction that does not descend,
+#: which new points each step make frequent).
+LBFGS = {"lr": 0.01, "max_iter": 20, "history_size": 100,
+         "tolerance_grad": -math.inf, "tolerance_change": -math.inf}
 
 
 def _layers(sizes):
@@ -122,6 +133,28 @@ def torch_builders():
             return ((lap + 1.0) ** 2).mean()
 
         return trainer(model, loss_of, False, graphed)
+
+    def pinn_lbfgs(n_points, compiled, graphed=False):
+        if compiled or graphed:
+            raise NotImplementedError("torch.compile does not differentiate twice")
+        model = fcn(_fcn_sizes(2, 64, 1, 3), nn.Tanh)
+        optimizer = torch.optim.LBFGS(model.parameters(), **LBFGS)
+
+        def step():
+            x = torch.rand(n_points, 2, device=device, requires_grad=True)
+
+            def closure():
+                optimizer.zero_grad(set_to_none=True)
+                u = model(x)
+                (g,) = torch.autograd.grad(u.sum(), x, create_graph=True)
+                lap = sum(torch.autograd.grad(g[:, i].sum(), x, create_graph=True)[0][:, i] for i in range(2))
+                loss = ((lap + 1.0) ** 2).mean()
+                loss.backward()
+                return loss
+
+            return optimizer.step(closure).detach()
+
+        return step, sync
 
     def batches(n_data, batch, *shapes):
         data = [torch.randn(n_data, *shape, device=device) for shape in shapes]
@@ -223,7 +256,8 @@ def torch_builders():
         model = nn.Sequential(*layers).to(device)
         return supervised(model, batches(n_data, batch, (3, grid, grid), (3, grid, grid)), compiled, graphed)
 
-    return {"pinn": pinn, "mlp": mlp, "fno": fno, "deeponet": deeponet, "pi-deeponet": pi_deeponet, "cnn": cnn}
+    return {"pinn": pinn, "mlp": mlp, "fno": fno, "deeponet": deeponet, "pi-deeponet": pi_deeponet, "cnn": cnn,
+            "pinn-lbfgs": pinn_lbfgs}
 
 
 # endregion
@@ -287,6 +321,37 @@ def jax_builders():
             return jnp.mean((lap + 1.0) ** 2)
 
         return trainer(params, loss, lambda key: (jax.random.uniform(key, (n_points, 2), f32),))
+
+    def pinn_lbfgs(n_points, compiled):
+        params = fcn_params(_fcn_sizes(2, 64, 1, 3))
+
+        def loss(params, x):
+            u = lambda p: fcn(params, p, jnp.tanh)[0]  # noqa: E731
+            lap = jax.vmap(lambda p: jnp.trace(jax.hessian(u)(p)))(x)
+            return jnp.mean((lap + 1.0) ** 2)
+
+        optimizer = optax.lbfgs(LBFGS["lr"], memory_size=LBFGS["history_size"], linesearch=None)
+        state = {"params": params, "opt": optimizer.init(params), "key": jax.random.key(1)}
+
+        @jax.jit
+        def jitted(params, opt, key):
+            key, sub = jax.random.split(key)
+            x = jax.random.uniform(sub, (n_points, 2), f32)
+
+            def update(_, carry):
+                params, opt = carry
+                grads = jax.grad(loss)(params, x)
+                updates, opt = optimizer.update(grads, opt, params)
+                return optax.apply_updates(params, updates), opt
+
+            params, opt = jax.lax.fori_loop(0, LBFGS["max_iter"], update, (params, opt))
+            return params, opt, key
+
+        def step():
+            state["params"], state["opt"], state["key"] = jitted(state["params"], state["opt"], state["key"])
+            return jax.tree_util.tree_leaves(state["params"])
+
+        return step, sync_of(state)
 
     def gathered(n_data, batch, *shapes):
         data = [jax.random.normal(next(keys), (n_data, *shape), f32) for shape in shapes]
@@ -386,7 +451,8 @@ def jax_builders():
 
         return supervised(params, model, gathered(n_data, batch, (3, grid, grid), (3, grid, grid)))
 
-    return {"pinn": pinn, "mlp": mlp, "fno": fno, "deeponet": deeponet, "pi-deeponet": pi_deeponet, "cnn": cnn}
+    return {"pinn": pinn, "mlp": mlp, "fno": fno, "deeponet": deeponet, "pi-deeponet": pi_deeponet, "cnn": cnn,
+            "pinn-lbfgs": pinn_lbfgs}
 
 
 # endregion
@@ -548,7 +614,11 @@ def tensorflow_builders():
 
         return supervised(params, model, gathered(n_data, batch, (grid, grid, 3), (grid, grid, 3)))
 
-    return {"pinn": pinn, "mlp": mlp, "fno": fno, "deeponet": deeponet, "pi-deeponet": pi_deeponet, "cnn": cnn}
+    def pinn_lbfgs(n_points, compiled):
+        raise NotImplementedError("TensorFlow has no native L-BFGS")
+
+    return {"pinn": pinn, "mlp": mlp, "fno": fno, "deeponet": deeponet, "pi-deeponet": pi_deeponet, "cnn": cnn,
+            "pinn-lbfgs": pinn_lbfgs}
 
 
 # endregion

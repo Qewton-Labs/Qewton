@@ -15,7 +15,10 @@ runs of the same step in a phase are repetitions of one evaluation:
 
 In training (DL backends), all evaluations of an L-BFGS step see one
 batch (`GraphBasedTrainer`) and draw the same numbers
-(`FunctionBasedTrainer`): `test_lbfgs_step_evaluates_one_batch_and_key`.
+(`FunctionBasedTrainer`): `test_lbfgs_step_evaluates_one_batch_and_key`;
+compiled, on a GPU if there is one (torch: a CUDA graph replayed per
+evaluation), a random node draws the same numbers in every evaluation of
+a step: `test_compiled_lbfgs_step_draws_once`.
 """
 
 from __future__ import annotations
@@ -47,6 +50,16 @@ class Noise(Node):
 
     def forward(self, x: TensorType) -> TensorType:
         return x * self.backend.random.normal(tuple(int(n) for n in x.shape))
+
+
+class BatchNoise(Node):
+    """`Noise` for batches of 3 rows, on the device of its input (also
+    while traced)."""
+
+    properties = DEFAULT_PROPERTIES | {NodeProperty.RANDOM}
+
+    def forward(self, x: TensorType) -> TensorType:
+        return x * self.backend.random.normal((3, 1), device=self.backend.device_of(x))
 
 
 class RecordingLoader(DataLoader):
@@ -221,3 +234,46 @@ def test_lbfgs_step_evaluates_one_batch_and_key(backend, trainer, tmp_path):
     FunctionBasedTrainer(phase, [loss], [model], enable_logging=False,
                          save_path=str(tmp_path)).run(show_progress=False)
     _assert_one_per_step(drawn)
+
+
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+def test_compiled_lbfgs_step_draws_once(backend, tmp_path, monkeypatch):
+    import torch
+
+    from qewton.backends.lbfgs import LBFGS as SharedLBFGS
+
+    # a step too small to change the parameters: evaluations of a step
+    # differ only if they draw differently
+    phase = OptimizationPhase(optimizer=LBFGS(backend=backend), lr=1e-12, max_iterations=2,
+                              optimizer_args={"max_iter": 3, "tolerance_change": 0.0})
+    model = _model(backend)
+    with use_backend(backend):
+        loader = _loader(backend, DATA / 24.0, batch_size=3, splitting_ratio=(1.0, 0.0, 0.0))
+        noise, constraint = BatchNoise(), MSEConstraint()
+    graph = qewton.Graph()
+    graph.connect(loader.output_ports[0], noise.input_ports[0])
+    graph.connect(noise.output_ports[0], model.input_ports[0])
+    graph.connect(model.output_ports[0], constraint.input_1)
+    graph.connect(loader.output_ports[1], constraint.input_2)
+    seen: list = []
+
+    def recording(step):
+        def evaluated(value):
+            seen.append((step, float(value if not isinstance(value, tuple) else value[0])))
+            return value
+        return evaluated
+
+    def torch_step(optimizer, closure, _step=torch.optim.LBFGS.step):
+        evaluated = recording(len({s for s, _ in seen}))
+        return _step(optimizer, lambda: evaluated(closure()))
+
+    def shared_update(optimizer, x, loss_and_grad, _update=SharedLBFGS.update):
+        evaluated = recording(len({s for s, _ in seen}))
+        return _update(optimizer, x, lambda flat: evaluated(loss_and_grad(flat)))
+
+    monkeypatch.setattr(torch.optim.LBFGS, "step", torch_step)
+    monkeypatch.setattr(SharedLBFGS, "update", shared_update)
+    device = qewton.cuda(0) if torch.cuda.is_available() else qewton.cpu
+    GraphBasedTrainer([phase], [graph], [constraint], save_path=str(tmp_path), enable_logging=False,
+                      compile=True, device=device).run(show_progress=False)
+    _assert_one_per_step(seen)

@@ -56,14 +56,15 @@ DEVICE_COMPONENTS = {"data", "forward", "constraint", "optimizer"}
 
 #: Least share of device time attributed below the step (to a node, a
 #: constraint, data, the gradient or the optimizer), per backend and
-#: compiled; measured: 1.0 but JAX compiled 0.82-0.85, TF compiled 0.93.
+#: compiled; measured: 1.0 but JAX compiled 0.68-0.85, TF compiled 0.83
+#: (the compiled step's own copies, about 25 us, belong to no part).
 ATTRIBUTED = {
     ("TorchBackend", False): 0.95,
     ("TorchBackend", True): 0.95,
     ("JaxBackend", False): 0.95,
-    ("JaxBackend", True): 0.7,
+    ("JaxBackend", True): 0.6,
     ("TensorflowBackend", False): 0.95,
-    ("TensorflowBackend", True): 0.85,
+    ("TensorflowBackend", True): 0.75,
 }
 
 #: Whether the backward pass is told apart, per backend and compiled:

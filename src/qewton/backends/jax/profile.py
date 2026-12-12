@@ -133,6 +133,10 @@ class JaxProfileBackend(ProfileBackend[jax.Array]):
         return NamedScope(jax.profiler.TraceAnnotation(scope.text), names)
 
     @staticmethod
+    def _annotation(text: str) -> contextlib.AbstractContextManager:
+        return jax.profiler.TraceAnnotation(text)
+
+    @staticmethod
     def trace(device: Device) -> JaxTrace:
         return JaxTrace()
 

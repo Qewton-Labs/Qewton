@@ -122,6 +122,8 @@ class _GraphPart:
         if self.keys_on_host:
             keys = [self.graph.run_key(b, train, iteration) for b in self.key_backends]
         else:
+            for backend in self.key_backends:  # drawn here, not while a compiled step traces
+                self.graph.run_seed(backend)
             keys = [b.random.fold_data(iteration) for b in self.key_backends]
         return fixed, [[self.host_values[place] for place in self.reads], varying], keys
 

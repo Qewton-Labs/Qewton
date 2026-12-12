@@ -171,7 +171,8 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
 
     @staticmethod
     def lbfgs(parameters: list, lr: float, **options: Any) -> LBFGS:
-        return LBFGS(JaxMathBackend, lr, **options)
+        # the arithmetic of an update op by op would cost about a dispatch per history entry
+        return LBFGS(JaxMathBackend, lr, compile=lambda direction: JaxProgram(direction, "lbfgs"), **options)
 
     @staticmethod
     def step_function(optimizer: JaxOptimizer | LBFGS, losses_of: Callable, compiled: bool) -> StepFunction:

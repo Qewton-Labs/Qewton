@@ -102,6 +102,8 @@ class Graph(Serializable):
         self._waiting: list[tuple] = []
         self._values: dict[tuple, Any] = {}
         self._plan: Plan | None = None
+        # The GraphNodes whose inner steps the plan runs in their place.
+        self._inner_runs: frozenset = frozenset()
         # The places the last run was asked to keep; None if it kept all.
         self._kept: frozenset | None = None
         # The keys of runs (`seed`): the seed of their first key, None until
@@ -110,7 +112,7 @@ class Graph(Serializable):
         self._runs: dict[EvaluationPhase, int] = {}
 
     #: Rebuilt from the structure when needed, never saved.
-    _TRANSIENT = ("_matching", "_waiting", "_values", "_plan", "_kept")
+    _TRANSIENT = ("_matching", "_waiting", "_values", "_plan", "_inner_runs", "_kept")
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
         keys = [k for k in self.__dict__ if k not in self._TRANSIENT]
@@ -119,7 +121,7 @@ class Graph(Serializable):
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
         self._matching, self._waiting, self._values, self._plan = Matching(), [], {}, None
-        self._kept = None
+        self._inner_runs, self._kept = frozenset(), None
         # files saved before keys of runs
         self.__dict__.setdefault("_seed", None)
         self.__dict__.setdefault("_runs", {})
@@ -158,10 +160,16 @@ class Graph(Serializable):
         """The key of the run of `step` in `mode` for the random nodes of
         `backend` (see :meth:`seed`); `step` may be a number or a value of
         the backend (e.g. inside a compiled step, see `random.fold_data`)."""
+        random = backend.random
+        return random.fold_in(random.fold_in(random.key(self.run_seed(backend)), mode.value), step)
+
+    def run_seed(self, backend: type) -> int:
+        """The seed of the run keys (:meth:`seed`); without one, drawn from
+        `backend`'s global generator, on the host, so before a compiled
+        step derives keys from it."""
         if self._seed is None:
             self._seed = backend.random.seed()
-        random = backend.random
-        return random.fold_in(random.fold_in(random.key(self._seed), mode.value), step)
+        return self._seed
 
     def run_keys(self, plan: Plan, mode: EvaluationPhase, step: int | None = None) -> dict:
         """The keys a run of `plan` (steps of this graph) draws from as
@@ -230,12 +238,21 @@ class Graph(Serializable):
             if path and node is path[-1]:
                 return self._source(path[:-1], port)
             return (path, port)
-        if node in structure.nodes and isinstance(node, GraphNode) and node.runs_inner_steps:
+        if node in structure.nodes and isinstance(node, GraphNode) and self._runs_inner_steps(node):
             return self._source(path + (node,), port)
         for edge in structure.edges_to_outside + structure.skip_connections:
             if edge.to_port is port:
                 return self._source(path, edge.from_port)
         return (path, port)
+
+    def _runs_inner_steps(self, node) -> bool:
+        """Whether the steps of the inner graph of the GraphNode `node` run in
+        its place: as planned (a change, e.g. of `FusedGraphNode.fused`,
+        takes effect when the graph plans anew), as the node says while
+        planning."""
+        if self._plan is None:
+            return node.runs_inner_steps
+        return node in self._inner_runs
 
     def config_of(self, port: Port, within=None) -> DataConfiguration | None:
         """The matched data configuration of `port` in this graph.
@@ -1067,12 +1084,16 @@ class Graph(Serializable):
         graph. Inputs read the place of the output that computes their
         value (see :meth:`_source`).
         """
+        self._plan = None  # sources follow the nodes while planning
         self._rebuild(refine=True)
-        self._plan = plan_steps(
-            self._list_steps(()), lambda place: self.config_of(place[1], within=place[0])
-        )
+        inner_runs: set = set()
+        steps = self._list_steps((), inner_runs)
+        self._inner_runs = frozenset(inner_runs)
+        self._plan = plan_steps(steps, lambda place: self.config_of(place[1], within=place[0]))
 
-    def _list_steps(self, path: tuple) -> list[Step]:
+    def _list_steps(self, path: tuple, inner_runs: set) -> list[Step]:
+        """The steps of the nodes at `path`; adds the GraphNodes whose inner
+        steps run in their place to `inner_runs`."""
         from qewton.graphs.control_nodes.graph_node import GraphNode
 
         structure = self._structure(path)
@@ -1082,7 +1103,8 @@ class Graph(Serializable):
         steps = []
         for node in structure.sorted_nodes:
             if isinstance(node, GraphNode) and node.runs_inner_steps:
-                steps.extend(self._list_steps(path + (node,)))
+                inner_runs.add(node)
+                steps.extend(self._list_steps(path + (node,), inner_runs))
                 continue
             sources = tuple(self._source(path, port) for port in node.input_ports)
             outputs = tuple((path, port) for port in node.output_ports)

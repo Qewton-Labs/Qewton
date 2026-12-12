@@ -4,8 +4,10 @@ The algorithm and its strong Wolfe line search follow
 `torch.optim.LBFGS` line by line, on the parameters as one flat vector;
 every evaluation of the losses (also in the line search) is a call of
 the given function, so a backend runs its own compiled steps without
-tracing the search. TensorFlow and JAX optimize with it, so all backends
-take the same steps.
+tracing the search. The arithmetic of an update (the history and the
+two-loop recursion, `LBFGS.direction`) is one function on arrays of fixed
+shape, which a backend may compile. TensorFlow and JAX optimize with it,
+so all backends take the same steps.
 """
 
 from __future__ import annotations
@@ -27,11 +29,15 @@ class LBFGS:
         lr: The learning rate.
         max_iter, max_eval, tolerance_grad, tolerance_change, history_size,
         line_search_fn: As in `torch.optim.LBFGS`.
+        compile: Compiles `direction` (e.g. `jax.jit`); None runs it op by
+            op. Its history holds `history_size` entries of the size of the
+            parameters, unused ones zero.
     """
 
     def __init__(self, math: Any, lr: float = 1.0, max_iter: int = 20, max_eval: int | None = None,
                  tolerance_grad: float = 1e-7, tolerance_change: float = 1e-9, history_size: int = 100,
-                 line_search_fn: str | None = None) -> None:
+                 line_search_fn: str | None = None,
+                 compile: Callable[[Callable], Callable] | None = None) -> None:
         if line_search_fn not in (None, "strong_wolfe"):
             raise ValueError(f"L-BFGS has no line search {line_search_fn!r}.")
         self.math = math
@@ -42,6 +48,40 @@ class LBFGS:
         self.tolerance_grad, self.tolerance_change = tolerance_grad, tolerance_change
         self.history_size, self.line_search_fn = history_size, line_search_fn
         self.state: dict[str, Any] = {"func_evals": 0, "n_iter": 0}
+        self._direction = self.direction if compile is None else compile(self.direction)
+
+    def direction(self, flat_grad: Any, prev_flat_grad: Any, s: Any, old_dirs: Any, old_stps: Any, ro: Any,
+                  H_diag: Any) -> tuple[Any, ...]:
+        """The arithmetic of an update after the first: the history with
+        the last step `s` and its change of the gradient (if their product
+        exceeds 1e-10; the oldest entry leaves a full history), and the
+        direction of the two-loop recursion from it. `old_dirs`,
+        `old_stps` (`history_size` × parameters) and `ro` hold the history
+        oldest first, unused entries zero. Returns the direction, the
+        history (`old_dirs`, `old_stps`, `ro`, `H_diag`) and the
+        directional derivative of the gradient along the direction."""
+        math = self.math
+        y = flat_grad - prev_flat_grad
+        ys = math.sum(y * s)
+        taken = ys > 1e-10
+
+        def added(history, entry):
+            return math.where(taken, math.concatenate([history[1:], math.expand_dims(entry, 0)]), history)
+
+        old_dirs, old_stps = added(old_dirs, y), added(old_stps, s)
+        ro = added(ro, 1.0 / ys)
+        H_diag = math.where(taken, ys / math.sum(y * y), H_diag)
+        size = self.history_size
+        al = [None] * size
+        q = -flat_grad
+        for i in range(size - 1, -1, -1):
+            al[i] = math.sum(old_stps[i] * q) * ro[i]
+            q = q - al[i] * old_dirs[i]
+        r = q * H_diag
+        for i in range(size):
+            be_i = math.sum(old_dirs[i] * r) * ro[i]
+            r = r + (al[i] - be_i) * old_stps[i]
+        return r, old_dirs, old_stps, ro, H_diag, math.sum(flat_grad * r)
 
     def update(self, x: Any, loss_and_grad: Callable[[Any], tuple[float, Any]]) -> Any:
         """One step on the flat parameters `x` (a vector of the backend),
@@ -64,34 +104,18 @@ class LBFGS:
             state["n_iter"] += 1
             if state["n_iter"] == 1:
                 d = -flat_grad
-                old_dirs, old_stps, ro, H_diag = [], [], [], 1.0
+                old_dirs = old_stps = math.broadcast_to(math.zeros_like(flat_grad),
+                                                        (opt.history_size, *math.shape(flat_grad)))
+                ro = math.broadcast_to(math.zeros_like(flat_grad[:1]), (opt.history_size,))
+                H_diag = math.ones_like(flat_grad[0])
+                gtd = _dot(math, flat_grad, d)
             else:
-                y = flat_grad - prev_flat_grad
-                s = d * t
-                ys = _dot(math, y, s)
-                if ys > 1e-10:
-                    if len(old_dirs) == opt.history_size:
-                        old_dirs.pop(0)
-                        old_stps.pop(0)
-                        ro.pop(0)
-                    old_dirs.append(y)
-                    old_stps.append(s)
-                    ro.append(1.0 / ys)
-                    H_diag = ys / _dot(math, y, y)
-                al = [0.0] * len(old_dirs)
-                q = -flat_grad
-                for i in range(len(old_dirs) - 1, -1, -1):
-                    al[i] = _dot(math, old_stps[i], q) * ro[i]
-                    q = q - al[i] * old_dirs[i]
-                d = r = q * H_diag
-                for i in range(len(old_dirs)):
-                    be_i = _dot(math, old_dirs[i], r) * ro[i]
-                    r = r + (al[i] - be_i) * old_stps[i]
-                d = r
+                d, old_dirs, old_stps, ro, H_diag, gtd = self._direction(
+                    flat_grad, prev_flat_grad, d * t, old_dirs, old_stps, ro, H_diag)
+                gtd = float(gtd)
             prev_flat_grad = flat_grad
             prev_loss = loss
             t = min(1.0, 1.0 / float(math.sum(math.abs(flat_grad)))) * lr if state["n_iter"] == 1 else lr
-            gtd = _dot(math, flat_grad, d)
             if gtd > -opt.tolerance_change:
                 break
             ls_func_evals = 0

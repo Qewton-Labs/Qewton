@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import bisect
+import threading
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
@@ -67,6 +68,34 @@ class Scope:
         except ValueError:
             return None
         return cls(component, label or None)
+
+
+@dataclass(frozen=True)
+class CarriedScopes:
+    """Scopes carried to another thread: the work a thread does for a scope
+    of another one (e.g. copying data for a data loader) belongs to them.
+
+    Its annotation (`text`) marks that work in a trace; the kernels it
+    launches are attributed to `path`, and it is no scope of its own (no
+    host time).
+    """
+
+    path: tuple[Scope, ...]
+
+    #: The start of the annotation's text.
+    PREFIX = "carried="
+
+    @property
+    def text(self) -> str:
+        return self.PREFIX + "|".join(scope.text for scope in self.path)
+
+    @classmethod
+    def parse(cls, text: str) -> CarriedScopes | None:
+        """The carried scopes named by `text`; None if it names none."""
+        if not text.startswith(cls.PREFIX):
+            return None
+        path = tuple(Scope.parse(part) for part in text.removeprefix(cls.PREFIX).split("|"))
+        return None if None in path else cls(path)  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -196,6 +225,11 @@ class ScopeIntervals:
         self.by_thread.setdefault(thread, []).append((start, end, path))
         return path
 
+    def carry(self, thread: object, start: float, end: float, carried: CarriedScopes) -> None:
+        """Adds the scopes `carried` to `thread` from `start` to `end`:
+        launches inside belong to them (see `at`)."""
+        self.by_thread.setdefault(thread, []).append((start, end, carried.path))
+
     def at(self, thread: object, time: float) -> tuple[Scope, ...]:
         """The path of the innermost scope of `thread` open at `time`; empty
         if none is."""
@@ -301,6 +335,31 @@ class _Read(AbstractContextManager):
         self._entry.after = recording.in_use()
 
 
+class _Opened(AbstractContextManager):
+    """A scope kept on the list of the scopes open on its thread while it is
+    open (see `ProfileBackend.open_scopes`)."""
+
+    _threads = threading.local()
+
+    def __init__(self, scope: Scope, inner: AbstractContextManager) -> None:
+        self._scope, self._inner = scope, inner
+
+    @classmethod
+    def on_this_thread(cls) -> list[Scope]:
+        if not hasattr(cls._threads, "scopes"):
+            cls._threads.scopes = []
+        return cls._threads.scopes
+
+    def __enter__(self) -> None:
+        self._inner.__enter__()
+        self.on_this_thread().append(self._scope)
+
+    def __exit__(self, *exc) -> None:
+        opened = self.on_this_thread()
+        del opened[len(opened) - 1 - opened[::-1].index(self._scope)]  # one may end out of order
+        self._inner.__exit__(*exc)
+
+
 class ProfileBackend(Backend[TensorType], protocol=True):
     """Measures the work of a backend: waits for it, reads the memory it
     holds on a device, names parts of a computation, records what runs
@@ -314,8 +373,26 @@ class ProfileBackend(Backend[TensorType], protocol=True):
         it. Costs nothing in a compiled function once it is compiled;
         outside a trace, a host scope costs a few microseconds at most."""
         named = cls._scope(scope)
+        if DeviceTrace.open:
+            named = _Opened(scope, named)
         recording = MemoryRecording.running
         return named if recording is None else recording.around(scope, named)
+
+    @staticmethod
+    def open_scopes() -> tuple[Scope, ...]:
+        """The scopes open on this thread, outermost first, while a trace
+        runs (empty otherwise): to carry them to work another thread does
+        for them (:meth:`carried`)."""
+        return tuple(_Opened.on_this_thread()) if DeviceTrace.open else ()
+
+    @classmethod
+    def carried(cls, scopes: tuple[Scope, ...]) -> AbstractContextManager:
+        """The context on another thread doing work for `scopes` (taken by
+        :meth:`open_scopes`): in a running trace, the kernels launched
+        inside are attributed to them (`CarriedScopes`)."""
+        if not scopes or not DeviceTrace.open:
+            return nullcontext()
+        return cls._annotation(CarriedScopes(scopes).text)
 
     @classmethod
     def host_scope(cls, scope: Scope) -> AbstractContextManager:
@@ -330,6 +407,12 @@ class ProfileBackend(Backend[TensorType], protocol=True):
     @abstractmethod
     def _scope(scope: Scope) -> AbstractContextManager:
         """The backend's context naming the work inside it (`scope`)."""
+
+    @staticmethod
+    @abstractmethod
+    def _annotation(text: str) -> AbstractContextManager:
+        """The backend's profiler annotation `text` on the host, in a
+        running trace."""
 
     @staticmethod
     @abstractmethod

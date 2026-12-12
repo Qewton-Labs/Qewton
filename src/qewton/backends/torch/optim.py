@@ -209,17 +209,21 @@ class TorchGraphStep(StepFunction):
                     recording.last[index] = value
             for buffer, state in zip(recording.states, states):
                 buffer.copy_(state)
-        with _seeded(values[0].device, _flatten(inputs.keys)):
-            if self._lbfgs:
-                def closure() -> torch.Tensor:
+        device, keys = values[0].device, _flatten(inputs.keys)
+        if self._lbfgs:
+            def closure() -> torch.Tensor:
+                # seeded per evaluation: a replay advances the generator, and
+                # every evaluation of a step draws what the first drew
+                with _seeded(device, keys):
                     recording.graph.replay()
-                    with torch.no_grad():  # the next evaluation starts from these
-                        for buffer, state in zip(recording.states, recording.new_states):
-                            buffer.copy_(state)
-                    return recording.total
+                with torch.no_grad():  # the next evaluation starts from these
+                    for buffer, state in zip(recording.states, recording.new_states):
+                        buffer.copy_(state)
+                return recording.total
 
-                self.optimizer.step(closure)
-            else:
+            self.optimizer.step(closure)
+        else:
+            with _seeded(device, keys):
                 recording.graph.replay()
         losses = {name: loss.clone() for name, loss in recording.losses.items()}
         return losses, values, [state.clone() for state in recording.new_states]
