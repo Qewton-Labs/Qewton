@@ -5,6 +5,7 @@ from typing import Annotated, Generic, Literal
 from qewton.algorithms.building_blocks.conv import Flattened1dConv
 from qewton.algorithms.building_blocks.creation import Identity
 from qewton.algorithms.building_blocks.math import Add, Multiply
+from qewton.algorithms.building_blocks.initializers import Ones
 from qewton.algorithms.building_blocks.parameters import ParameterNode
 from qewton.backends import Backend, TensorType
 from qewton.config.data_configurations import DataConfiguration
@@ -61,7 +62,7 @@ class SoftGating(GraphNode, Generic[TensorType]):
 
         self.weight = ParameterNode(
             parameter_shape,
-            initial_value=backend.math.ones(parameter_shape),
+            init=Ones(),
             name="weight",
             backend=backend,
         )
@@ -73,7 +74,7 @@ class SoftGating(GraphNode, Generic[TensorType]):
         if bias:
             self.bias = ParameterNode(
                 parameter_shape,
-                initial_value=backend.math.ones(parameter_shape),
+                init=Ones(),
                 name="bias",
                 backend=backend,
             )

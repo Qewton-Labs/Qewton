@@ -4,6 +4,7 @@ and :class:`DeepRitzNet`."""
 from typing import Annotated, Generic
 
 from qewton.algorithms.building_blocks.math import Power, Add
+from qewton.algorithms.building_blocks.initializers import Initializer, Zeros, weight_init_before
 from qewton.algorithms.building_blocks.linear import Linear, Quadratic
 from qewton.algorithms.building_blocks.activation_functions import ReLU, Tanh
 from qewton.backends import Backend, TensorType
@@ -27,8 +28,8 @@ class FFN(GraphNode, Generic[TensorType]):
     Args:
         layer_blocks: The node class computing one layer, e.g.
             :class:`~qewton.algorithms.building_blocks.linear.Linear`. It is
-            called with ``in_neurons``, ``out_neurons``, ``bias`` and
-            ``backend``.
+            called with ``in_neurons``, ``out_neurons``, ``bias``,
+            ``weight_init``, ``bias_init`` and ``backend``.
         in_neurons: The number of input neurons, or a variable whose dimension
             gives it and which is then used as the input feature variable,
             or None to infer it from the connected data.
@@ -39,6 +40,11 @@ class FFN(GraphNode, Generic[TensorType]):
         n_hidden_layers: The number of hidden layers.
         bias: Whether the layers include a bias.
         activation: The activation node class applied after each hidden layer.
+        weight_init: How the weights of every layer are drawn; by default
+            those of a hidden layer as the activation declares
+            (`weight_init_before`), those of the output layer Xavier normal
+            with gain 1.
+        bias_init: How the biases are drawn.
         name: The name of the node.
         backend: The backend used for computations.
 
@@ -72,6 +78,8 @@ class FFN(GraphNode, Generic[TensorType]):
         n_hidden_layers: int | HyperParameter,
         bias: bool | HyperParameter = True,
         activation: type[Node] | HyperParameter = ReLU,
+        weight_init: Initializer | None = None,
+        bias_init: Initializer = Zeros(),
         name: str = "ffn",
         backend: type[Backend[TensorType]] | None = None,
     ):
@@ -98,6 +106,8 @@ class FFN(GraphNode, Generic[TensorType]):
         )
         self.bias = HyperParameter.from_value(bias, "FCN Bias")
         self.activation = HyperParameter.from_value(activation, "FCN Activations")
+        self.weight_init = weight_init
+        self.bias_init = bias_init
 
         self.ellipsis_axes: EllipsisAxes
         # With an open size, the network is built once it is inferred.
@@ -122,17 +132,25 @@ class FFN(GraphNode, Generic[TensorType]):
         self.set_state(NodeState.UNINITIALIZED)
         return super().reset()
 
+    def load(self, serializer, data_config: dict) -> None:
+        super().load(serializer, data_config)
+        # files saved before initializers
+        self.__dict__.setdefault("weight_init", None)
+        self.__dict__.setdefault("bias_init", Zeros())
+
     def _build_network(self, backend):
         nodes: list[Node] = []
         layers = self.n_hidden_layers.value + 1
         for i in range(layers):
+            hidden = i < layers - 1
+            by_activation = weight_init_before(self.activation.value if hidden else None)
             nodes.append(
                 self.layer_blocks(
                     in_neurons=(self.in_neurons if i == 0 else self.hidden_neurons),
-                    out_neurons=(
-                        self.hidden_neurons if i < layers - 1 else self.out_neurons
-                    ),
+                    out_neurons=(self.hidden_neurons if hidden else self.out_neurons),
                     bias=self.bias.value,
+                    weight_init=self.weight_init or by_activation,
+                    bias_init=self.bias_init,
                     backend=backend,
                 )
             )
@@ -234,6 +252,8 @@ class FCN(FFN[TensorType]):
         n_hidden_layers: The number of hidden layers.
         bias: Whether the layers include a bias.
         activation: The activation node class applied after each hidden layer.
+        weight_init: See :class:`FFN`.
+        bias_init: See :class:`FFN`.
         name: The name of the node.
         backend: The backend used for computations.
     """
@@ -246,12 +266,16 @@ class FCN(FFN[TensorType]):
         n_hidden_layers: int | HyperParameter,
         bias: bool | HyperParameter = True,
         activation: type[Node[TensorType]] | HyperParameter = Tanh,
+        weight_init: Initializer | None = None,
+        bias_init: Initializer = Zeros(),
         name: str = "fcn",
         backend: type[Backend[TensorType]] | None = None,
     ):
         backend = backend_or_in_use(backend)
         super().__init__(
             layer_blocks=Linear,
+            weight_init=weight_init,
+            bias_init=bias_init,
             in_neurons=in_neurons,
             hidden_neurons=hidden_neurons,
             out_neurons=out_neurons,
@@ -277,6 +301,8 @@ class QRES(FFN[TensorType]):
         n_hidden_layers: The number of hidden layers.
         bias: Whether the layers include a bias.
         activation: The activation node class applied after each hidden layer.
+        weight_init: See :class:`FFN`.
+        bias_init: See :class:`FFN`.
         name: The name of the node.
         backend: The backend used for computations.
 
@@ -296,12 +322,16 @@ class QRES(FFN[TensorType]):
         n_hidden_layers: int | HyperParameter,
         bias: bool | HyperParameter = True,
         activation: type[Node[TensorType]] | HyperParameter = ReLU,
+        weight_init: Initializer | None = None,
+        bias_init: Initializer = Zeros(),
         name: str = "fcn",
         backend: type[Backend[TensorType]] | None = None,
     ):
         backend = backend_or_in_use(backend)
         super().__init__(
             layer_blocks=Quadratic,
+            weight_init=weight_init,
+            bias_init=bias_init,
             in_neurons=in_neurons,
             hidden_neurons=hidden_neurons,
             out_neurons=out_neurons,

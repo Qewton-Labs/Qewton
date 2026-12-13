@@ -1,5 +1,6 @@
 from typing import Annotated, Literal, Generic
 
+from qewton.algorithms.building_blocks.initializers import Initializer, Ones, Uniform, XavierNormal, Zeros, weight_init_before
 from qewton.algorithms.building_blocks.parameters import ParameterNode
 from qewton.algorithms.building_blocks.state import StateNode
 from qewton.backends import TensorType, DeepLearningBackend
@@ -176,6 +177,9 @@ class Conv(GraphNode, Generic[TensorType]):
             Both input and output channels are divided into groups, and convolutions are
             applied separately to each group. The output is the concatenation of all
             the groups. Defaults to 1.
+        weight_init: How the kernel is drawn; for a convolution followed by
+            an activation, `weight_init_before(activation)`.
+        bias_init: How the bias is drawn.
         backend (type[DeepLearningBackend[TensorType]], optional):
             Defaults to the backend in use.
     """
@@ -190,6 +194,8 @@ class Conv(GraphNode, Generic[TensorType]):
         padding: int | tuple[int, ...] = 0,
         dilation: int | tuple[int, ...] = 1,
         groups: int = 1,
+        weight_init: Initializer = XavierNormal(),
+        bias_init: Initializer = Zeros(),
         name: str = "Convolution",
         backend: type[DeepLearningBackend[TensorType]] | None = None,
         **kwargs,
@@ -198,13 +204,15 @@ class Conv(GraphNode, Generic[TensorType]):
         if isinstance(kernel_size, int) or isinstance(kernel_size, HyperParameter):
             kernel_size = (kernel_size,)
 
+        # the kernel has the shape (out, in, *kernel): the default fans
         self.kernel = ParameterNode(
             (out_channels, in_channels) + kernel_size,
+            init=weight_init,
             name="weight_kernel",
             backend=backend,
         )
         if bias:
-            self.bias = ParameterNode((out_channels,), name="bias", backend=backend)
+            self.bias = ParameterNode((out_channels,), init=bias_init, name="bias", backend=backend)
 
         assert len(kernel_size) in [
             1,
@@ -444,6 +452,7 @@ class DoubleConv(GraphNode, Generic[TensorType]):
             self.padding.current_value,
             self.dilation.current_value,
             self.groups,
+            weight_init=weight_init_before(self.activation.current_value),
             backend=backend,
         )
         self.batch_norm1 = BatchNorm(
@@ -461,6 +470,7 @@ class DoubleConv(GraphNode, Generic[TensorType]):
             self.padding.current_value,
             self.dilation.current_value,
             self.groups,
+            weight_init=weight_init_before(self.activation.current_value),
             backend=backend,
         )
         self.batch_norm2 = BatchNorm(
@@ -556,11 +566,16 @@ class Flattened1dConv(GraphNode[TensorType]):
 
         self.input_node = Identity(backend=backend)
         self.flatten = Flatten(start_dim=self.FIRST_SPATIAL_AXIS, backend=backend)
+        # like torch.nn.Conv1d: uniform in ±1/sqrt(in_channels)
+        bound = _current_value(in_channels) ** -0.5
         self.conv = Conv1D(
-            in_channels, out_channels, kernel_size, bias=bias, backend=backend
-        )
-        self._initialize_like_torch(
-            _current_value(in_channels), _current_value(out_channels), bias, backend
+            in_channels,
+            out_channels,
+            kernel_size,
+            bias=bias,
+            weight_init=Uniform(-bound, bound),
+            bias_init=Uniform(-bound, bound),
+            backend=backend,
         )
         self.unflatten = UnflattenLike(start_dim=self.FIRST_SPATIAL_AXIS, backend=backend)
 
@@ -580,29 +595,6 @@ class Flattened1dConv(GraphNode[TensorType]):
         self._graph.setup(plan=False)
         self.input = self.input_ports[0]
         self.output = self.output_ports[0]
-
-    def _initialize_like_torch(
-        self,
-        in_channels: int,
-        out_channels: int,
-        bias: bool,
-        backend: type[DeepLearningBackend[TensorType]],
-    ) -> None:
-        """Draws kernel and bias like `torch.nn.Conv1d`, which the backend's default
-        parameter initialization does not do.
-
-        The parameters are set up again with these values on the next setup of the graph.
-        """
-        bound = in_channels**-0.5
-        dtype = Float32
-        shapes = [(self.conv.kernel, (out_channels, in_channels, 1))]
-        if bias:
-            shapes.append((self.conv.bias, (out_channels,)))
-        for parameter, shape in shapes:
-            parameter.initial_value = backend.random.uniform(
-                shape, -bound, bound, dtype=dtype
-            )
-            parameter.set_state(NodeState.UNINITIALIZED)
 
     def x_data_config(self) -> DC:
         return DC(self.batch_axes, self.feature_axes_x, self.spatial_axes)
@@ -1209,7 +1201,7 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         if self.weight:
             self.weight_node = self.weight_node if keep_parameters else ParameterNode(
                 (self.num_features.current_value,),
-                initial_value=backend.math.ones((self.num_features.current_value,)),
+                init=Ones(),
                 name="weight",
                 backend=backend,
             )
@@ -1217,7 +1209,7 @@ class BatchNorm(GraphNode, Generic[TensorType]):
         if self.bias:
             self.bias_node = self.bias_node if keep_parameters else ParameterNode(
                 (self.num_features.current_value,),
-                initial_value=backend.math.zeros((self.num_features.current_value,)),
+                init=Zeros(),
                 name="bias",
                 backend=backend,
             )

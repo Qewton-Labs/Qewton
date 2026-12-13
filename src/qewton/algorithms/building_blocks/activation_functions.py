@@ -7,6 +7,7 @@ from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.backends import TensorType, DeepLearningBackend
 from qewton.algorithms.building_blocks.math import Multiply
 from qewton.algorithms.building_blocks.parameters import ParameterNode
+from qewton.algorithms.building_blocks.initializers import HeNormal, XavierNormal
 from qewton.backends.selection import backend_or_in_use
 
 
@@ -84,6 +85,10 @@ class ReLU(Node[TensorType]):
     Returns max(0, x) for each element, effectively zeroing out negative values.
     """
 
+    #: The initializer of the weights of a layer before it (see
+    #: `weight_init_before`).
+    weight_init = HeNormal()
+
     ellipsis_axes = EllipsisAxes()
 
     def forward(
@@ -107,6 +112,10 @@ class Tanh(Node[TensorType]):
     Applies the tanh activation function element-wise to the input tensor.
     Maps input values to the range [-1, 1], providing a smooth, differentiable activation.
     """
+
+    #: The initializer of the weights of a layer before it (see
+    #: `weight_init_before`).
+    weight_init = XavierNormal(gain=5 / 3)
 
     ellipsis_axes = EllipsisAxes()
 
@@ -141,6 +150,10 @@ class Sigmoid(Node[TensorType]):
         >>> output = sigmoid.forward(x)
         >>> # output: approximately [[0.12, 0.5], [0.88, 0.98]]
     """
+
+    #: The initializer of the weights of a layer before it (see
+    #: `weight_init_before`).
+    weight_init = XavierNormal()
 
     ellipsis_axes = EllipsisAxes()
 
@@ -177,6 +190,10 @@ class GELU(Node[TensorType]):
         >>> # output: approximately [[-0.05, 0], [1.95, 4.0]]
     """
 
+    #: The initializer of the weights of a layer before it (see
+    #: `weight_init_before`).
+    weight_init = HeNormal()
+
     ellipsis_axes = EllipsisAxes()
 
     def forward(
@@ -203,6 +220,10 @@ class SoftPlus(Node[TensorType]):
     Attributes:
         ellipsis_axes (EllipsisAxes): Configuration for tensor axes handling.
     """
+
+    #: The initializer of the weights of a layer before it (see
+    #: `weight_init_before`).
+    weight_init = HeNormal()
 
     ellipsis_axes = EllipsisAxes()
 

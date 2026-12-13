@@ -1,10 +1,7 @@
 import jax
-import jax.numpy as jnp
 
 from qewton.backends.jax.device import get_jax_device
-from qewton.backends.jax.random import JaxRandomBackend
-from qewton.backends.param import ParameterBackend, initial_weights
-from qewton.config.devices import cpu
+from qewton.backends.param import ParameterBackend
 
 
 class JaxParameterBackend(ParameterBackend[jax.Array]):
@@ -12,16 +9,10 @@ class JaxParameterBackend(ParameterBackend[jax.Array]):
     of functions, so there is no gradient flag."""
 
     @staticmethod
-    def initialize(shape=None, tensor=None) -> jax.Array:
-        if tensor is not None:
-            if not isinstance(tensor, jax.Array):
-                raise TypeError(f"JAX can only work with jax.Arrays, but got {type(tensor)} instead.")
-            return tensor
-        if shape is None:
-            raise ValueError("Either 'shape' or 'tensor' must be provided to initialize.")
-        if len(shape) <= 1:
-            return jnp.zeros(shape, jnp.float32, device=get_jax_device(cpu))
-        return initial_weights(JaxRandomBackend, shape)
+    def initialize(tensor: jax.Array) -> jax.Array:
+        if not isinstance(tensor, jax.Array):
+            raise TypeError(f"JAX can only work with jax.Arrays, but got {type(tensor)} instead.")
+        return tensor
 
     @staticmethod
     def to(data: jax.Array, device) -> jax.Array:

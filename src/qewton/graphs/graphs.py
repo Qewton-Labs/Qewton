@@ -7,6 +7,7 @@ from contextlib import contextmanager, ExitStack, nullcontext
 from typing import Any, Callable, Iterable, TYPE_CHECKING
 from warnings import warn
 import inspect
+import zlib
 import numpy as np
 
 from qewton.config.axes import FeatureAxes
@@ -135,13 +136,16 @@ class Graph(Serializable):
         numbers whatever other random nodes there are. Without a seed, it
         is drawn from the backend's global generator at the first run
         (`set_seed` determines it). Seed and steps are saved with the
-        graph; the steps start again at 0.
+        graph; the steps start again at 0. Parameters not drawn yet draw
+        their initial values from `seed` too (`ParameterNode`).
 
         Args:
             seed: The seed; None draws one at the next run.
         """
         self._seed = seed
         self._runs = {}
+        if self._plan is not None:
+            self._key_initial_values()
 
     def _step_of(self, mode: EvaluationPhase, step: int | None) -> int:
         """`step`, or the step after the last run of `mode`; the next run
@@ -1090,6 +1094,28 @@ class Graph(Serializable):
         steps = self._list_steps((), inner_runs)
         self._inner_runs = frozenset(inner_runs)
         self._plan = plan_steps(steps, lambda place: self.config_of(place[1], within=place[0]))
+        self._key_initial_values()
+
+    def _key_initial_values(self) -> None:
+        """Give every node, inside GraphNodes too, the key of its initial
+        values (`Node.key_initial_values`): from the path of GraphNode
+        names to it and its own name, the n-th node of the same path
+        numbered n, in the order of the sorted nodes."""
+        from qewton.graphs.control_nodes.graph_node import GraphNode
+
+        occurrences: dict[str, int] = {}
+
+        def key(graph: Graph, path: tuple[str, ...]) -> None:
+            for node in graph.sorted_nodes:
+                if isinstance(node, GraphNode):
+                    key(node._graph, path + (node.name,))
+                    continue
+                name = "/".join(path + (node.name,))
+                occurrence = occurrences.get(name, 0)
+                occurrences[name] = occurrence + 1
+                node.key_initial_values(self, zlib.crc32(f"{name}#{occurrence}".encode()) & 0x7FFFFFFF, len(path))
+
+        key(self, ())
 
     def _list_steps(self, path: tuple, inner_runs: set) -> list[Step]:
         """The steps of the nodes at `path`; adds the GraphNodes whose inner

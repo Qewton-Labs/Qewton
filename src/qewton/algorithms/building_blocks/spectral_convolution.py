@@ -2,6 +2,7 @@
 
 from typing import Annotated, Literal, get_args
 
+from qewton.algorithms.building_blocks.initializers import Normal
 from qewton.algorithms.building_blocks.parameters import ParameterNode
 from qewton.backends import Backend, TensorType
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes, GeometryAxes
@@ -267,9 +268,8 @@ class SpectralConv(GraphNode[TensorType]):
         weight_shape = (in_channels, out_channels, *self.kept_modes)
         self.weight = ParameterNode(
             weight_shape,
-            initial_value=backend.random.normal(
-                weight_shape, std=init_std, dtype=Complex64
-            ),
+            init=Normal(std=init_std),
+            dtype=Complex64,
             name="weight",
             backend=backend,
         )
@@ -277,7 +277,7 @@ class SpectralConv(GraphNode[TensorType]):
             bias_shape = (out_channels, *(1,) * len(n_modes))
             self.bias = ParameterNode(
                 bias_shape,
-                initial_value=backend.random.normal(bias_shape, std=init_std),
+                init=Normal(std=init_std),
                 name="bias",
                 backend=backend,
             )

@@ -1,5 +1,6 @@
 from typing import Annotated, Generic, Literal
 
+from qewton.algorithms.building_blocks.initializers import Initializer, Zeros, weight_init_before
 from qewton.algorithms.building_blocks.conv import (
     Conv,
     DoubleConv,
@@ -71,6 +72,11 @@ class CNN(GraphNode, Generic[TensorType]):
             Defaults to True.
         activation (type[Node] | HyperParameter, optional): What activation function
             should be used. Defaults to ReLU.
+        weight_init: How the kernels of every layer are drawn; by default
+            those of a hidden layer as the activation declares
+            (`weight_init_before`), those of the last layer Xavier normal
+            with gain 1.
+        bias_init: How the biases are drawn.
         name (str, optional): The name of this node. Defaults to "ccn".
         backend (type[DeepLearningBackend[TensorType]], optional): The computation
             backend. Defaults to the backend in use.
@@ -85,6 +91,8 @@ class CNN(GraphNode, Generic[TensorType]):
         kernel_size: int | HyperParameter | tuple[int | HyperParameter, ...],
         bias: bool | HyperParameter = True,
         activation: type[Node] | HyperParameter = ReLU,
+        weight_init: Initializer | None = None,
+        bias_init: Initializer = Zeros(),
         name: str = "ccn",
         backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
@@ -111,6 +119,8 @@ class CNN(GraphNode, Generic[TensorType]):
         )
         self.bias = HyperParameter.from_value(bias, "CCN Bias")
         self.activation = HyperParameter.from_value(activation, "CCN Activations")
+        self.weight_init = weight_init
+        self.bias_init = bias_init
         if isinstance(kernel_size, int) or isinstance(kernel_size, HyperParameter):
             kernel_size = (kernel_size,)
         self.kernel_size: list[HyperParameter] = []
@@ -135,10 +145,17 @@ class CNN(GraphNode, Generic[TensorType]):
             self._graph.setup(plan=False)
         self._state = NodeState.UNINITIALIZED
 
+    def load(self, serializer, data_config: dict) -> None:
+        super().load(serializer, data_config)
+        # files saved before initializers
+        self.__dict__.setdefault("weight_init", None)
+        self.__dict__.setdefault("bias_init", Zeros())
+
     def _build_network(self, backend):
         nodes: list[Node] = []
         layers = self.n_hidden_layers.value + 1
         for i in range(layers):
+            by_activation = weight_init_before(self.activation.value if i < layers - 1 else None)
             nodes.append(
                 Conv(
                     in_channels=(
@@ -152,6 +169,8 @@ class CNN(GraphNode, Generic[TensorType]):
                     kernel_size=tuple(self.kernel_size),
                     padding=tuple((k.value - 1) // 2 for k in self.kernel_size),
                     bias=self.bias.value,
+                    weight_init=self.weight_init or by_activation,
+                    bias_init=self.bias_init,
                     name=f"conv_{i}",
                     backend=backend,
                 )

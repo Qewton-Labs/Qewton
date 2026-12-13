@@ -1,6 +1,7 @@
 from typing import Annotated, Generic, Literal
 import math
 
+from qewton.algorithms.building_blocks.initializers import weight_init_before
 from qewton.algorithms.building_blocks.conv import (
     Conv,
     AvgPool1D,
@@ -190,6 +191,7 @@ class ConvolutionalEncoder(GraphNode, Generic[TensorType]):
                     kernel_size=self.conv_kernel_size.value,
                     padding=tuple((k - 1) // 2 for k in self.conv_kernel_size.value),
                     bias=self.bias.value,
+                    weight_init=weight_init_before(self.activation.value),
                     name=f"conv_{i}",
                     backend=backend,
                 )
