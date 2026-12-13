@@ -29,7 +29,7 @@ if single_time_step:
     dc = qewton.DataConfiguration(geometry, fields)
     time_values = None
 else:
-    meshes, data = load_all_data(path, num=5)
+    meshes, data = load_all_data(path, num=None)
 
     timestep = 0.05
     time_values = timestep * np.arange(len(meshes))

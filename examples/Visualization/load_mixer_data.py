@@ -217,8 +217,8 @@ def make_mesh(vertices, cells, filterTs):
     cells = split_quads(cells)
     # plot_mesh(vertices, cells)
     marker_labels = {
-        "Mixer surface": (1, 1),
-        "Container boundary": (2, 1),
+        "Mixer surface": (2, 1),
+        "Container boundary": (1, 1),
         "inside": (1, 2),
     }
 
@@ -227,7 +227,6 @@ def make_mesh(vertices, cells, filterTs):
     faces = []
     face_markers = []
     for i, b in enumerate(boundary[0:2]):
-        # b = b[:3]
         faces += b
         face_markers += [i + 1] * len(b)
     cell_markers = [1] * len(cells)
