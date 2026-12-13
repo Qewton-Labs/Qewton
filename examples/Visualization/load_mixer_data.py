@@ -253,7 +253,7 @@ def make_similar_mesh(vertices, cells, ref_mesh):
 
 def load_data(results_path, filterTs=True):
     files = frame_files(results_path)
-    d = get_frame(files[-10])
+    d = get_frame(files[-1])
     mesh = make_mesh(d["xy"], d["cells"], filterTs)
     return mesh, d
 
@@ -262,6 +262,8 @@ def load_all_data(results_path, filterTs=True, num=None):
     import time
 
     files = frame_files(results_path)
+    if not files:
+        raise RuntimeError("Data not found: " + results_path)
     meshes = []
     data = []
     # files = files[::20]
