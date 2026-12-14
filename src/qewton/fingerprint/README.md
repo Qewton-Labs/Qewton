@@ -119,10 +119,48 @@ DeepONet from data (FCNDeepONet) [operator learning]: suitable, score +3.2 (4 of
 - Families (`Family`) and fits (`Fit`) are enums; add a family member for a new kind
   of method.
 
+### Settings
+
+A suitable approach also suggests first values for the parameters of its component
+(`Approach.settings(fingerprint)`, none by default). Each `Setting` has a `name`, a
+`value` (None, printed "?", if a feature it reads is not known) and why; they are
+printed after the preferences:
+
+```
+PCA Network (PCANet) [operator learning]: suitable, score +8.2 (5 of 5 preferences known)
+   ...
+  settings:
+    pca_n_input = 4  (pod.inputs.modes = 4)
+    pca_n_output = 8  (2 x pod.outputs.modes = 4)
+    fcn_hidden_layers = 1  (linear: a linear fit reaches R² 1.00)
+    fcn_hidden_neurons = 32  (4 per mode of the wider side (8), rounded up to a power of two)
+    normalize_data = True  (values.scale_ratio = 36.1, above 10)
+```
+
+They are a starting point to tune from, not tuned values. The rules of the built-in
+networks, with their numbers as class constants a subclass can change:
+
+- **Nonlinearity** (`Nonlinearity.of`) sets the depth of every network: from
+  `mapping.linear_score` (LINEAR from R² 0.99, WEAK from 0.9, MODERATE from 0.5,
+  else STRONG); without a data analysis, LINEAR for linear equations whose varying
+  inputs enter the source only, else MODERATE as a guess.
+- **PCA-Net**: `pca_n_input` = `pod.inputs.modes`; `pca_n_output` = twice
+  `pod.outputs.modes` (the output error is at least what its modes leave out), at
+  most one per sample; `fcn_hidden_layers` 1 to 4 by nonlinearity;
+  `fcn_hidden_neurons` 4 per mode of the wider side as a power of two in 32 to 512;
+  `normalize_data` if `values.scale_ratio` is above 10 or not known.
+- **FNO**: `n_modes` = twice the larger of `fourier.inputs.modes` and
+  `fourier.outputs.modes` on each spatial axis (FNO counts the wavenumbers with both
+  signs); `n_layers` 2 to 5 and `hidden_channels` 32 or 64 by nonlinearity.
+- **PINN**: `activation` Tanh (smooth, so the derivatives in the residual do not
+  vanish); `n_hidden_layers` 4 for linear and 6 for nonlinear equations;
+  `hidden_neurons` 32 per input coordinate (space and time); collocation points 100
+  along each coordinate of a set, at most 100000: per bulk equation on the domain,
+  per condition on a set one coordinate lower.
+
 The built-in approaches are in `approaches/builtin.py`: finite elements, a PINN with
-a fully connected network, a DeepONet from data, a physics-informed DeepONet and
-PCA-Net. An FNO would read the Fourier features (`FourierFeature`: mode share, tail,
-periodic) on top of requiring fields on a grid.
+a fully connected network, a DeepONet from data, a physics-informed DeepONet,
+PCA-Net and FNO.
 
 ## Knowledge to port
 

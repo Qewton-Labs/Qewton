@@ -9,13 +9,13 @@ from qewton.equations.model import TaskKind
 from qewton.fingerprint import (
     DataAnalysis,
     Fit,
+    FNOApproach,
     ManifoldFeature,
     PCANetApproach,
     PinnWithFcn,
     PodFeature,
     recommend,
 )
-from qewton.fingerprint.approaches.builtin import FNOApproach
 from qewton.fingerprint.examples import DirichletPoissonSolver, PoissonExamples
 from qewton.fingerprint.examples.poisson import DiskSolution
 
@@ -96,6 +96,14 @@ class TestBatches:
         assert order.index(PCANetApproach) < order.index(FNOApproach)
         assert found.fingerprint[PodFeature.OUTPUTS_MODES] == len(PoissonExamples.MODES)
         assert found.fingerprint[ManifoldFeature.OUTPUTS_CURVED] is False
+
+    def test_few_modes_suggest_a_small_linear_pca_net(self):
+        _, found = ranked(EXAMPLES.few_modes(samples=SAMPLES, size=SIZE).task)
+        settings = {s.name: s.value for s in found.of(PCANetApproach).settings}
+        modes = len(PoissonExamples.MODES)
+        assert settings["pca_n_input"] == modes
+        assert settings["pca_n_output"] == 2 * modes
+        assert settings["fcn_hidden_layers"] == 1
 
     def test_moving_sources_suit_fno(self):
         order, found = ranked(EXAMPLES.moving_sources(samples=SAMPLES, size=SIZE).task)

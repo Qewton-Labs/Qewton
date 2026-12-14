@@ -23,6 +23,8 @@ from qewton.fingerprint import (
     Fingerprint,
     FiniteElements,
     Fit,
+    FNOApproach,
+    FourierFeature,
     GeometryFeature,
     Has,
     Higher,
@@ -30,6 +32,7 @@ from qewton.fingerprint import (
     Is,
     Lower,
     MappingFeature,
+    Nonlinearity,
     Not,
     OneOf,
     Outcome,
@@ -37,11 +40,12 @@ from qewton.fingerprint import (
     PhysicsInformedDeepOnet,
     PinnWithFcn,
     PodFeature,
+    Setting,
     TaskFeature,
+    ValueFeature,
     When,
     recommend,
 )
-from qewton.fingerprint.approaches.builtin import FNOApproach
 
 x = eq.Variable("x", dim=2)
 
@@ -274,6 +278,111 @@ class TestRecommend:
             "(6 of 8 preferences known)"
         ) in text
         assert "missing: task.varying is 0, needs at least 1" in text
+
+
+def settings(approach, *features):
+    """The settings `approach` suggests on a fingerprint of `features`, by name."""
+    return {s.name: s.value for s in approach.settings(Fingerprint(features))}
+
+
+class TestSettings:
+    @pytest.mark.parametrize(
+        ("score", "level"),
+        [
+            (1.0, Nonlinearity.LINEAR),
+            (0.95, Nonlinearity.WEAK),
+            (0.7, Nonlinearity.MODERATE),
+            (-0.2, Nonlinearity.STRONG),
+        ],
+    )
+    def test_the_nonlinearity_reads_the_linear_fit(self, score, level):
+        fingerprint = Fingerprint((MappingFeature.LINEAR_SCORE.feature(score),))
+        assert Nonlinearity.of(fingerprint)[0] is level
+
+    @pytest.mark.parametrize(
+        ("mode", "level"),
+        [
+            (BatchMode.SOURCE_ONLY, Nonlinearity.LINEAR),
+            (BatchMode.OPERATOR_AFFINE, Nonlinearity.MODERATE),
+        ],
+    )
+    def test_linear_equations_with_inputs_in_the_source_give_a_linear_map(
+        self, mode, level
+    ):
+        fingerprint = Fingerprint(
+            (
+                EquationFeature.LINEAR.feature(True),
+                EquationFeature.BATCH_MODES.feature({mode}),
+            )
+        )
+        assert Nonlinearity.of(fingerprint)[0] is level
+
+    def test_pca_net_reads_its_modes_and_layers(self):
+        found = settings(
+            PCANetApproach,
+            PodFeature.INPUTS_MODES.feature(10),
+            PodFeature.OUTPUTS_MODES.feature(20),
+            DataFeature.SAMPLES.feature(30),
+            MappingFeature.LINEAR_SCORE.feature(0.95),
+            ValueFeature.SCALE_RATIO.feature(2.0),
+        )
+        assert found == {
+            "pca_n_input": 10,
+            "pca_n_output": 30,
+            "fcn_hidden_layers": 2,
+            "fcn_hidden_neurons": 128,
+            "normalize_data": False,
+        }
+
+    def test_pca_net_without_an_analysis(self):
+        found = settings(PCANetApproach, DataFeature.SAMPLES.feature(30))
+        assert found["pca_n_input"] is None and found["fcn_hidden_neurons"] is None
+        assert found["fcn_hidden_layers"] == 3 and found["normalize_data"] is True
+
+    def test_fno_counts_the_modes_with_both_signs(self):
+        dim = GeometryFeature.DIM.feature(2)
+        found = settings(
+            FNOApproach,
+            FourierFeature.INPUTS_MODES.feature(5),
+            FourierFeature.OUTPUTS_MODES.feature(8),
+            dim,
+        )
+        assert found["n_modes"] == (16, 16) and found["n_layers"] == 4
+        assert settings(FNOApproach, dim)["n_modes"] is None
+
+    @pytest.mark.parametrize(
+        ("dim", "time", "linear", "expected"),
+        [
+            (1, False, True, (4, 32, 100, 1)),
+            (2, True, False, (6, 96, 100_000, 10_000)),
+        ],
+    )
+    def test_pinn_settings_grow_with_the_coordinates(self, dim, time, linear, expected):
+        found = settings(
+            PinnWithFcn,
+            GeometryFeature.DIM.feature(dim),
+            TaskFeature.TIME_DEPENDENT.feature(time),
+            EquationFeature.LINEAR.feature(linear),
+            EquationFeature.SPACE_ORDER.feature(2),
+        )
+        assert found["activation"].__name__ == "Tanh"
+        assert (
+            found["n_hidden_layers"],
+            found["hidden_neurons"],
+            found["points per bulk equation"],
+            found["points per condition"],
+        ) == expected
+
+    def test_only_a_suitable_approach_suggests_settings(self):
+        found = recommend(poisson_task())
+        assert not found.of(PCANetApproach).settings
+        pinn = found.of(PinnWithFcn)
+        assert pinn.settings and "  settings:\n    activation = Tanh" in str(pinn)
+
+    def test_a_setting_prints_its_value_and_why(self):
+        assert str(Setting("n_layers", 4, "a guess")) == "n_layers = 4  (a guess)"
+        unknown = Setting.unknown("n_modes", FourierFeature.OUTPUTS_MODES)
+        assert str(unknown) == "n_modes = ?  (fourier.outputs.modes is not known)"
 
 
 def sine_learning(count, modes, seed=0):

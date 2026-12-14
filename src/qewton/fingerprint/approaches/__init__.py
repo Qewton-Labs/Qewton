@@ -2,7 +2,8 @@
 
 `Approach` subclasses state what they need and when they work well as `Condition`s
 on features, the latter graded and weighted; `recommend(task)` assesses every
-registered approach and ranks them by fit and score.
+registered approach and ranks them by fit and score. A suitable approach suggests
+first `Setting`s for the parameters of its component.
 The built-in approaches are in `builtin.py`.
 """
 
@@ -12,6 +13,7 @@ from qewton.fingerprint.approaches.approach import (
     Contribution,
     Family,
     Fit,
+    Setting,
 )
 from qewton.fingerprint.approaches.conditions import (
     AllOf,
@@ -40,6 +42,8 @@ from qewton.fingerprint.approaches.recommend import Recommendation, recommend
 from qewton.fingerprint.approaches.builtin import (
     DataDrivenDeepOnet,
     FiniteElements,
+    FNOApproach,
+    Nonlinearity,
     PCANetApproach,
     PhysicsInformedDeepOnet,
     PinnWithFcn,
@@ -51,6 +55,7 @@ __all__ = [
     "Contribution",
     "Family",
     "Fit",
+    "Setting",
     "AllOf",
     "AnyOf",
     "AtLeast",
@@ -74,6 +79,8 @@ __all__ = [
     "recommend",
     "DataDrivenDeepOnet",
     "FiniteElements",
+    "FNOApproach",
+    "Nonlinearity",
     "PCANetApproach",
     "PhysicsInformedDeepOnet",
     "PinnWithFcn",
