@@ -209,7 +209,7 @@ def _check_axes(constraint: Constraint, time: Variable | None) -> None:
     on = constraint.on
     allowed = frozenset() if on is None else on.free_coordinates
     if time is not None:
-        allowed |= {time.whole}
+        allowed |= {time.quantity}
     used = constraint.lhs.free_coordinates | constraint.rhs.free_coordinates
     extra = used - allowed
     if extra:

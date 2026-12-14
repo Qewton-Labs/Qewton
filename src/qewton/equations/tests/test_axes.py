@@ -56,7 +56,7 @@ class TestCoordinateFactors:
 
     def test_a_component_stands_for_its_coordinate(self):
         assert coordinate_factors(x.children[0]) == (x,)
-        assert x.children[1].whole == x
+        assert x.children[1].quantity == x
 
 
 class TestFreeAxes:

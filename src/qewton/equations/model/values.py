@@ -226,9 +226,9 @@ class SamplesValue(DataValue):
             return  # observations need no geometry; one value per sample needs none
         if task.mapping is not None and function in task.mapping.functions:
             return  # learning data may sit at unknown points; the analysis says so
-        needed: set[Variable] = {axis.whole for axis in function.free_coordinates}
+        needed: set[Variable] = {axis.quantity for axis in function.free_coordinates}
         if checker.problem.time is not None:
-            needed.discard(checker.problem.time.whole)
+            needed.discard(checker.problem.time.quantity)
         needed -= layout.reading.placed_coordinates
         missing = needed - checker.placed(task, data.on)
         if missing:

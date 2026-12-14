@@ -19,11 +19,6 @@ from typing import ClassVar
 
 from qewton.config.variables import Variable
 from qewton.geometries import DiscreteGeometry, Geometry, Marker, ProductGeometry
-from qewton.new_equations.geometry.coordinates import (
-    check_coordinate,
-    coordinate_value,
-    coordinates_text,
-)
 
 
 class SetNode(ABC):
@@ -215,6 +210,42 @@ def check_set(value: object) -> SetNode:
     if not isinstance(value, SetNode):
         raise TypeError(f"Expected a set, got {type(value).__name__}.")
     return value
+
+
+def check_coordinate(variable: object) -> Variable:
+    """`variable`, if it can be a coordinate: a Variable with a positive integer dim.
+
+    Raises:
+        ValueError: If it is no such Variable.
+    """
+    if not isinstance(variable, Variable):
+        raise ValueError(f"A coordinate is a Variable, got {type(variable).__name__}.")
+    if not isinstance(variable.dim, int) or variable.dim < 1:
+        raise ValueError(
+            f"The coordinate {variable.name!r} needs a positive integer dim, got "
+            f"dim={variable.dim!r}."
+        )
+    return variable
+
+
+def check_coordinate_product(variable: object) -> Variable:
+    """`variable`, if it is a coordinate or a product of coordinates such as x * t:
+    each of its quantities is a coordinate.
+
+    Raises:
+        ValueError: If it is neither.
+    """
+    if not isinstance(variable, Variable):
+        raise ValueError(f"A coordinate is a Variable, got {type(variable).__name__}.")
+    for quantity in variable.quantities:
+        check_coordinate(quantity)
+    return variable
+
+
+def coordinates_text(coordinates: Iterable[Variable]) -> str:
+    """Coordinates as messages show them: their names, sorted and comma-separated,
+    e.g. "t, x"."""
+    return ", ".join(sorted(str(coordinate.name) for coordinate in coordinates))
 
 
 def with_factors(sets: Iterable[SetNode]) -> tuple[SetNode, ...]:
@@ -587,7 +618,7 @@ class Slice(SetNode):
             raise ValueError(
                 f"A slice fixes one value, so {self.axis.name!r} must have dim 1."
             )
-        object.__setattr__(self, "value", coordinate_value(self.axis, self.value))
+        object.__setattr__(self, "value", self.axis.value_of(self.value))
 
     @property
     def coordinates(self) -> tuple[Variable, ...]:

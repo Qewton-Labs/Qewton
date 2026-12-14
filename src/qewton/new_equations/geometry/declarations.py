@@ -8,8 +8,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from qewton.config.variables import Variable
-from qewton.new_equations.geometry.coordinates import check_coordinate, coordinate_value
-from qewton.new_equations.geometry.sets import Part, SetNode, check_set, with_factors
+from qewton.new_equations.geometry.sets import (
+    Part,
+    SetNode,
+    check_coordinate,
+    check_set,
+    with_factors,
+)
 
 
 @dataclass(frozen=True)
@@ -107,7 +112,7 @@ class Periodic:
 
     def __post_init__(self):
         self._check_sets()
-        offset = coordinate_value(self.axis, self.offset)
+        offset = self.axis.value_of(self.offset)
         if not any(offset if isinstance(offset, tuple) else (offset,)):
             raise ValueError("The offset must not be zero.")
         object.__setattr__(self, "offset", offset)

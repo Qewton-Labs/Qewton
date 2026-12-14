@@ -1,10 +1,43 @@
 from __future__ import annotations
 
+from numbers import Real
+
 from qewton.config.saving.saving import Serializable
 
 
 class Variable(Serializable):
-    """Order of children is now important."""
+    """A named quantity or coordinate, e.g. the output u of a function or the
+    space coordinate x, compared by name and dim; the order of children matters.
+
+    A variable with an integer dim above 1 gets its own components as children
+    (x_1, x_2 for x). A product such as `x * t` is a composite variable whose
+    children are the variables it is made of.
+
+    Args:
+        name: The name.
+        dim: The number of components, a tuple for values with several axes (a
+            matrix), or None if unknown.
+        children: The variables it is composed of, if it is a composite.
+        parent: The variable it is part of.
+
+    Attributes:
+        name (str or None): The name.
+        dim (int, tuple of int or None): The number of components, or the
+            shape of a value with several axes.
+        children (list of Variable): Its own components, or the variables it is
+            composed of.
+        parent (Variable or None): The variable it is part of; a variable's
+            first product also becomes its parent.
+        is_composite (bool): Whether it is composed of other variables, as x * t
+            is; its own components do not make it composite.
+        quantities (list of Variable): The distinct quantities it bundles, in
+            order: [u, p] for u * p, [x] for x and [x_1] for its component x_1.
+        quantity (Variable): The quantity it is part of: x for its component
+            x_1, else itself.
+        value_shape (tuple of int or None): The shape of one value: () for dim
+            1, (n,) for dim n, the dim for a tuple; None for an unknown dim.
+            Unlike `shape`, a scalar has no axis.
+    """
 
     def __deepcopy__(self, memo):
         # Variables are objects with reference identity, not names (the
@@ -92,34 +125,10 @@ class Variable(Serializable):
 
     @property
     def is_composite(self) -> bool:
-        """Whether this variable is composed of other variables, as x * t is.
-
-        A variable with an integer dim above 1 gets its own components as
-        children (x_1, x_2 for x); those do not make it composite. `parent`
-        cannot tell the two apart: a variable's first product also becomes its
-        parent.
-        """
         if self.is_leaf:
             return False
         own = [Variable._component_name(self.name, i) for i in range(len(self.children))]
         return [child.name for child in self.children] != own
-
-    @property
-    def quantities(self) -> tuple[Variable, ...]:
-        """The distinct variables this one is composed of, in order and flattened:
-        (x, t) for x * t, and (x,) for x itself."""
-        if not self.is_composite:
-            return (self,)
-        return tuple(q for child in self.children for q in child.quantities)
-
-    @property
-    def whole(self) -> Variable:
-        """The variable this one is a component of, x for x[0], or else itself."""
-        parent = self.parent
-        if parent is not None and not parent.is_composite:
-            if any(child is self for child in parent.children):
-                return parent
-        return self
 
     @property
     def is_leaf(self):
@@ -137,29 +146,52 @@ class Variable(Serializable):
 
     @property
     def quantities(self) -> list[Variable]:
-        """The distinct quantities this variable bundles: e.g. ``[u, p]``
-        for ``u * p``. A variable with components of its own (created with
-        ``dim > 1`` and no children) is one quantity.
-
-        Returns:
-            list[Variable]: The quantities, in order.
-        """
-        own_components = all(
-            child.name == f"{self.name}_{i + 1}" for i, child in enumerate(self.children)
-        )
-        if own_components:
+        if not self.is_composite:
             return [self]
         return [q for child in self.children for q in child.quantities]
 
     @property
     def quantity(self) -> Variable:
-        """The quantity this variable is part of, e.g. ``x`` for its
-        component ``x_3``; the variable itself if it is no component of one
-        (see :attr:`quantities`)."""
-        variable, parent = self, self.parent
-        while parent is not None and parent.quantities == [parent]:
-            variable, parent = parent, parent.parent
-        return variable
+        parent = self.parent
+        if (
+            parent is not None
+            and not parent.is_composite
+            and any(child is self for child in parent.children)
+        ):
+            return parent.quantity
+        return self
+
+    @property
+    def value_shape(self) -> tuple[int, ...] | None:
+        if self.dim is None:
+            return None
+        if isinstance(self.dim, tuple):
+            return self.dim
+        return () if self.dim == 1 else (self.dim,)
+
+    def value_of(self, value: object) -> float | tuple:
+        """A value of this variable as Python floats, e.g. the position of a slice
+        of a coordinate or an offset along it.
+
+        Args:
+            value: A number for a variable of dim 1, else (nested) lists or tuples
+                of numbers in the shape `value_shape`; Python or numpy numbers.
+
+        Returns:
+            float or tuple: The value, as nested tuples of floats.
+
+        Raises:
+            TypeError: For a value that is not made of numbers.
+            ValueError: For a value of another shape, or a variable without dim.
+        """
+        if self.value_shape is None:
+            raise ValueError(f"{self.name!r} has no dim, so its values have no shape.")
+        numbers, shape = _numbers_and_shape(value, self.name)
+        if shape != self.value_shape:
+            expected = self.value_shape
+            needed = f"shape {expected}" if expected else "a number"
+            raise ValueError(f"A value of {self.name!r} needs {needed}, got {value!r}.")
+        return numbers
 
     @property
     def leaf_names(self) -> set[str]:
@@ -191,6 +223,7 @@ class Variable(Serializable):
                 if child.name == key:
                     return child
             raise KeyError(f"No child with name {key}")
+        raise TypeError(f"A variable is indexed by int or str, got {key!r}.")
 
     def __iter__(self):
         return iter(self.leaves)
@@ -242,8 +275,7 @@ class Variable(Serializable):
                 raise ValueError(f"Invalid value type for key {k}: {type(v)}")
         if len(children) == 1:
             return children[0]
-        else:
-            return cls(name=name.rstrip(", ") + ")", children=children)
+        return cls(name=name.rstrip(", ") + ")", children=children)
 
     def get_slice(self, variable: Variable) -> slice:
         """Computes a slice index for the variable provided in this main
@@ -381,3 +413,35 @@ class Variable(Serializable):
             if other in child:
                 return True
         return False
+
+
+class TimeVariable(Variable):
+    """The time coordinate: the one-dimensional coordinate along which things
+    evolve, named "t" by default.
+
+    Wherever its meaning matters, a TimeVariable says which coordinate is time,
+    e.g. the order in time of an equation or the axis to animate. A time-like
+    coordinate that is not the evolution direction, such as the variable of a
+    memory integral, is a plain `Variable`.
+
+    Args:
+        name: The name.
+    """
+
+    def __init__(self, name: str = "t"):
+        super().__init__(name, dim=1)
+
+
+def _numbers_and_shape(value: object, name: str | None) -> tuple[float | tuple, tuple]:
+    # `value` as nested tuples of floats, with its shape; raises for anything that
+    # is no (rectangular nesting of) numbers. `name` names the variable in errors.
+    if isinstance(value, (list, tuple)):
+        found = [_numbers_and_shape(item, name) for item in value]
+        shapes = {shape for _, shape in found}
+        if len(shapes) > 1:
+            raise ValueError(f"A value of {name!r} must be rectangular, got {value!r}.")
+        inner = shapes.pop() if shapes else ()
+        return tuple(numbers for numbers, _ in found), (len(found), *inner)
+    if isinstance(value, Real) and not isinstance(value, bool):
+        return float(value), ()
+    raise TypeError(f"A value of {name!r} is made of numbers, got {value!r}.")

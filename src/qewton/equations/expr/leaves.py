@@ -125,7 +125,7 @@ class Coord(Expr):
                 f"Component {self.component} is out of range for {self.variable.name!r} "
                 f"with dim {self.variable.dim}."
             )
-        whole = self.variable.whole
+        whole = self.variable.quantity
         if whole is not self.variable:
             position = next(i for i, c in enumerate(whole.children) if c is self.variable)
             object.__setattr__(self, "variable", whole)
@@ -134,7 +134,7 @@ class Coord(Expr):
             object.__setattr__(self, "component", int(self.component))
 
     def coordinates(self) -> tuple[Variable, ...]:
-        return (self.variable.whole,)
+        return (self.variable.quantity,)
 
     def _shape(self, shapes: SymbolShapes) -> Shape | None:
         return ()

@@ -87,7 +87,7 @@ class Integral(Wrapper):
         # The integrand couples the points of `over` along the coordinates an
         # unknown in it depends on.
         return frozenset(
-            axis.whole
+            axis.quantity
             for symbol in self.expr.symbols()
             if symbol in unknowns
             for axis in symbol.free_coordinates & self.over.coordinates
@@ -134,7 +134,7 @@ class Shift(Wrapper):
         return value_shape(self.axis.dim)  # type: ignore[return-value]
 
     def coordinates(self) -> tuple[Variable, ...]:
-        return (self.axis.whole,)
+        return (self.axis.quantity,)
 
     def children(self) -> tuple[Expr, ...]:
         return (self.expr, self.offset)
@@ -153,7 +153,7 @@ class Shift(Wrapper):
 
     def _free_coordinates(self) -> Coordinates:
         operand = self.expr.free_coordinates
-        axis = self.axis.whole
+        axis = self.axis.quantity
         if axis not in operand:
             raise AxisError(
                 f"Cannot shift along {axis.name!r}: {self.expr} depends on "
@@ -169,7 +169,7 @@ class Shift(Wrapper):
 
     def _couples_along(self, unknowns: Collection[FunctionSymbol]) -> frozenset[Variable]:
         if self.expr.contains(unknowns):
-            return frozenset({self.axis.whole})
+            return frozenset({self.axis.quantity})
         return frozenset()
 
     def require_operand_shapes(self, solver: Solver) -> None:

@@ -186,7 +186,7 @@ def build_signatures(
             inherited.get(symbol, ()),
         )
         if symbol in evaluated:
-            unused = [a for a in axes if a.whole not in seen_with[symbol]]
+            unused = [a for a in axes if a.quantity not in seen_with[symbol]]
             if unused:
                 names = ", ".join(str(a.name) for a in unused)
                 found.append(

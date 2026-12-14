@@ -173,14 +173,14 @@ def _interfaces(problem: Problem) -> Found:
 
 def _periodic(problem: Problem) -> Found:
     for declaration in problem.periodic:
-        axis = declaration.axis.whole
+        axis = declaration.axis.quantity
         sides = {declaration.first, declaration.second}
         shifts = [
             node
             for constraint, node in _nodes(problem)
             if sides & set(constraint.factors)
             and isinstance(node, Shift)
-            and node.axis.whole == axis
+            and node.axis.quantity == axis
         ]
         if not shifts:
             yield warning(
@@ -225,7 +225,7 @@ def _delays(problem: Problem) -> Found:
     shifts = [
         (constraint, node)
         for constraint, node in _nodes(problem)
-        if isinstance(node, Shift) and node.axis.whole == time
+        if isinstance(node, Shift) and node.axis.quantity == time
     ]
     for constraint, shift in shifts:
         if shift.is_advance:
@@ -267,7 +267,7 @@ def _slices(problem: Problem) -> Found:
         if constraint.on is None:
             continue
         coordinates = {
-            axis.whole for symbol in constraint.symbols() for axis in symbol.coordinates()
+            axis.quantity for symbol in constraint.symbols() for axis in symbol.coordinates()
         }
         if not coordinates:
             continue

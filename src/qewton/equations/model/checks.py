@@ -108,13 +108,13 @@ class DataChecker:
         found = [s for s in self.sets if task.geometry_of(s) is not None]
         if on is not None and PointLayout.of(on, task) is not None:
             found.append(on)
-        return frozenset(axis.whole for key in found for axis in key.coordinates)
+        return frozenset(axis.quantity for key in found for axis in key.coordinates)
 
 
 def _check_lies_within(function: FunctionSymbol, where: SetNode) -> None:
     """Raise a TaskError if `where` uses coordinates that are not inputs of
     `function`, so values of it cannot lie there."""
-    outside = {a.whole for a in where.coordinates} - function.free_coordinates
+    outside = {a.quantity for a in where.coordinates} - function.free_coordinates
     if outside:
         raise TaskError(
             f"The data of {function.name} lie on {where}, which uses "

@@ -1,7 +1,7 @@
 """Coordinates are config `Variable`s with a positive integer dim; the time
 coordinate is a `TimeVariable`.
 
-What a variable is made of comes from `Variable` itself: `x[0].whole` is x, and
+What a variable is made of comes from `Variable` itself: `x[0].quantity` is x, and
 `(x * t).quantities` is (x, t). This module adds what the equations require of a
 variable: `coordinate_factors`, which stands each component for its coordinate,
 `value_shape`, the shape of a value of a variable, and `coordinates_text`, the form
@@ -84,4 +84,4 @@ def coordinate_factors(var: Variable) -> tuple[Variable, ...]:
 
     A component such as x_1 stands for its coordinate x.
     """
-    return tuple(quantity.whole for quantity in var.quantities)
+    return tuple(quantity.quantity for quantity in var.quantities)

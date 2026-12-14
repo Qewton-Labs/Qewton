@@ -15,7 +15,7 @@ from .axes import (
 from .errors import DataConfigMismatchError
 from .data_configurations import DataConfiguration, GridDataConfiguration
 
-from .variables import Variable
+from .variables import Variable, TimeVariable
 from .devices import Device, cpu, cuda, cuda_available
 from .dtypes import *
 

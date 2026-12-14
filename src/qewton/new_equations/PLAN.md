@@ -45,12 +45,14 @@ normalization. The weak form moves to its own package later.
 
 ### 3.1 Sets (`geometry/`)
 
-`SetNode` (frozen, hashable): `coordinates`, `codim`, `factors`, `free_coordinates`,
-`is_subset_of`, `geometry` (the discrete geometry values sit at), `__mul__`.
-`Domain(name, ambient | geometry)`, `Boundary(of)`, `Part(name, of)`,
-`Interface(first, second)`, `Product(*factors)`, `Slice(axis, value)`; declarations
-`Partition(whole, parts)` (or from mesh markers) and `Periodic(first, second, axis,
-offset)`. Geometry and marker ids stay out of equality.
+Coordinates are `qewton.config` variables, time a `TimeVariable`; a variable checks its
+own values (`value_shape`, `value_of`). `SetNode` (frozen, hashable): `coordinates`,
+`codim`, `factors`, `free_coordinates`, `is_subset_of`, `discrete_geometry` (the
+discrete geometry values sit at), `__mul__`. `Domain(name, ambient | geometry)`,
+`Boundary(of)`, `Part(name, of)`, `Interface(first, second)`, `Product(*factors)`,
+`Slice(axis, value)`; declarations `Partition(whole, parts)` (or from mesh markers)
+and `Periodic(first, second, axis, offset)`. Geometry and marker ids stay out of
+equality.
 
 ### 3.2 Expressions (`expressions/`)
 

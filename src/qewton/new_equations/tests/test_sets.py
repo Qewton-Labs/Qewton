@@ -19,11 +19,9 @@ from qewton.new_equations import (
     boundary_parts,
     check_coordinate,
     check_coordinate_product,
-    coordinate_value,
-    coordinate_factors,
+    coordinates_text,
     domain,
     subdomains,
-    value_shape,
     with_factors,
 )
 from qewton.new_equations.tests.meshes import unit_square
@@ -52,31 +50,14 @@ class TestCoordinates:
         with pytest.raises(ValueError):
             check_coordinate(bad)
 
-    def test_a_product_of_coordinates_splits_into_its_factors(self):
-        assert check_coordinate_product(x * t)
-        assert coordinate_factors(x * t) == (x, t)
-        assert coordinate_factors(x) == (x,)
+    def test_a_product_of_coordinates_is_made_of_coordinates(self):
+        assert check_coordinate_product(x * t) is not None
+        assert check_coordinate_product(x[0]) is not None
+        with pytest.raises(ValueError):
+            check_coordinate_product(t * Variable("A", dim=(2, 2)))
 
-    def test_a_component_stands_for_its_coordinate(self):
-        assert coordinate_factors(x[0]) == (x,)
-
-    def test_value_shapes(self):
-        assert value_shape(1) == ()
-        assert value_shape(3) == (3,)
-        assert value_shape((2, 2)) == (2, 2)
-
-    def test_a_coordinate_value_has_one_number_per_dimension(self):
-        assert coordinate_value(t, 1) == 1.0
-        assert coordinate_value(x, [1, 0]) == (1.0, 0.0)
-        with pytest.raises(ValueError, match="needs 2 numbers"):
-            coordinate_value(x, 1.0)
-        with pytest.raises(ValueError, match="needs a number"):
-            coordinate_value(t, (1.0,))
-        with pytest.raises(TypeError):
-            coordinate_value(t, True)
-
-    def test_time_is_a_one_dimensional_variable_named_t(self):
-        assert t.name == "t" and t.dim == 1
+    def test_coordinates_in_messages_are_sorted_names(self):
+        assert coordinates_text([x, t]) == "t, x"
 
 
 class TestStructure:
