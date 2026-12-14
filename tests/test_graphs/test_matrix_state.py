@@ -1,4 +1,4 @@
-"""Test matrix of the state of runs (PLAN D18): case × backend.
+"""Test matrix of the state of runs (graphs REQUIREMENTS RU5): case × backend.
 
 A batch normalization keeps running statistics in StateNodes; a run in
 training gives new ones, assigned after the run. Every case checks the

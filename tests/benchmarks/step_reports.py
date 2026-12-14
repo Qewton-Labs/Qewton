@@ -1,7 +1,7 @@
 """Reports of the training steps of the benchmark cases (`backend_steps.py`)
 for the `ResourceAnalyzer`: where the time and memory of a Qewton step go
-against the native step (analyzers SPEC, acceptance: the gaps of backends
-W17 explained per component).
+against the native step (analyzers REQUIREMENTS, acceptance: the gaps of the
+backends' T5 cases explained per component).
 
 Per case, backend and variant one report, saved to `--out`:
 

@@ -1,4 +1,4 @@
-"""Test matrix of nodes with derivative rules of their own (PLAN D10):
+"""Test matrix of nodes with derivative rules of their own (backends REQUIREMENTS R17):
 case × backend.
 
 Nodes: `Cube` (x³, a rule in backend operations), `NumPySin` (sin in

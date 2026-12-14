@@ -5,7 +5,7 @@ a field u is built from Qewton nodes, and a derivative node
 differentiates it. The graph runs on x, and the result is compared with
 the operator applied to the analytic Jacobian (and Hessian) of the field
 in NumPy. Derivatives are taken through the graph, as every backend must
-support them (PLAN D3), in every `DifferentiationMode` of the operator and
+support them (backends REQUIREMENTS R16), in every `DifferentiationMode` of the operator and
 in `AUTO`. Fields an operator does not apply to are left out by
 `APPLIES`.
 """

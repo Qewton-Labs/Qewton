@@ -535,11 +535,12 @@ class Node(ABC, Serializable, Generic[TensorType]):
         """Build this node as part of `graph`."""
         self.build()
 
-    def key_initial_values(self, graph, number: int, depth: int) -> None:
-        """Given by `graph` when it plans: nodes that draw initial values
-        (e.g. a `ParameterNode`) draw them from the seed of `graph` and
-        `number`, the number of the node's path in `graph`, which is
-        `depth` GraphNodes further out. Does nothing by default.
+    def key_initial_values(self, graph, number: int, depth: int, draw: bool) -> None:
+        """Given by `graph` when it plans, to a GraphNode before the nodes
+        inside it: nodes that draw initial values (e.g. a `ParameterNode`)
+        draw them from the seed of `graph` and `number`, the number of the
+        node's path in `graph`, which is `depth` GraphNodes further out;
+        with `draw`, now. Does nothing by default.
         """
 
     def __init_subclass__(cls, **kwargs) -> None:

@@ -7,7 +7,7 @@ class SavingKeys:
     KEY_VERSION = "version"
     #: Format of the files written now. Older ones are still loaded, see
     #: `Serializable.upgrade`: version 1 (before structured dtypes) and 2
-    #: (before StateNodes, PLAN D18 of the backends).
+    #: (before StateNodes, graphs DECISIONS "States are explicit").
     VERSION = 3
 
     KEY_TYPE = "type"

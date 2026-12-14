@@ -2,7 +2,7 @@
 backend.
 
 Each script chooses its backend in one place (``--backend``) and is
-otherwise the same for every backend (SPEC R4). It runs in a new process,
+otherwise the same for every backend (backends REQUIREMENTS R4). It runs in a new process,
 as a user runs it, with few iterations; the test checks that it trains
 and reports its error.
 """

@@ -1,4 +1,4 @@
-"""Backends in one process and outside `qewton.backends` (SPEC T6–T8).
+"""Backends in one process and outside `qewton.backends` (backends REQUIREMENTS T6–T8).
 
 - T6: the installed backends work in one process whatever is imported
   first (each order runs in a subprocess, since a crash kills it).
@@ -80,7 +80,7 @@ def _has_gpu() -> bool:
 @pytest.mark.slow
 @pytest.mark.parametrize("library", list(GPU_MEMORY))
 def test_backend_reserves_gpu_memory_as_needed(library):
-    """D8: TF grows its GPU memory, JAX does not preallocate, unless the
+    """TF grows its GPU memory, JAX does not preallocate, unless the
     user configured it. The share of the GPU taken while the process starts:
     preallocated, TF takes about 95 %, JAX 75 %; grown, well below 1 %. The
     free memory is that of the whole GPU, so a quarter leaves room for
@@ -120,14 +120,14 @@ def _modules_outside_backends():
             yield relative, path.read_text()
 
 
-#: Modules outside `backends` that import a backend library today (TASKS W3).
+#: Modules outside `backends` that import a backend library today.
 KNOWN_IMPORTS: dict[str, set[str]] = {}
 
 #: Methods only tensors of one library have; `.device` and `.dtype` are left
 #: out since configurations and geometries have attributes of these names.
 TENSOR_METHODS = re.compile(r"\.(detach|item|cpu|cuda|numpy|numel|element_size|requires_grad_)\(|\.requires_grad\s*=")
 
-#: Modules outside `backends` that call such methods today (TASKS W3).
+#: Modules outside `backends` that call such methods today.
 KNOWN_TENSOR_METHODS: set[str] = set()
 
 

@@ -10,13 +10,15 @@ class TorchGradBackend(GradBackend[torch.Tensor]):
     """Differentiation in PyTorch.
 
     Reverse mode uses autograd on the values at hand, so nothing is computed
-    again; forward mode and reverse mode on functions without values at hand
-    use `torch.func`, which evaluates the function again.
+    again; forward mode, reverse mode on functions without values at hand
+    and every derivative inside a transform of `torch.func` (e.g. `vmap`,
+    where autograd does not reach) use `torch.func`, which evaluates the
+    function again.
     """
 
     @staticmethod
     def vjp(f: Callable, x: torch.Tensor, u: Any = None, has_aux: bool = False) -> tuple:
-        if u is not None:
+        if u is not None and not _transformed():
             return (u, lambda cotangent: _autograd(u, x, cotangent), *((None,) if has_aux else ()))
         u, pullback, *aux = torch.func.vjp(f, x, has_aux=has_aux)
         return (u, lambda cotangent: pullback(cotangent)[0], *aux)
@@ -33,7 +35,7 @@ class TorchGradBackend(GradBackend[torch.Tensor]):
     def track(x: torch.Tensor) -> torch.Tensor:
         """`x` itself if autograd follows it already, else a new leaf
         sharing its memory (`x` stays unchanged)."""
-        if not x.requires_grad:
+        if not x.requires_grad and not _transformed():
             return x.detach().requires_grad_(True)
         return x
 
@@ -50,6 +52,12 @@ class TorchGradBackend(GradBackend[torch.Tensor]):
         # Reverse mode on the values computes nothing again; in eager torch
         # it is faster than forward mode, which evaluates the path again.
         return DifferentiationMode.REVERSE if order == 1 else DifferentiationMode.REVERSE_OVER_REVERSE
+
+
+def _transformed() -> bool:
+    """Whether the code runs inside a transform of `torch.func` (e.g.
+    `vmap`), where autograd does not reach."""
+    return torch._C._functorch.maybe_current_level() is not None
 
 
 def _autograd(u: torch.Tensor, x: torch.Tensor, cotangent: torch.Tensor) -> torch.Tensor:

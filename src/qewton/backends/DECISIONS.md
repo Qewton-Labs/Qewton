@@ -1,0 +1,343 @@
+# Backends: Design decisions
+
+Grouped by component; each heading names the requirements of
+[REQUIREMENTS.md](REQUIREMENTS.md) it serves. How plans, regions, keys of
+runs and states work in a graph is in
+[graphs/DECISIONS.md](../graphs/DECISIONS.md), the training step in
+[optim/DECISIONS.md](../optim/DECISIONS.md).
+
+## Structure
+
+### A backend is a set of protocol parts (P5, R7, R12)
+
+`ComputingBackend` has the parts `math`, `random`, `linalg`, `transfer`,
+`profile`; `DeepLearningBackend` adds `nn`, `grad`, `param`, `optim`
+(`parts()`). Each part implements a protocol: a class
+declared with `protocol=True` whose ops are abstract static methods. A
+backend is a subpackage mapping these ops to its library; every other
+module of Qewton is shared and calls the backend through them. Values on
+edges are always the backend's own tensors: wrapping them would cost every
+op and break JAX's and TF's tracing, whose tensor classes cannot be
+subclassed.
+
+| Part | Content |
+|---|---|
+| parts | every op of the protocol implemented, or declared `Unsupported()`; a part that does neither cannot be defined (`TypeError`) |
+| dtype table | a `DTypeTable` in the backend's `dtypes.py`: the library type of every supported element dtype; ops with a `dtype` parameter call `DTYPES.native(dtype)`, `dtype_of` reads tensors back |
+| tensors (methods of the backend) | `build_tensor`, `cast_dtype`, `to`, `device_of`, `dtype_of`, `to_numpy`, `from_numpy`, `save_data`, `load_data`, `memory_consumption`, `constant`, `numpy_call`, `compile`, `vmap` |
+| `grad` | `vjp`, `jvp`, `custom_vjp`, `track`, `constant`, `replays`, `auto_mode` |
+| `param` | `initialize`, `to`, `requires_grad` |
+| `optim` | optimizers, schedulers, `optimization_step`, `step_function` |
+| `transfer` | `start(values, device)` returns a `Transfer` whose `result()` are the values on the device |
+| `profile` | `wait`, `memory`, `reset_peak`, `is_out_of_memory`, `environment`: measuring for `qewton.analyzers` |
+
+Ops follow NumPy's semantics; the float dtype of the inputs is kept, and
+created values are Float32 unless a dtype is given (R14). TF runs with
+NumPy behavior (`experimental_enable_numpy_behavior`) for this.
+
+### Unsupported ops are declared, not replaced (R7)
+
+A part declares an op it does not provide as `Unsupported()`; calling it
+raises `ValueError` naming the part and the op. `backend.unsupported_ops()`
+lists them as `"part.op"`; the README's list is checked against it by
+`test_the_readme_lists_the_unsupported_ops`. Nothing is replaced or wrapped
+at runtime: the protocol only checks, when a part is defined, that every op
+is implemented or declared.
+
+### The backend in use (R4, R8)
+
+Everything created without a backend takes the *backend in use*
+(`backends/selection.py`): the one of the innermost `use_backend(...)`
+context, else the one of `set_backend(...)`, initially
+`DEFAULT_DL_BACKEND`. Constructors take `backend=None` and resolve it as
+their first statement with `backend_or_in_use(backend)`. Objects with a
+natural source of their backend take it from there: a sampler from its
+geometry, a product from its factors, a DeepONet from its branch network,
+a data loader from its dataset; a different backend given explicitly
+raises `ValueError`. A traced function (`FromFunctionNode`,
+`TrackedNode`) is traced inside `use_backend` of its own backend, so the
+nodes created while tracing share it. Containers without computations of
+their own (`GraphNode`, the wrapper node) keep the abstract `Backend`,
+which makes their ports backend-neutral.
+
+Every backend has a name (`KNOWN_BACKENDS`: `"numpy"`, `"torch"`,
+`"tensorflow"`, `"jax"` → `module:Class`). Saving stores the name of a
+tensor's backend; loading imports it when first needed (`backend_named`).
+`qewton` imports no backend library beyond the default, so it imports with
+any subset installed.
+
+### Mixing backends is found by the dtypes (R6)
+
+No code: sources declare their tensor class as dtype, and merging dtypes
+rejects two backends. Within the deep learning part of a graph there is
+one backend. Other kinds of computation (NumPy, FEM) meet it only through
+explicit conversion nodes, which the dtypes then require.
+
+### No assignment into tensors
+
+Library code never assigns into a tensor (`x[i] = v`): JAX's arrays are
+immutable, and wrapping tensors to allow it is excluded. It computes the
+new tensor instead (`where`, `stack`, `concatenate`, `bincount` for sums
+per index); where a loop sets parts one by one (point location in meshes),
+`math.set_at(x, index, value)` returns `x` with the values set (torch and
+NumPy assign in place; `x` is not used afterwards). CPU scalars compute
+with tensors on any device in every backend, as torch's do.
+
+## Derivatives
+
+### Operators once, on two primitives (R16)
+
+Every differential operator (gradient, laplacian, hessian, jacobian,
+divergence, rotation, symmetric gradient, normal derivative, partial) is
+written once in `backends/grad.py` on `vjp(f, x, u)` and `jvp(f, x, t)`,
+per mode (`REVERSE`, `FORWARD`, `REVERSE_OVER_REVERSE`,
+`FORWARD_OVER_REVERSE`). `u` is passed when the value is at hand: torch
+then differentiates its autograd graph and computes nothing again (`track`
+marks x for it); the other backends evaluate f, the replayed path of the
+graph (graphs DECISIONS). An operator hands the u it computed back
+(`has_aux`), so a compiled step computes u once and XLA drops the second
+forward pass (pi-deeponet JAX 2.07 → 1.46 ms, memory halved).
+
+`AUTO` is resolved per backend from the sizes in the configurations
+(`auto_mode`): torch the reverse modes on values; JAX and TF reverse over
+reverse for second order, faster under XLA (pure JAX Laplacian, 2D, 64
+wide: 0.38 vs. 0.51 ms forward over reverse). TF differentiates `AUTO` in
+reverse modes only: a `ForwardAccumulator` makes XLA compile the step
+again at every call, although its HLO does not change.
+
+### Own derivatives and computations in NumPy (R17)
+
+Two primitives, both transformations of a function:
+
+- `grad.custom_vjp(f, vjp)`: `f` with the rule `vjp(inputs, outputs,
+  cotangents)` as its derivative (JAX `custom_vjp`, TF `custom_gradient`,
+  torch `autograd.Function`). A rule in backend operations is
+  differentiated again: derivatives of any order. Reverse mode only; JAX
+  cannot run a reverse rule forwards, so paths through such nodes are
+  `REVERSE_ONLY`.
+- `backend.numpy_call(f, args, results)`: `f` on NumPy arrays, inside traced and
+  compiled code too (JAX `pure_callback`, TF `numpy_function`; torch and
+  NumPy call it, torch outside `torch.compile`). Not differentiable by
+  itself.
+
+Nodes use them by subclassing: `CustomDerivative` (the node implements
+`vjp`) and `NumPyNode` (implements `compute(*arrays)` and, to be
+differentiable, `vjp` on arrays; for higher orders its rule calls
+NumPyNodes with rules of their own, as the adjoint of a solve is a solve).
+
+## Optimizers and compiled steps
+
+### Parameters are plain tensors in every backend (R2, R13)
+
+`ParameterNode` holds the backend's parameter object: a torch leaf tensor,
+a TF tensor, a JAX array. TF uses no `tf.Variable`s for parameters: they
+are no `tf.Tensor`s, so type checks, saving and state nodes would need a
+second class. A run binds other values into the parameter nodes
+(`trainable_parameters.bound`), so a run is a function of the parameter
+values. Saving stays per backend.
+
+### torch's optimizers in every backend (R2, R3)
+
+The optimizers are torch's algorithms: TF implements Adam/AMSGrad and SGD
+as torch does (Keras has no L-BFGS, and its Adam decouples the weight
+decay), JAX uses optax (only the learning rate is a hyperparameter of its
+state, set by the schedules). The optimizer's own state lives in variables
+in TF, updated in place (measured with 34M parameters: the same step time
+as variables for everything, +10 % peak memory; moments as tensors too:
++60 %). Complex parameters are optimized as real and imaginary part, as
+torch does.
+
+L-BFGS in TF and JAX is torch's algorithm once for all backends
+(`backends/lbfgs.py`, on the `math` protocol): two-loop recursion,
+tolerances, `max_eval`, strong Wolfe line search, on the parameters as one
+flat vector, so every backend takes torch's steps. Its arithmetic is one
+function on a history of fixed shape (`LBFGS.direction`), compiled by the
+backend; op by op it cost a dispatch per history entry (JAX 1332 vs. 79 ms
+per step). The loop and the line search stay on the host: every loss
+evaluation is a call of the compiled step. optax's L-BFGS traces the
+losses inside its line search and compiled the PINN graph again in every
+iteration.
+
+### Each backend compiles the step its own way (R5)
+
+`OptimBackend.step_function(optimizer, losses_of, compiled)` returns the
+whole step `(values, states, inputs) → (losses, values, states)`:
+
+- JAX: one `jax.jit`, parameters and optimizer state donated.
+- TF: one function compiled by XLA (`tf.function(jit_compile=True)`); if
+  XLA cannot compile it (a NumPy node), `tf.function` without XLA, with a
+  warning. The step calls the concrete function of its argument shapes
+  directly (matching the nested arguments in `tf.function` cost 0.45 ms
+  per step), holds the parameter values in variables of the step (an
+  argument costs ~25 µs per call, a variable ~5 µs), and counts the step
+  number on the device: every value copied from the host to a GPU in TF
+  waits until the GPU has run what was queued before.
+- torch on a GPU: the step recorded as a CUDA graph and replayed, one
+  recording per shape of inputs and states, all in one memory pool; inputs
+  and states are copied into the recorded tensors before a replay; the
+  learning rate is a tensor, Adam `capturable=True`; the keys seed the
+  CUDA generator before each replay, also before each evaluation of an
+  L-BFGS step. What cannot be recorded runs eagerly with a warning. On the
+  CPU torch runs eagerly. A native torch PINN step is host-bound (GPU busy
+  1.7 of 7.6 ms); the recording removes the host time (1.19 ms).
+
+Regions of a graph run outside a training step are compiled by
+`ComputingBackend.compile(function, differentiated)`: JAX `jax.jit`, TF
+`tf.function`, torch `torch.compile` unless the region is differentiated
+(torch 2.12 cannot differentiate compiled functions twice nor compile its
+`torch.func` modes; Inductor failures run eagerly with a warning), NumPy
+unchanged. `outside_compilation(f)` leaves a call out of `torch.compile`
+where tracing its Python would cost more than it saves (a `Vectorized`
+step); JAX and TF trace values only and run `f` as it is.
+
+### Fused operations where they pay off (R5)
+
+Fused ops are backend ops behind `FusedGraphNode`s (graphs DECISIONS):
+`nn.linear` is `addmm` in torch for 2D inputs on the weight as stored (in,
+out). An affine layer as MatMul + Add costs natively 6–9 % per training
+step; `F.linear` with the transposed weight or reshaping N-D inputs costs
+more host time than it saves. Under XLA, convolutions with kernel 1 are
+matrix products, and TF's `einsum` names every axis instead of an
+ellipsis: TF reshapes an ellipsis into one axis, after which XLA
+transposes (TF fno 7.70 → 6.45 ms).
+
+## Process
+
+### Coexistence, precision and determinism (R10, R14)
+
+- Triton and TensorFlow both carry LLVM; Triton's native library binds to
+  TensorFlow's copy if TensorFlow was loaded first and crashes. The torch
+  backend loads it with its own symbols first (`RTLD_DEEPBIND`), in any
+  import order.
+- TF: memory growth (`TF_FORCE_GPU_ALLOW_GROWTH`), JAX: no
+  preallocation, unless the user configured them.
+- One precision switch for float32 matmuls applied to every registered
+  backend (`set_float32_precision(Float32Precision)`, each backend module
+  calls `register_backend`): full precision by default (torch's default;
+  accurate derivatives), TF32 on request (JAX's and TF's own default;
+  11–43 % faster for large networks). JAX float64 enables x64.
+- One determinism switch the same way (`set_deterministic(True)`): off by
+  default (faster algorithms), on in the tests. torch
+  `use_deterministic_algorithms` and `CUBLAS_WORKSPACE_CONFIG`; TF op
+  determinism; JAX `--xla_gpu_deterministic_ops`. cuBLAS and XLA read
+  their setting when the GPU starts: switched later, torch and JAX warn.
+  With the seed and the steps of runs, a training repeats bit for bit on
+  one machine.
+
+### Placement of computations (R10)
+
+torch, JAX and NumPy compute where their inputs are; TensorFlow runs every
+operation without a `tf.device` context on its first GPU. Two backend
+methods give the context a computation needs, `placed(values)` and
+`on(device)`; both are empty except in TF. They are entered at the
+entries of computations only, not per op (a `tf.device` costs up to
+10 µs): `Node.__call__`, compiled regions and steps (on the device of the
+parameters), and the public methods of geometries.
+`backend.available_devices()` lists the devices a backend computes on, as
+the library sees them; `nvidia-smi` fails when driver and NVML library
+differ although the libraries compute on the GPU.
+
+### Moving data (R19)
+
+`transfer.start(values, device)` starts a copy and returns at once:
+
+| Backend | Transfer |
+|---|---|
+| torch | host values to a GPU: page-locked and copied on a stream of its own; `result()` makes the current stream wait for the copy |
+| JAX | `device_put`, which returns at once |
+| TF | copied in a worker thread under the target device, as TF's copy waits for the GPU's queue; the worker carries the profiling scopes open where the copy started (`ProfileBackend.carried`) |
+| NumPy | nothing to move |
+
+How the DataLoader uses it is in [data/DECISIONS.md](../data/DECISIONS.md).
+
+### Logging without a deep learning library
+
+`TensorboardLogger` writes with `tensorboard.summary.Writer`, which needs
+no deep learning library; `tensorboard` is optional, imported when the
+logger is created. Losses reach loggers as Python floats.
+
+## Random numbers (R11)
+
+### Keys instead of a stream
+
+A random value depends on a *key*, not on the draws before it: replays
+and compiled steps see the same numbers, adding a node changes no other
+node's numbers, and distributed runs derive keys per rank. `random.key`,
+`split`, `fold_in` and the context `random.keyed(key)`: inside, the
+backend's draws come from the key one after the other; outside, from the
+global generator. No draw takes a key itself; nodes and geometries draw
+as usual. A key is a value of the backend: JAX its keys, TF a seed of the
+stateless ops (every TF draw is stateless), torch and NumPy two integers
+mixed by NumPy's `SeedSequence` (`HostKeys`); `keyed` seeds the global
+generator from them and restores it afterwards. Which key a node draws
+from in a graph is in graphs DECISIONS; parameters draw their initial
+values from a key of their path (algorithms README).
+
+### Portable mode
+
+The same key gives different numbers per backend. Portable mode
+(`set_seed(seed, portable=True)`) makes them equal: every public method of
+`RandomBackend` draws from a `PortableRandom`, one implementation on the
+`math` protocol (Threefry-2x32 on 32-bit words in int64 values).
+Uniform numbers, integers, permutations and choices are bit-equal; normal
+and related numbers transform in float64 and are rounded to the dtype;
+rejection samplers (binomial, Poisson, gamma, beta) raise. Native
+generation stays the default: portable draws cost (1e6×3 points: JAX
+native 0.13 ms, Threefry in TF 5.3 ms compiled).
+
+## Vectorized runs (R20)
+
+### `vmap` in `math`
+
+`math.vmap(f, in_axes, out_axes)` runs `f` of single members over a
+leading member axis. It is in `math`, not `grad`, so solvers on NumPy have
+it too: torch `torch.func.vmap`, JAX `jax.vmap`, NumPy a loop
+(`np.vectorize` maps scalar elements in Python, no faster). TF
+`tf.vectorized_map` maps axis 0 only (other axes are moved first) and gets
+a gradient of its own, the gradient of each member mapped again: in TF
+2.20 XLA compiles a training step anew at every call when the gradient
+runs through `vectorized_map` itself (2 s per `pinn-ensemble` step, 14 ms
+with the own gradient). `ComputingBackend.vmap` gives each member the key
+of the run with its member number folded in where keys are values (JAX,
+TF, portable mode); torch and NumPy draw per member from their generator.
+
+### `Vectorized` is a node of its own
+
+`Vectorized` (`algorithms/building_blocks/vectorized.py`) is a GraphNode
+around a `TRACEABLE`, not `STATEFUL` node, run as one step. No core
+concept knows of members (docs/CODE_DESIGN.md): it stacks the values of
+the parameters inside from general capabilities of `ParameterNode`
+(`has_values`, `initial_values(m)`, `set_trainable_parameter`), when the
+graph lets its nodes draw (a GraphNode before the nodes inside it). The
+member axis is a `BatchAxes` before the inner port's axes (no new axes
+type); the inner graph is matched with the configurations of one member
+(`GraphNode.seen_inside`). The values inside are returned from `vmap`
+stacked and kept by the inner graph, so `value_of` reads them after an
+uncompiled run, as a frontend shows inner activations.
+
+torch runs the step outside `torch.compile`: Dynamo traced the Python of
+the inner graph run for minutes (466 s for a PINN, no faster after).
+Training regions with derivatives are not compiled by `torch.compile`
+anyway, so nothing is lost there; inside `vmap`, torch derivatives use
+`torch.func.vjp`, as `autograd.grad` fails on batched values. An ensemble
+pays off where one model leaves the device idle (REQUIREMENTS
+Measurements). Elementwise optimizers train members independently; the
+default reductions of constraints take the mean over all members, which
+scales a member's gradient by 1/members (Adam unaffected), and L-BFGS
+couples the members through one line search.
+
+## Future features checked against this design
+
+| Feature | Fits by |
+|---|---|
+| Control flow on graph level (`Cond`, `Loop`, time stepping) | graphs DECISIONS: inner graphs as functions under `lax.cond`/`tf.cond`/`while_loop` |
+| FEM solves and hybrid FEM–NN training | own derivatives, NumPy nodes, conversion nodes |
+| Adaptive sampling depending on the model | the sampler is a non-traceable step after a compiled region |
+| Varying point counts, meshes, refinement | recompiling per shape; padding with masks |
+| Adaptive loss weights, second-order and natural-gradient optimizers | losses by name from a run as function of the parameters |
+| Per-sample gradients | `vmap` over the gradient of one sample's loss |
+| Graph networks of different sizes (packed batches) | `segment_sum`/`scatter` in `math`, a packed axis in the configurations |
+| Recomputing activations to save memory | a `checkpoint(fn)` primitive, a flag of a GraphNode |
+| Data-parallel training (R15) | gradients reduced inside `optimization_step`/`step_function` (DDP, `tf.distribute`, JAX sharding); keys per rank by `fold_in` |
+| Mixed precision (R18) | the precision switch extended by a policy |
+| Export of a trained graph (ONNX, StableHLO, SavedModel) | a graph run is one function |

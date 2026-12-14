@@ -55,7 +55,7 @@ class JaxGradBackend(GradBackend[jax.Array]):
         # one pass per input direction (forward) or per output component
         # (reverse); for second order, reverse over reverse: in a jitted
         # training step 1.2-1.9x faster than forward over reverse
-        # (Laplacian, 2-5 dimensions; backends SPEC findings, W17j)
+        # (Laplacian, 2-5 dimensions; backends DECISIONS)
         if order == 2:
             return DifferentiationMode.REVERSE_OVER_REVERSE
         if x_size is not None and u_size is not None and x_size <= u_size:

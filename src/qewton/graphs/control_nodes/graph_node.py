@@ -191,6 +191,12 @@ class GraphNode(Node[TensorType]):
     def inner_graph(self):
         return self._graph
 
+    def seen_inside(self, port, config):
+        """The configuration `config` of `port` of this node at its place as
+        the inner graph sees it at the boundary: the same by default (a
+        `Vectorized` node removes the member axis)."""
+        return config
+
     @property
     def runs_inner_steps(self) -> bool:
         """Whether a graph containing this node runs the steps of the inner
@@ -438,6 +444,7 @@ class FusedGraphNode(GraphNode):
         """The fused implementation if `fused`, else the inner graph (see
         :meth:`GraphNode.forward`)."""
         if self.fused:
+            self._graph.remember({})  # no values inside
             return self.fused_forward(*args, **kwargs)
         return super().forward(*args, **kwargs)
 

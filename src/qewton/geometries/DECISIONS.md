@@ -53,7 +53,7 @@ implements `_sample_random_uniform`, `_sample_grid`, `_contains`, `_normal`
 and `_create_mesh`. The public methods run the implementations on the
 device of the call (the `device` argument, or that of the points for
 `contains`): a backend computing elsewhere by default (TensorFlow, on its
-first GPU) is told so once per call (backends PLAN D19).
+first GPU) is told so once per call (backends DECISIONS, "Placement of computations").
 
 ## Samplers mesh their own geometry
 A `PointSampler` meshes its geometry for visualization and caches the mesh

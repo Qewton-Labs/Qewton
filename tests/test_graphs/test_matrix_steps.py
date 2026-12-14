@@ -1,4 +1,4 @@
-"""Test matrix of the steps of runs (PLAN D11, `Graph.run(step=)`): case ×
+"""Test matrix of the steps of runs (graphs REQUIREMENTS RU4, `Graph.run(step=)`): case ×
 backend.
 
 A graph of a shuffling DataLoader and a `Noise` node (a `RANDOM` node);

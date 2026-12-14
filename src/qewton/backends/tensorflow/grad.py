@@ -60,7 +60,7 @@ class TensorflowGradBackend(GradBackend[tf.Tensor]):
     @staticmethod
     def auto_mode(order: int, x_size: int | None, u_size: int | None) -> DifferentiationMode:
         # reverse modes only: a `ForwardAccumulator` in a step compiled by
-        # XLA makes it compile again at every call (SPEC findings, W17e)
+        # XLA makes it compile again at every call (backends DECISIONS)
         if order == 2:
             return DifferentiationMode.REVERSE_OVER_REVERSE
         return DifferentiationMode.REVERSE

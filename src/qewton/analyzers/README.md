@@ -6,7 +6,63 @@ function, and reading the results as tables (pandas) and figures
 of a trainer, `analyze(f, ...)`, `sweep(f_of_values, grid, ...)`,
 `sweep_training(trainer, grid)`. The results of a run form a
 `ResourceReport`; a `ResourceAnalyzer` evaluates one or several.
-Requirements and design: [SPEC.md](SPEC.md), [PLAN.md](PLAN.md).
+Goals and status: [REQUIREMENTS.md](REQUIREMENTS.md); reasons: [DECISIONS.md](DECISIONS.md).
+
+## Measuring
+
+In a training, a callback per quantity:
+
+| Callback | Measurement | Writes to `callback_info` |
+|---|---|---|
+| `TrainingTimeCallback(window=100)` | `Timing` over training steps | `Time per step [ms]` (median over the phases), `Compile time [s]` |
+| `MemoryCallback` | `PeakMemory` per phase | `Peak memory [MiB]` (highest of the phases) |
+| `TraceCallback(units=3, skip=1)` | `Trace` over a few steps per phase | `Device busy [%]` |
+| `MemorySplitCallback(units=1, skip=1)` | `MemorySplit` over a few steps per phase; parameters and `OptimBackend.state_size` at the end of each phase | `Parameters [MiB]`, `Optimizer state [MiB]`, `Data [MiB]`, `Held by nodes [MiB]`, `Working memory [MiB]` |
+| `EvaluationTimeCallback(f, units)` | `analyze(f, [Timing])` after training | `Evaluation time [ms]` |
+
+All but `EvaluationTimeCallback` are `MeasuringCallback`s: a new
+measurement per training, a group per phase, the result in `report`.
+
+For a function or over values:
+
+```python
+from qewton.analyzers import PeakMemory, ResourceAnalyzer, Timing, analyze, sweep, sweep_training
+
+report = analyze(lambda: graph.run(compiled=True), [Timing(), PeakMemory()], label="fno")
+report = sweep(lambda v: make_step(v["batch_size"]), {"batch_size": [256, 1024, 4096]},
+               [Timing(), PeakMemory()])
+report = sweep_training(trainer, {loader_batch: [256, 1024], "hidden_neurons": [64, 256]})
+ResourceAnalyzer([report]).sweep_plot(x=loader_batch, lines="hidden_neurons")
+```
+
+- `analyze(f, measurements, warmup=1, units=100, label, accuracy)` calls
+  `f` `warmup` times (compile units), then `units` times; `f` returns the
+  values it computes, which are waited for.
+- `sweep(f_of_values, grid, measurements, ...)`: a group per combination
+  of `grid`, each measured as `analyze` does; `f_of_values(values)`
+  builds its function.
+- `sweep_training(trainer, grid)`: `grid` maps hyperparameters (objects
+  or names, as for tuning) to values; each combination trains a copy of
+  the trainer with its measuring callbacks.
+- A combination that runs out of device memory is noted
+  (`out_of_memory`), the sweep goes on.
+
+## Reports
+
+A `ResourceReport` holds a table per measurement (pandas), the
+`Environment` (hardware, library versions, backend, dtype, precision,
+compiled, determinism), `label`, `accuracy`, and for a sweep the swept
+columns (`parameters`) and `out_of_memory`. It is saved with
+`qewton.save`/`load`; `ResourceAnalyzer.load(*paths)` and `save(path)`
+read and write several; `export_trace(path)` writes the trace event
+format for ui.perfetto.dev or `chrome://tracing`.
+
+| Measurement | Table |
+|---|---|
+| `Timing` | per window: group columns (phase or size), `units`, `seconds_per_unit`, `compile`, `traced` |
+| `PeakMemory` | per phase or size: `device`, `in_use_bytes`, `peak_bytes` (None where unknown) |
+| `MemorySplit` | per unit and scope: `unit`, `path`, `component`, `label`, `in_use_bytes` (at its start), `held_bytes` (after minus before); the unit row also `peak_bytes`, `data_bytes`, `nodes_bytes`, `parameters_bytes`, `optimizer_state_bytes` (noted by the callback, `resident`), so a report holds the whole split. `parts(unit row)`: resident (in use at the start), data and nodes (held by the outermost data and node scopes), working (rest of the peak; below zero where the step frees what was resident, e.g. torch's last gradients). Units that compile are not reported: their scopes are those of the tracing |
+| `Trace` | per event and attribution: `unit`, `lane` (`host <thread>` or device stream), `on_device`, `name`, `start`, `end`, `component`, `label` (innermost scope), `path`, `backward`, `shared`, `compile`, `carried` (a scope carried to another thread), `copy` (direction of a copy kernel), `memory_start/end` and `host_memory_start/end` (read at the scope bounds on the thread running the units) |
 
 ## Views
 

@@ -111,6 +111,10 @@ class JaxMathBackend(MathBackend[jax.Array]):
     vstack = jnp.vstack
     hstack = jnp.hstack
     dstack = jnp.dstack
+
+    @staticmethod
+    def vmap(f: Any, in_axes: tuple, out_axes: int = 0) -> Any:
+        return jax.vmap(f, in_axes=tuple(in_axes), out_axes=out_axes)
     hsplit = jnp.hsplit
     vsplit = jnp.vsplit
     dsplit = jnp.dsplit

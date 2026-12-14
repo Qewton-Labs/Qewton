@@ -26,3 +26,9 @@ Subclasses of `Node` typically implement a `forward` method that delegates to `s
 
 ## Initial values
 A parameter draws its initial values from a key of its own: the seed of the outermost graph planned with it (`Graph.seed`, else drawn from the global generator) and its path there, the names of the GraphNodes around it and its own, the n-th parameter of the same path numbered n in the order of the plan. So a model gets the same values however it is built and whatever other models share the graph, and in portable mode the same values in every backend. Same-named nodes side by side in one graph are numbered in build order; give them names to make their values independent of it. The values are drawn when first needed; seeding the graph before then draws them from the new seed.
+## Vectorized runs
+`Vectorized(node, members, per_member=(), own_parameters=True)` runs `node` for several members in one step, e.g. an ensemble of models or a solver for several coefficients. Inputs listed in `per_member` and every output carry the members along a leading axis; the other inputs are shared. With `own_parameters`, every parameter inside holds one value per member, each drawn with its member number folded into its key; random nodes inside draw different numbers per member. All members have the same structure: shapes cannot differ between them.
+- `node` must be traceable and without state.
+- After an uncompiled run, `graph.value_of(port, within=(vectorized, ...))` gives the values inside, the members along the leading axis.
+- `member(m)` gives a copy of `node` with the parameters of member m, e.g. to keep the best member.
+- Training needs no changes. A constraint's default reduction takes the mean over all members, which scales each member's gradient by 1/members (the same steps for Adam, smaller ones for SGD); reduce per member and add (`reduction=`) to train each member exactly as alone.

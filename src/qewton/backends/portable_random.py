@@ -1,4 +1,4 @@
-"""Random numbers equal in every backend (portable mode, PLAN D11)."""
+"""Random numbers equal in every backend (portable mode, backends DECISIONS)."""
 
 from __future__ import annotations
 

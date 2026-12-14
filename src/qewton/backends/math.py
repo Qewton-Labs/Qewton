@@ -983,6 +983,18 @@ class MathBackend(Backend[TensorType], protocol=True):
 
     @staticmethod
     @abstractmethod
+    def vmap(f: Any, in_axes: tuple, out_axes: int = 0) -> Any:
+        """`f`, written for single members, as a function of many: the
+        arguments whose entry in `in_axes` is an axis carry the members
+        along it, those with None are shared by all members; every output
+        of `f` (a tensor or a tuple, list or dict of them) gets the members
+        along `out_axes`. Usable inside compiled functions; derivatives
+        through it work, and inside it in torch only by `torch.func`
+        (`grad.vjp` without values at hand, `grad.jvp`). Random draws: see
+        `ComputingBackend.vmap`, which gives each member keys of its own."""
+
+    @staticmethod
+    @abstractmethod
     def stack(x: list[Any], axis: int = 0) -> TensorType:
         pass
 

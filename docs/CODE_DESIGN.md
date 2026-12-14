@@ -18,6 +18,13 @@ here.
   it (e.g. a product of discrete geometries is `ProductDiscreteGeometry`)
   and extend that instead. Prefer generalizing an existing class over
   adding a parallel one.
+- Small features stay local. A feature that adds one capability (e.g. an
+  ensemble node) lives in its own classes and uses public, general
+  capabilities of the core concepts (`Node`, `ParameterNode`, `GraphNode`,
+  `Graph`, the backends). It adds no feature-specific state, arguments or
+  properties to them; a core concept changes for it only by a general
+  capability that other uses need as well, named for that capability.
+  Major new parts of the framework may restructure the core concepts.
 
 ## Knowledge in one place
 

@@ -97,7 +97,7 @@ def test_a_model_is_traceable_and_replayable():
 
 
 def test_batch_norm_is_replayable_in_every_mode():
-    """Its state is an explicit input and output (D18), so running it again
+    """Its state is an explicit input and output (graphs DECISIONS), so running it again
     on the same inputs gives the same result."""
     node = FunctionalBatchNorm(dim=1)
     for training in (True, False):

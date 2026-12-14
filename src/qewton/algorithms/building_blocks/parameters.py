@@ -23,10 +23,10 @@ class ParameterNode(Node[TensorType]):
     n-th node of the same path numbered n in the order of the plan. So a
     parameter gets the same values however the model is built and whatever
     other parameters there are, and, in portable mode
-    (`set_random_mode`), in every backend. The values are drawn when first
-    needed (e.g. by the first run or by an optimizer collecting the
-    parameters); a parameter never planned in a graph draws from a seed of
-    the backend's global generator.
+    (`set_random_mode`), in every backend. The values are drawn when the
+    graph is set up (`Graph.setup`), else when first needed; a parameter
+    never planned in a graph draws from a seed of the backend's global
+    generator.
 
     Args:
         shape: The shape of the tensor.
@@ -94,13 +94,37 @@ class ParameterNode(Node[TensorType]):
             )
         self._trainable_parameter = self.backend.param.initialize(self.initial_value)
 
-    def key_initial_values(self, graph, number: int, depth: int) -> None:
+    def key_initial_values(self, graph, number: int, depth: int, draw: bool) -> None:
         """Draw the initial values from the seed of `graph` and `number`,
-        unless they are drawn or a graph further out gave the key."""
+        unless they are drawn or a graph further out gave the key; with
+        `draw`, now."""
         if self._trainable_parameter is not None or depth < self._initial_depth:
             return
         self._initial_key = (graph.run_seed(self.backend), number)
         self._initial_depth = depth
+        if draw:
+            self._parameter()
+
+    @property
+    def has_values(self) -> bool:
+        """Whether the values are given or drawn (see the class)."""
+        return self._trainable_parameter is not None
+
+    def initial_values(self, variant: int | None = None) -> Any:
+        """The initial values drawn from the key of this node (see the
+        class), on its device. With `variant`, the number folded into the
+        key: further draws independent of these and of each other, e.g. one
+        per member of a `Vectorized` node."""
+        random = self.backend.random
+        seed, number = self._initial_key or (random.seed(), 0)
+        key = random.fold_in(random.fold_in(random.key(seed), self.INITIAL_VALUES), number)
+        if variant is not None:
+            key = random.fold_in(key, variant)
+        with random.keyed(key):
+            values = self.init.values(self.backend, tuple(hp.value for hp in self.shape), self.dtype, self.fans)
+        if self._device is not None:
+            values = self.backend.param.to(values, self._device)
+        return values
 
     def _parameter(self) -> Any:
         """The tensor, drawn first if it is due (see the class)."""
@@ -109,13 +133,7 @@ class ParameterNode(Node[TensorType]):
         return self._trainable_parameter
 
     def _drawn(self) -> Any:
-        random = self.backend.random
-        seed, number = self._initial_key or (random.seed(), 0)
-        with random.keyed(random.fold_in(random.fold_in(random.key(seed), self.INITIAL_VALUES), number)):
-            values = self.init.values(self.backend, tuple(hp.value for hp in self.shape), self.dtype, self.fans)
-        if self._device is not None:
-            values = self.backend.param.to(values, self._device)
-        parameter = self.backend.param.initialize(values)
+        parameter = self.backend.param.initialize(self.initial_values())
         return self.backend.param.requires_grad(parameter, False) if self.state == NodeState.FIXED else parameter
 
     def set_trainable_parameter(self, new_value: TrainableParameters) -> None:

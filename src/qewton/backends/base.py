@@ -156,6 +156,39 @@ class ComputingBackend(Backend[TensorType]):
         so `x` itself."""
         return x
 
+    @staticmethod
+    def outside_compilation(f: Callable) -> Callable:
+        """`f` run as it is, also inside a function this backend compiles:
+        for a call whose Python is costly to trace (e.g. a graph run inside
+        a node) where the compiler traces Python (torch); `f` itself where
+        it traces values only (JAX, TF)."""
+        return f
+
+    @classmethod
+    def vmap(cls, f: Callable, in_axes: tuple, out_axes: int = 0) -> Callable:
+        """`f` of single members run over many (`math.vmap`), each member
+        drawing random numbers of its own: where keys are values of the
+        backend (JAX, TF, portable mode), each member draws from its own
+        key, split from the current one; else the backend draws different
+        numbers per member itself (torch, the loop of NumPy)."""
+        random = cls.random
+        if random.host_keys and random.portable is None:
+            return cls.math.vmap(f, in_axes, out_axes)
+
+        def batched(*args):
+            members = {cls.math.shape(a)[axis] for a, axis in zip(args, in_axes) if axis is not None}
+            if len(members) != 1:
+                raise ValueError(f"The mapped arguments need one number of members, got {sorted(members)}.")
+            keys = cls.math.stack(list(random.split(random.key(), members.pop())))
+
+            def single(key, *values):
+                with random.keyed(key):
+                    return f(*values)
+
+            return cls.math.vmap(single, (0, *in_axes), out_axes)(keys, *args)
+
+        return batched
+
     @classmethod
     def unsupported_ops(cls) -> frozenset[str]:
         """The ops its parts declare `Unsupported`, as `"part.op"`."""

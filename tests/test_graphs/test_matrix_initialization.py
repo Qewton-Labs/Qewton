@@ -102,8 +102,9 @@ def test_seeding_after_planning_draws_from_the_new_seed():
     graph = Graph()
     graph.connect(Identity(backend=backend), model)
     graph.seed(1)
-    graph.setup()
+    graph.plan  # keys the parameters, draws none
     graph.seed(5)
+    graph.setup()
     later = _values(model)
     assert all(np.array_equal(seeded[k], later[k]) for k in seeded)
 

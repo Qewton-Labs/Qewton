@@ -1,5 +1,5 @@
 """What measuring a training with the summary level of `qewton.analyzers`
-costs (analyzers SPEC R9, T3): the time per step of the Qewton training of
+costs (analyzers REQUIREMENTS R9, T3): the time per step of the Qewton training of
 the benchmark cases (`backend_steps.py`) without measuring callbacks and
 with `TrainingTimeCallback` and `MemoryCallback`.
 

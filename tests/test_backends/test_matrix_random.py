@@ -5,7 +5,7 @@ Checks: shape, default dtype (Float32 for real values, Int64 for integers),
 device, the requested dtype, the support of the distribution, its mean
 and variance within a statistical tolerance, and reproducibility after
 `set_seed`. Modes: each backend's own generator, and portable mode, in
-which every backend draws the same numbers (PLAN D11) and distributions
+which every backend draws the same numbers (backends REQUIREMENTS R11) and distributions
 sampled by rejection are not available.
 """
 

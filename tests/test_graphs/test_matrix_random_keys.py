@@ -1,4 +1,4 @@
-"""Test matrix of the keys of runs (PLAN D11): case × backend.
+"""Test matrix of the keys of runs (graphs REQUIREMENTS RU4): case × backend.
 
 `Noise` multiplies its input with normal numbers (a `RANDOM` node that
 runs in compiled regions); `RandomUniformSampler` samples points (a random

@@ -368,6 +368,7 @@ NN: dict[str, list[Case]] = {
 
 NOT_COVERED = {
     "math.vectorize": "wraps a Python function; no tensor op",
+    "math.vmap": "maps a function; its matrix is test_matrix_vmap.py",
 }
 
 
@@ -428,3 +429,21 @@ def test_op(backend, part, op, index, float_dtype, request):
     reference = c.reference or getattr(np, op)
     expected = reference(*args, **numpy_arguments(check_kwargs))
     assert_matches(result, expected, c.rtol_scale)
+
+
+#: backend class name -> its row in the README's list of unsupported ops
+README_ROWS = {"NumPyBackend": "NumPy", "TorchBackend": "torch", "TensorflowBackend": "TensorFlow",
+               "JaxBackend": "JAX"}
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+def test_the_readme_lists_the_unsupported_ops(backend):
+    from pathlib import Path
+
+    import qewton.backends
+
+    text = (Path(qewton.backends.__file__).parent / "README.md").read_text()
+    table = text.split("<!-- unsupported-ops -->")[1].split("<!-- /unsupported-ops -->")[0]
+    row = next(line for line in table.splitlines() if line.startswith(f"| {README_ROWS[backend.__name__]} |"))
+    listed = {op.strip(" `") for op in row.split("|")[2].split(",")} - {"–"}
+    assert listed == set(backend.unsupported_ops())

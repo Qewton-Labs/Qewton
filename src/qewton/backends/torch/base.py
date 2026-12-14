@@ -111,6 +111,13 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
         the compiled graph instead of translating NumPy code into torch."""
         return super()._numpy_call(f, args, results)
 
+    @staticmethod
+    def outside_compilation(f):
+        """`f` left out of `torch.compile` (run eagerly; a CUDA graph of a
+        training step still records its kernels), as tracing its Python
+        would take longer than it saves."""
+        return torch.compiler.disable(f)
+
     @classmethod
     def compile(cls, function, differentiated):
         """`torch.compile` of `function`, unless it is differentiated:

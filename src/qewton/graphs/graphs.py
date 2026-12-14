@@ -107,6 +107,7 @@ class Graph(Serializable):
         self._inner_runs: frozenset = frozenset()
         # The places the last run was asked to keep; None if it kept all.
         self._kept: frozenset | None = None
+        self._compiled = False
         # The keys of runs (`seed`): the seed of their first key, None until
         # drawn; per phase, the step of its next run.
         self._seed: int | None = None
@@ -137,7 +138,8 @@ class Graph(Serializable):
         is drawn from the backend's global generator at the first run
         (`set_seed` determines it). Seed and steps are saved with the
         graph; the steps start again at 0. Parameters not drawn yet draw
-        their initial values from `seed` too (`ParameterNode`).
+        their initial values from `seed` too (`ParameterNode`); seed a graph
+        before setting it up.
 
         Args:
             seed: The seed; None draws one at the next run.
@@ -182,12 +184,17 @@ class Graph(Serializable):
         follows it."""
         return self._keys_of(plan, mode, self._step_of(mode, step))
 
+    @property
+    def values(self) -> dict:
+        """The values of the last run, by place (see :meth:`remember`)."""
+        return self._values
+
     def remember(self, values: dict) -> None:
         """Keep `values` (by place) as those of the last run, e.g. of a run
         whose steps ran elsewhere; :meth:`value_of` gives None for the
         others."""
         self._values = dict(values)
-        self._kept = None
+        self._kept, self._compiled = None, False
 
     def _invalidate(self) -> None:
         self._plan = None
@@ -301,9 +308,21 @@ class Graph(Serializable):
         Raises:
             ValueError: If the node of `port` is not part of this graph, or
                 occurs at several places and `within` is not given; if the
-                last run was compiled and did not keep the value.
+                last run was compiled and did not keep the value, or ran the
+                node inside a GraphNode whose inner graph runs on its own
+                (e.g. `Vectorized`), whose values only an uncompiled run
+                keeps.
         """
         place = self.place_of(port, within)
+        for index, node in enumerate(place[0]):
+            if not self._runs_inner_steps(node):
+                # its inner graph ran on its own, inside the step of the node
+                if self._compiled:
+                    raise ValueError(
+                        f"The value of {port.name} of {port.node.name} inside {node.name} is not "
+                        "kept by a compiled run; run without compiling."
+                    )
+                return node.inner_graph.value_of(port, place[0][index + 1:])
         if place not in self._values and self._kept is not None:
             if place in self._plan.unkept(self._kept):
                 raise ValueError(
@@ -344,13 +363,19 @@ class Graph(Serializable):
 
     def _config(self, path: tuple, port: Port) -> DataConfiguration:
         """The configuration of `port` at `path`; a port of the GraphNode
-        whose inner graph is at `path` is the one of its own place."""
+        whose inner graph is at `path` (also this graph run on its own) is
+        the one of its own place as seen inside (`GraphNode.seen_inside`)."""
+        from qewton.graphs.control_nodes.graph_node import GraphNode
+
         node = port.node
         if path and node is path[-1]:
-            return self._config(path[:-1], port)
+            return node.seen_inside(port, self._config(path[:-1], port))
         if not self._matching.has_place((path, node)):
             self._instantiate(path, node, inside=False)
-        return self._place(path, node, [port])[port]
+        config = self._place(path, node, [port])[port]
+        if not path and isinstance(node, GraphNode) and node not in self.nodes and node.inner_graph is self:
+            return node.seen_inside(port, config)
+        return config
 
     def _place(self, path: tuple, node: Node, ports: list[Port]) -> dict:
         """The configurations of `node` at `path`, with `ports` instantiated
@@ -1063,6 +1088,7 @@ class Graph(Serializable):
         # that nodes have rebuilt since.
         if plan:
             self._make_plan()
+            self._key_initial_values(draw=True)
         else:
             self._plan = None
 
@@ -1096,26 +1122,30 @@ class Graph(Serializable):
         self._plan = plan_steps(steps, lambda place: self.config_of(place[1], within=place[0]))
         self._key_initial_values()
 
-    def _key_initial_values(self) -> None:
+    def _key_initial_values(self, draw: bool = False) -> None:
         """Give every node, inside GraphNodes too, the key of its initial
         values (`Node.key_initial_values`): from the path of GraphNode
         names to it and its own name, the n-th node of the same path
-        numbered n, in the order of the sorted nodes."""
+        numbered n, in the order of the sorted nodes; a GraphNode before the
+        nodes inside it. With `draw`, the nodes draw them now, on the host
+        (a graph set up as a whole), once every node has its key."""
         from qewton.graphs.control_nodes.graph_node import GraphNode
 
-        occurrences: dict[str, int] = {}
-
-        def key(graph: Graph, path: tuple[str, ...]) -> None:
+        def key(graph: Graph, path: tuple[str, ...], draw: bool) -> None:
             for node in graph.sorted_nodes:
-                if isinstance(node, GraphNode):
-                    key(node._graph, path + (node.name,))
-                    continue
                 name = "/".join(path + (node.name,))
+                if isinstance(node, GraphNode):
+                    name += "/"  # numbered apart from the nodes, as the path of its inside
                 occurrence = occurrences.get(name, 0)
                 occurrences[name] = occurrence + 1
-                node.key_initial_values(self, zlib.crc32(f"{name}#{occurrence}".encode()) & 0x7FFFFFFF, len(path))
+                number = zlib.crc32(f"{name}#{occurrence}".encode()) & 0x7FFFFFFF
+                node.key_initial_values(self, number, len(path), draw)
+                if isinstance(node, GraphNode):
+                    key(node._graph, path + (node.name,), draw)
 
-        key(self, ())
+        for drawing in (False, True) if draw else (False,):
+            occurrences: dict[str, int] = {}
+            key(self, (), drawing)
 
     def _list_steps(self, path: tuple, inner_runs: set) -> list[Step]:
         """The steps of the nodes at `path`; adds the GraphNodes whose inner
@@ -1164,6 +1194,7 @@ class Graph(Serializable):
             node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
         )
         self._kept = None if owners is not None else kept
+        self._compiled = compiled
         if constant:
             self._values = {place: _constant(value) for place, value in self._values.items()}
         plan.assign_states(self._values)

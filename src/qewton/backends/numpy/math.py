@@ -107,6 +107,20 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     vstack = np.vstack
     hstack = np.hstack
     dstack = np.dstack
+
+    @staticmethod
+    def vmap(f: Any, in_axes: tuple, out_axes: int = 0) -> Any:
+        def batched(*args):
+            sizes = {np.shape(a)[axis] for a, axis in zip(args, in_axes) if axis is not None}
+            if len(sizes) != 1:
+                raise ValueError(f"The mapped arguments need one number of members, got {sorted(sizes)}.")
+            outs = [
+                f(*(a if axis is None else np.take(a, m, axis=axis) for a, axis in zip(args, in_axes)))
+                for m in range(sizes.pop())
+            ]
+            return _stacked(outs, out_axes)
+
+        return batched
     hsplit = np.hsplit
     vsplit = np.vsplit
     dsplit = np.dsplit
@@ -458,3 +472,14 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     @staticmethod
     def ifftshift(x: Any, dim: Any = None) -> np.ndarray:
         return np.fft.ifftshift(x, axes=dim)
+
+
+def _stacked(outs: list, axis: int) -> Any:
+    """The outputs of the members stacked along `axis`, keeping their
+    structure (a tuple, list or dict of arrays)."""
+    first = outs[0]
+    if isinstance(first, dict):
+        return {k: _stacked([o[k] for o in outs], axis) for k in first}
+    if isinstance(first, (tuple, list)):
+        return type(first)(_stacked([o[i] for o in outs], axis) for i in range(len(first)))
+    return np.stack(outs, axis=axis)

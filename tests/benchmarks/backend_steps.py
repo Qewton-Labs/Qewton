@@ -1,5 +1,5 @@
 """Time per training step of Qewton against hand-written native code, per
-backend (SPEC R5, R19; T5).
+backend (backends REQUIREMENTS R5, R19; T5).
 
 Cases (sizes in `CASES`): `pinn` (FCN 3×64, Laplacian, 4096 new points
 per step), `mlp` (FCN 6×1024, batch 4096), `fno` (FNO 2D, 64×64, batch
@@ -11,7 +11,9 @@ of `examples/Workshop/Solution_6.ipynb`: du/dx = f at the points and
 `mlp-host`: `mlp` with the data in host memory (R19: the DataLoader moves
 the next batch while the step runs, so the step takes as long as on data
 on the GPU), and `pinn-lbfgs`: `pinn` with L-BFGS instead of Adam, a fixed
-number of updates per step (`native_steps.LBFGS`). The native steps are in
+number of updates per step (`native_steps.LBFGS`), and `pinn-ensemble`:
+16 `pinn` models trained at once (`Vectorized`, R20; Qewton only, to
+compare with 16 times `pinn`). The native steps are in
 `native_steps.py`.
 
 Variants per backend: Qewton (`GraphBasedTrainer`, Adam, the data in a
@@ -47,6 +49,7 @@ CASES = {
     "pi-deeponet": {"n_data": 4096, "batch": 256, "sensors": 64},
     "cnn": {"n_data": 256, "batch": 32, "grid": 64},
     "pinn-lbfgs": {"n_points": 4096},
+    "pinn-ensemble": {"n_points": 4096, "members": 16},
 }
 BACKENDS = ["torch", "jax", "tensorflow"]
 VARIANTS = ["qewton", "qewton-compiled", "native", "native-compiled", "native-graph"]
@@ -93,6 +96,23 @@ def _qewton_case(case: str, sizes: dict, backend, device):
         sampler = qewton.RandomUniformSampler(Rectangle(X, [0.0, 0.0], 1.0, 1.0), n_points=sizes["n_points"])
         pipeline = qewton.PINNPipeline(sampler, [model], residual=residual)
         return pipeline, pipeline.constraint
+    if case == "pinn-ensemble":
+        from qewton.algorithms.building_blocks.vectorized import Vectorized
+        from qewton.constraints import PINNConstraint
+
+        X, U = qewton.Variable("x", 2), qewton.Variable("u", 1)
+        model = qewton.FCN(in_neurons=X, hidden_neurons=64, out_neurons=U, n_hidden_layers=3,
+                           activation=qewton.bb.Tanh)
+
+        def member(x):
+            return model(x).laplacian(x) + 1.0
+
+        ensemble = Vectorized(qewton.FromFunctionNode(member, name="residual"), sizes["members"])
+        constraint = PINNConstraint(ensemble)
+        sampler = qewton.RandomUniformSampler(Rectangle(X, [0.0, 0.0], 1.0, 1.0), n_points=sizes["n_points"])
+        graph = qewton.Graph()
+        graph.connect(sampler.get_output_port(X), constraint.input_ports[0])
+        return graph, constraint
     n, batch = sizes["n_data"], sizes["batch"]
     if case in ("mlp", "mlp-host"):
         X, U = qewton.Variable("x", 64), qewton.Variable("u", 1)
@@ -269,6 +289,8 @@ def _measure(args) -> None:
 
 
 def _applies(case: str, backend: str, variant: str) -> bool:
+    if case == "pinn-ensemble":
+        return variant.startswith("qewton")
     if variant in ("native-compiled", "native-graph"):
         return backend == "torch" and case != "mlp-host"
     return not (case == "mlp-host" and variant.startswith("native"))

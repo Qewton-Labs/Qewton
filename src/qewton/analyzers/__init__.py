@@ -1,5 +1,5 @@
 """Measuring and analyzing where time and memory go: of trainings, of
-evaluations and of any function (see SPEC.md, PLAN.md)."""
+evaluations and of any function (see README.md)."""
 
 from qewton.analyzers.analyze import analyze, sweep
 from qewton.analyzers.callbacks import (

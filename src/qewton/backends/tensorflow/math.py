@@ -155,6 +155,65 @@ class TensorflowMathBackend(MathBackend[tf.Tensor]):
     vstack = tnp.vstack
     hstack = tnp.hstack
     dstack = tnp.dstack
+
+    @staticmethod
+    def vmap(f: Any, in_axes: tuple, out_axes: int = 0) -> Any:
+        # tf.vectorized_map maps axis 0 only: the mapped arguments are moved
+        # there. Its gradient is that of each member, mapped again: XLA (TF
+        # 2.20) compiles a step anew on every call when the gradient runs
+        # through vectorized_map itself.
+        mapped = [i for i, axis in enumerate(in_axes) if axis is not None]
+
+        def batched(*args):
+            structure = []
+
+            def outputs(values, members):
+                """The flat outputs of one member; an output taken unchanged
+                from outside becomes an op of the mapped function."""
+                full = list(values)
+                for i, member in zip(mapped, members):
+                    full[i] = member
+                out = f(*full)
+                structure[:] = [out]
+                return [tf.identity(o) for o in tf.nest.flatten(out)], full
+
+            @tf.custom_gradient
+            def run(*values):
+                members = tuple(values[i] for i in mapped)
+                out = tf.vectorized_map(lambda m: outputs(values, m)[0], members)
+                differentiable = [k for k, o in enumerate(out) if o.dtype.is_floating or o.dtype.is_complex]
+                sources = [i for i, v in enumerate(values) if v.dtype.is_floating or v.dtype.is_complex]
+
+                def grad(*dys, variables=None):
+                    variables = list(variables or [])
+
+                    def member_grad(members_and_dys):
+                        member, dy = members_and_dys
+                        with tf.GradientTape() as tape:
+                            tape.watch([values[i] for i in sources if i not in mapped] + list(member))
+                            ys, full = outputs(values, member)
+                        return tape.gradient(
+                            [ys[k] for k in differentiable], [full[i] for i in sources] + variables,
+                            output_gradients=list(dy), unconnected_gradients=tf.UnconnectedGradients.ZERO,
+                        )
+
+                    dy = tuple(tf.zeros_like(out[k]) if dys[k] is None else dys[k] for k in differentiable)
+                    found = tf.vectorized_map(member_grad, (members, dy))
+                    grads = [None] * len(values)
+                    for g, i in zip(found, sources):
+                        grads[i] = g if i in mapped else tf.reduce_sum(g, axis=0)
+                    if not variables:
+                        return grads
+                    return grads, [tf.reduce_sum(g, axis=0) for g in found[len(sources):]]
+
+                return out, grad
+
+            moved = [tnp.moveaxis(a, in_axes[i], 0) if i in mapped else a for i, a in enumerate(args)]
+            out = run(*moved)
+            out = tf.nest.pack_sequence_as(structure[0], list(out))
+            return tf.nest.map_structure(lambda o: tnp.moveaxis(o, 0, out_axes), out)
+
+        return batched
     hsplit = tnp.hsplit
     vsplit = tnp.vsplit
     dsplit = tnp.dsplit

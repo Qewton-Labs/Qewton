@@ -647,6 +647,10 @@ class TorchMathBackend(MathBackend[torch.Tensor]):
         return torch.cat(tensors, dim=axis)
 
     @staticmethod
+    def vmap(f: Any, in_axes: tuple, out_axes: int = 0) -> Any:
+        return torch.func.vmap(f, in_dims=tuple(in_axes), out_dims=out_axes, randomness="different")
+
+    @staticmethod
     def stack(tensors: Any, axis: int = 0) -> torch.Tensor:
         return torch.stack(tensors, dim=axis)
 
