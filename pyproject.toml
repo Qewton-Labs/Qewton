@@ -52,6 +52,8 @@ dependencies = [
 [project.optional-dependencies]
 # --- Deep learning backends ---
 torch = ["torch>=2.5"]
+jax = ["jax>=0.6", "optax>=0.2.4"]
+tensorflow = ["tensorflow>=2.20"]
 # --- Geometries ---
 # Mesh CAD files (STEP, STL, BREP, ...) via create_mesh_geometry
 gmsh = ["gmsh>=4.11"]

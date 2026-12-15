@@ -188,7 +188,9 @@ class _CompiledOrEager:
         torch._dynamo.config.recompile_limit += self.VARIANTS
         torch._dynamo.config.accumulated_recompile_limit += self.VARIANTS
         self._eager = function
-        self._function = torch.compile(function)
+        # random draws by torch's generators, as eagerly: Inductor's own
+        # draws differ from those of the keys
+        self._function = torch.compile(function, options={"fallback_random": True})
 
     def __call__(self, inputs: list) -> list:
         try:

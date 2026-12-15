@@ -351,9 +351,11 @@ class TorchCompiledStep(TorchGraphStep):
             return torch.func.grad(total, has_aux=True)([values[index] for index in trained])
 
         # tensors keep their layout: convolutions in channels-last pay off on
-        # tensor-core types only, in float32 the conversions cost more
+        # tensor-core types only, in float32 the conversions cost more; random
+        # draws by torch's generators, as eagerly
         self._gradient: Callable | None = torch.compile(
-            gradient, fullgraph=True, dynamic=False, options={"layout_optimization": False}
+            gradient, fullgraph=True, dynamic=False,
+            options={"layout_optimization": False, "fallback_random": True},
         )
         self._compiled_once = False
 

@@ -46,8 +46,8 @@ def _node_classes() -> set[type]:
             continue
         try:
             importlib.import_module(module.name)
-        except ModuleNotFoundError:
-            pass  # needs an optional dependency (e.g. gmsh); its classes are unusable here
+        except (ModuleNotFoundError, OSError):
+            pass  # needs an optional dependency (e.g. gmsh, or its system libraries); its classes are unusable here
     found, todo = set(), [Node]
     while todo:
         cls = todo.pop()

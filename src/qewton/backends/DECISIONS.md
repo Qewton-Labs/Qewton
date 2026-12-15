@@ -204,7 +204,9 @@ whole step `(values, states, inputs) → (losses, values, states)`:
   Inductor's layout optimization is off: it switched the convolutions of
   cnn to channels-last, which pays off on tensor-core types only; in
   float32 the conversions cost 1.7 ms per step (device time 17.9 instead
-  of 15.2 ms). Inside `torch.compile`, profiling scopes do nothing (reading the host
+  of 15.2 ms). Random draws stay torch's (`fallback_random`, also in
+  compiled regions): from torch 2.14 on, Inductor otherwise draws with its
+  own generator, other numbers than the keys give eagerly. Inside `torch.compile`, profiling scopes do nothing (reading the host
   there would make torch compile again when a measurement starts): the
   analyzer sees the compiled gradient as a whole.
 - torch on a GPU, recording (`STEP` with the compiled gradient, `REGIONS`

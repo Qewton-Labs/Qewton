@@ -150,9 +150,16 @@ class PCANode(DataProcessingNode[TensorType]):
         flatt_x = self.backend.math.flatten(x, 1)
         pca_coefficients = self.backend.math.matmul(flatt_x, self.pca_v)
         if self.scale.current_value:
-            scaling = self.pca_s * math.sqrt(1 / (len(self.pca_u) - 1))
-            pca_coefficients /= scaling
+            pca_coefficients /= self.scaling
         return pca_coefficients, self.pca_u, self.pca_s, self.pca_v
+
+    @property
+    def scaling(self) -> TensorType:
+        """The scale of each coefficient with `scale`: the standard
+        deviation of the data along its component, 1 where the data has
+        none (a singular value of 0), whose coefficients stay 0."""
+        std = self.pca_s * math.sqrt(1 / (len(self.pca_u) - 1))
+        return self.backend.math.where(std > 0, std, self.backend.math.ones_like(std))
 
 
 class InversePCANode(DataProcessingNode[TensorType]):
@@ -204,10 +211,7 @@ class InversePCANode(DataProcessingNode[TensorType]):
     ) -> Annotated[TensorType, out_data_config]:
         # Do inverse scaling
         if self.data_source_node.scale.current_value:
-            scaling = self.data_source_node.pca_s * math.sqrt(
-                1 / (len(self.data_source_node.pca_u) - 1)
-            )
-            pca_coefficients = scaling * pca_coefficients
+            pca_coefficients = self.data_source_node.scaling * pca_coefficients
         # Go back to original dimension
         flatt_x = self.backend.math.matmul(
             pca_coefficients, self.backend.math.transpose(self.data_source_node.pca_v)

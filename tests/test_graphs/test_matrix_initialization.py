@@ -83,13 +83,13 @@ def test_initial_values_follow_the_path(backend, case, first, second, model, equ
     assert same == equal
 
 
+@pytest.mark.skipif(len(DL_BACKENDS) < 2, reason="needs two deep learning backends to compare")
 def test_portable_initial_values_are_the_same_in_every_backend():
     set_seed(0, portable=True)
     try:
         values = [_values(_graph(backend, ["trunk"])["trunk"]) for backend in DL_BACKENDS]
     finally:
         set_seed(0, portable=False)
-    assert len(values) > 1
     for other in values[1:]:
         for key in values[0]:
             np.testing.assert_allclose(other[key], values[0][key], rtol=1e-6)
