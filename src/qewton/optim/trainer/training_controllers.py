@@ -256,7 +256,7 @@ class OptimizationPhase:
         """The backend's step function of `training_step` (compiled at its
         first call), for its current layout."""
         self.step_function = self.optimizer.backend.optim.step_function(
-            self.optimizer_obj, training_step.losses, training_step.compiled
+            self.optimizer_obj, training_step.losses, training_step.compilation
         )
         self._layout = training_step.layout
 

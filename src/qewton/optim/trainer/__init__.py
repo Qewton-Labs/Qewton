@@ -1,5 +1,7 @@
 import importlib.util
 
+from qewton.backends.optim import Compilation
+
 from .training_controllers import OptimizationPhase, TrainerState
 from .base_trainer import Trainer
 from .graph_trainer import GraphBasedTrainer

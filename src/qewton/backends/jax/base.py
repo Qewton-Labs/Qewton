@@ -127,6 +127,10 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
     def memory_consumption(cls, data) -> int:
         return data.nbytes
 
+    @staticmethod
+    def is_traced(value) -> bool:
+        return isinstance(value, jax.core.Tracer)
+
     @classmethod
     def compile(cls, function, differentiated):
         """`jax.jit` of `function`; JAX differentiates jitted functions to

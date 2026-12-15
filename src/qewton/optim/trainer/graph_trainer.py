@@ -2,6 +2,7 @@
 
 import warnings
 
+from qewton.backends.optim import Compilation
 from qewton.optim.trainer.base_trainer import Trainer
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallback
@@ -46,14 +47,16 @@ class GraphBasedTrainer(Trainer):
             Defaults to ``True``.
         log_interval (int, optional): The number of iterations between log
             outputs. Defaults to 100.
-        compile (bool, optional): Whether training and validation run
-            compiled. A training step (:class:`~qewton.optim.trainer.training_step.GraphTrainingStep`)
-            is compiled as a whole by the backend, with gradient and update
-            (JAX `jax.jit`, TF XLA, torch on a GPU a CUDA graph), or by
-            regions if a node cannot be traced (with a warning); validation
-            runs compiled by regions (see :meth:`Graph.run`). Compiling
-            costs time once at the start (and for every new shape of the
-            batches, e.g. a smaller last one). Defaults to True.
+        compile (bool or Compilation, optional): How training and validation
+            run compiled (:class:`~qewton.optim.Compilation`, the same in
+            every backend): `STEP` (or True) compiles a training step as a
+            whole, with gradient and update; `REGIONS` compiles the regions
+            of traceable nodes one by one and compiles faster; False runs
+            eagerly. A step that cannot be compiled as a whole runs as
+            `REGIONS`, with a warning naming the reason. Validation runs
+            compiled by regions unless False (see :meth:`Graph.run`).
+            Compiling costs time once at the start (and for every new shape
+            of the batches, e.g. a smaller last one). Defaults to True.
 
     Raises:
         AssertionError: If a training objective is not evaluated in the
@@ -87,7 +90,7 @@ class GraphBasedTrainer(Trainer):
         progress_bar: ProgressBarCallback | None = None,
         enable_logging=True,
         log_interval=100,
-        compile: bool = True,
+        compile: bool | Compilation = True,
     ):
         if callbacks is None:
             callbacks = []
@@ -130,7 +133,7 @@ class GraphBasedTrainer(Trainer):
                 EvaluationPhase.VALIDATION,
                 self.validation_constraints,
                 evaluation_interval=validation_interval,
-                compiled=compile,
+                compiled=Compilation.of(compile) is not Compilation.NONE,
             )
             callbacks.append(validation_callback)
 

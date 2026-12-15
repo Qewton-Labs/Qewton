@@ -692,9 +692,8 @@ class TorchMathBackend(MathBackend[torch.Tensor]):
     def pad(
         x: Any, pad_width: Any, mode: str = "constant", constant_values: Any = None
     ) -> torch.Tensor:
-        widths = np.broadcast_to(np.asarray(pad_width, dtype=int), (x.ndim, 2))
         pad = []
-        for before, after in reversed(widths.tolist()):
+        for before, after in reversed(_pad_widths(pad_width, x.ndim)):
             pad.extend([before, after])
         if constant_values is None:
             constant_values = 0
@@ -977,3 +976,19 @@ def _operands(x1: Any, x2: Any) -> tuple[torch.Tensor, torch.Tensor]:
 
 def _device_or_none(device: Any) -> Any:
     return None if device is None else get_torch_device(device)
+
+
+def _pad_widths(pad_width: Any, ndim: int) -> list[tuple[int, ...]]:
+    """NumPy's `pad_width` (a number, a pair, or a pair per axis) as a pair
+    per axis, in plain Python: `torch.compile` traces NumPy calls as tensor
+    operations, whose results would be values known only in the run."""
+    if isinstance(pad_width, np.ndarray) or isinstance(pad_width, np.generic):
+        pad_width = pad_width.tolist()
+    if not isinstance(pad_width, (list, tuple)):
+        return [(int(pad_width), int(pad_width))] * ndim
+    if not isinstance(pad_width[0], (list, tuple, np.ndarray)):
+        pairs = [tuple(int(w) for w in pad_width)]
+    else:
+        pairs = [tuple(int(w) for w in pair) for pair in pad_width]
+    pairs = [pair * 2 if len(pair) == 1 else pair for pair in pairs]
+    return pairs * ndim if len(pairs) == 1 else pairs

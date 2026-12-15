@@ -12,7 +12,7 @@ import optax
 from qewton.backends.jax.math import JaxMathBackend
 from qewton.backends.lbfgs import LBFGS
 from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram
-from qewton.backends.optim import OptimBackend, StepFunction, without_implementation
+from qewton.backends.optim import Compilation, OptimBackend, StepFunction, without_implementation
 from qewton.backends.profile import Component, Scope
 
 
@@ -176,7 +176,9 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
         return LBFGS(JaxMathBackend, lr, compile=lambda direction: JaxProgram(direction, "lbfgs"), **options)
 
     @staticmethod
-    def step_function(optimizer: JaxOptimizer | LBFGS, losses_of: Callable, compiled: bool) -> StepFunction:
+    def step_function(optimizer: JaxOptimizer | LBFGS, losses_of: Callable,
+                      compilation: Compilation) -> StepFunction:
+        compiled = compilation is Compilation.STEP
         if isinstance(optimizer, LBFGS):
             return JaxLBFGSStep(optimizer, losses_of, compiled)
         return JaxStep(optimizer, losses_of, compiled)

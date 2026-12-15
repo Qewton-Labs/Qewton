@@ -278,6 +278,16 @@ class TorchProfileBackend(ProfileBackend[torch.Tensor]):
         torch.cuda.reset_peak_memory_stats(get_torch_device(device))
         return True
 
+    @classmethod
+    def scope(cls, scope: Scope) -> contextlib.AbstractContextManager:
+        """As :meth:`ProfileBackend.scope`; inside `torch.compile` (a step
+        compiled as a whole) nothing: the compiled program is measured as a
+        whole, and reading the host there would make torch compile it
+        again whenever a measurement starts."""
+        if torch.compiler.is_compiling():
+            return contextlib.nullcontext()
+        return super().scope(scope)
+
     @staticmethod
     def _scope(scope: Scope) -> contextlib.AbstractContextManager:
         return contextlib.nullcontext() if TorchTrace.running is None else record_function(scope.text)

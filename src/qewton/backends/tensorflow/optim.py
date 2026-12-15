@@ -6,7 +6,7 @@ from typing import Any
 import tensorflow as tf
 
 from qewton.backends.lbfgs import LBFGS
-from qewton.backends.optim import OptimBackend, StepFunction, without_implementation
+from qewton.backends.optim import Compilation, OptimBackend, StepFunction, without_implementation
 from qewton.backends.profile import Component, Scope
 from qewton.backends.tensorflow.profile import TensorflowProfileBackend
 from qewton.backends.tensorflow.device import on_device_of
@@ -288,7 +288,8 @@ class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
 
     @staticmethod
     def step_function(optimizer: TensorflowOptimizer | LBFGS, losses_of: Callable,
-                      compiled: bool) -> StepFunction:
+                      compilation: Compilation) -> StepFunction:
+        compiled = compilation is Compilation.STEP
         if isinstance(optimizer, LBFGS):
             return TensorflowLBFGSStep(optimizer, losses_of, compiled)
         return TensorflowStep(optimizer, losses_of, compiled)

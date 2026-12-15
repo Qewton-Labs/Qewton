@@ -1,13 +1,17 @@
-"""Test matrix of compiled training: case × backend.
+"""Test matrix of compiled training: case × backend × compilation.
 
-A training whose graphs run compiled (`GraphBasedTrainer(compile=True)`)
-gives the weights of the same training run uncompiled, up to the rounding
-of fused operations. Cases:
+A training whose graphs run compiled (`GraphBasedTrainer(compile=...)`,
+`Compilation.STEP` and `REGIONS`) gives the weights of the same training
+run uncompiled, up to the rounding of fused operations. Cases:
 
 - `fcn-data`: data-driven MSE training of an FCN, with a smaller last batch
   (`drop_last=False`: two batch shapes per phase, two compilations);
 - `fno-data`: an FNO, whose spectral layers compute with complex values;
-- `pinn`: a PINN, whose regions are differentiated with respect to values.
+- `pinn`: a PINN, whose regions are differentiated with respect to values;
+- `pinn-laplacian`: a PINN with second derivatives.
+
+A step that cannot run as `STEP` runs as `REGIONS` with a warning; where
+that happens is listed in `AS_REGIONS`.
 
 Random draws inside a compiled step (a sampler) come from the keys of the
 graph's seed: the same seed gives the same training, another seed another
@@ -35,7 +39,7 @@ from qewton.constraints import MSEConstraint, PINNConstraint
 from qewton.data import ArrayLikeDataSet, DataLoader, RandomUniformSampler
 from qewton.geometries.continuous.domains_1d.interval import Interval
 from qewton.graphs.pipelines import PINNPipeline
-from qewton.optim import Adam, GraphBasedTrainer, OptimizationPhase
+from qewton.optim import Adam, Compilation, GraphBasedTrainer, OptimizationPhase
 from qewton.optim.trainer.callbacks.base_callback import Callback
 
 DEVICE = cuda(0) if torch.cuda.is_available() else cpu
@@ -94,7 +98,25 @@ def pinn(backend):
     return model, PINNPipeline(loader, [model], constraint), constraint
 
 
-CASES = {"fcn-data": fcn_data, "fno-data": fno_data, "pinn": pinn}
+def pinn_laplacian(backend):
+    x = np.linspace(0, 1, 20).reshape(-1, 1)
+    configs = [DataConfiguration(BatchAxes(20), FeatureAxes(X))]
+    loader = DataLoader(ArrayLikeDataSet([backend.build_tensor(x, qd.Float32)], configs, backend),
+                        batch_size=20, shuffle_data=False)
+    model = FCN(in_neurons=X, hidden_neurons=8, out_neurons=U, n_hidden_layers=1)
+
+    def residual(u: U, x: X):  # type: ignore[valid-type]
+        return u.laplacian(x) + 1.0
+
+    constraint = PINNConstraint(residual, name="PINN")
+    return model, PINNPipeline(loader, [model], constraint), constraint
+
+
+CASES = {"fcn-data": fcn_data, "fno-data": fno_data, "pinn": pinn, "pinn-laplacian": pinn_laplacian}
+
+#: (backend, case) whose STEP runs as REGIONS on a GPU, with the reason
+#: (none: every case compiles as a whole).
+AS_REGIONS: dict[tuple[str, str], str] = {}
 
 
 def _weights_after_training(backend, case, compile, tmp_path):
@@ -108,13 +130,17 @@ def _weights_after_training(backend, case, compile, tmp_path):
     return [np.asarray(backend.to_numpy(n.trainable_parameters.parameters)) for n in parameter_nodes(model)]
 
 
+@pytest.mark.parametrize("compilation", [Compilation.STEP, Compilation.REGIONS], ids=lambda c: c.name)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
 @pytest.mark.parametrize("case", CASES)
-def test_compiled_training(backend, case, tmp_path):
+def test_compiled_training(backend, case, compilation, tmp_path):
     eager = _weights_after_training(backend, case, False, tmp_path / "eager")
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", "torch.compile cannot compile")
-        compiled = _weights_after_training(backend, case, True, tmp_path / "compiled")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        compiled = _weights_after_training(backend, case, compilation, tmp_path / "compiled")
+    fell_back = any("torch.compile cannot compile the training step" in str(w.message) for w in caught)
+    expected = compilation is Compilation.STEP and DEVICE != cpu and (backend.__name__, case) in AS_REGIONS
+    assert fell_back == expected
     assert len(compiled) == len(eager) > 0
     for c, e in zip(compiled, eager):
         np.testing.assert_allclose(c, e, rtol=1e-4, atol=1e-5)

@@ -192,8 +192,9 @@ class Graph(Serializable):
     def remember(self, values: dict) -> None:
         """Keep `values` (by place) as those of the last run, e.g. of a run
         whose steps ran elsewhere; :meth:`value_of` gives None for the
-        others."""
-        self._values = dict(values)
+        others and for values of a function being traced
+        (`ComputingBackend.is_traced`), which are not kept."""
+        self._values = {place: value for place, value in values.items() if not _is_traced(value)}
         self._kept, self._compiled = None, False
 
     def _invalidate(self) -> None:
@@ -2432,6 +2433,13 @@ def _differential_operator(cls, differentiation):
     from qewton.backends.grad import DifferentiationMode
 
     return cls(differentiation=differentiation or DifferentiationMode.AUTO)
+
+
+def _is_traced(value: Any) -> bool:
+    """Whether `value` is a tensor of a function being traced (see
+    `ComputingBackend.is_traced`)."""
+    backend = backend_of(value)
+    return backend is not None and backend.is_traced(value)
 
 
 def _constant(value: Any) -> Any:

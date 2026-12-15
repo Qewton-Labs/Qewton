@@ -1,3 +1,4 @@
+import contextlib
 from collections.abc import Callable
 from typing import Any
 
@@ -11,10 +12,24 @@ class TorchGradBackend(GradBackend[torch.Tensor]):
 
     Reverse mode uses autograd on the values at hand, so nothing is computed
     again; forward mode, reverse mode on functions without values at hand
-    and every derivative inside a transform of `torch.func` (e.g. `vmap`,
-    where autograd does not reach) use `torch.func`, which evaluates the
-    function again.
+    and every derivative inside a transform of `torch.func` (e.g. `vmap`, a
+    compiled training step, where autograd does not reach or
+    `torch.compile` cannot differentiate twice) use `torch.func`, which
+    evaluates the function again.
     """
+
+    @staticmethod
+    @contextlib.contextmanager
+    def functional():
+        """Inside it, the code runs in a transform of `torch.func` that
+        `torch.compile` traces (a compiled training step): derivatives use
+        `torch.func`. Outside `torch.compile`, torch tells it itself."""
+        global _functional
+        before, _functional = _functional, True
+        try:
+            yield
+        finally:
+            _functional = before
 
     @staticmethod
     def vjp(f: Callable, x: torch.Tensor, u: Any = None, has_aux: bool = False) -> tuple:
@@ -54,10 +69,15 @@ class TorchGradBackend(GradBackend[torch.Tensor]):
         return DifferentiationMode.REVERSE if order == 1 else DifferentiationMode.REVERSE_OVER_REVERSE
 
 
+#: Set by `TorchGradBackend.functional`.
+_functional = False
+
+
 def _transformed() -> bool:
     """Whether the code runs inside a transform of `torch.func` (e.g.
-    `vmap`), where autograd does not reach."""
-    return torch._C._functorch.maybe_current_level() is not None
+    `vmap`, the gradient of a compiled step), where autograd does not
+    reach."""
+    return _functional or torch._C._functorch.maybe_current_level() is not None
 
 
 def _autograd(u: torch.Tensor, x: torch.Tensor, cotangent: torch.Tensor) -> torch.Tensor:

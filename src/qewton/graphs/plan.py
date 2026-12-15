@@ -7,7 +7,6 @@ import zlib
 from collections.abc import Callable, Iterable, Mapping
 import contextlib
 import dataclasses
-import functools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -172,37 +171,28 @@ class Plan:
     def __init__(self, steps: Iterable[Step], tracked: Mapping[Place, type] | None = None) -> None:
         self.steps: tuple[Step, ...] = tuple(steps)
         self.tracked: dict[Place, type] = dict(tracked or {})
-        self._compiled: dict[tuple[int, EvaluationPhase, tuple[Place, ...]], Callable] = {}
-        self._parts: dict[frozenset[Node], Plan] = {}
-
-    @functools.cached_property
-    def regions(self) -> list[Region]:
-        """The steps grouped into regions, in order: maximal runs of
-        `TRACEABLE` steps (compiled) and the other steps between them."""
-        return _regions_of(self.steps)
-
-    @functools.cached_property
-    def _read_after(self) -> list[frozenset[Place]]:
-        """For each region, the places the regions after it read."""
+        #: The steps grouped into regions, in order: maximal runs of
+        #: `TRACEABLE` steps (compiled) and the other steps between them.
+        self.regions: list[Region] = _regions_of(self.steps)
+        #: The backends of the random steps, which read a key of the run, in
+        #: order of their names (the order their keys are made in).
+        self.random_backends: tuple[type, ...] = tuple(sorted(
+            {step.node.backend for step in self.steps if step.random is not None}, key=lambda b: b.__name__
+        ))
+        #: For each StateNode the steps change, the place of its last new
+        #: value: assigned to it after a run.
+        self.state_updates: dict[Node, Place] = {
+            state: place for step in self.steps for place, state in step.states
+        }
+        # for each region, the places the regions after it read
         read: set[Place] = set()
         read_after = []
         for region in reversed(self.regions):
             read_after.append(frozenset(read))
             read.update(region.reads)
-        return read_after[::-1]
-
-    @functools.cached_property
-    def random_backends(self) -> tuple[type, ...]:
-        """The backends of the random steps, which read a key of the run, in
-        order of their names (the order their keys are made in)."""
-        backends = {step.node.backend for step in self.steps if step.random is not None}
-        return tuple(sorted(backends, key=lambda backend: backend.__name__))
-
-    @functools.cached_property
-    def state_updates(self) -> dict[Node, Place]:
-        """For each StateNode the steps change, the place of its last new
-        value: assigned to it after a run."""
-        return {state: place for step in self.steps for place, state in step.states}
+        self._read_after: list[frozenset[Place]] = read_after[::-1]
+        self._compiled: dict[tuple[int, EvaluationPhase, tuple[Place, ...]], Callable] = {}
+        self._parts: dict[frozenset[Node], Plan] = {}
 
     def assign_states(self, values: Mapping[Place, Any]) -> None:
         """Assign each StateNode the steps change its last new value in
@@ -463,7 +453,8 @@ def _regions_of(steps: tuple[Step, ...]) -> list[Region]:
     """The regions of `steps`. Steps without inputs (e.g. of parameters)
     come first and are never compiled: their values change between runs
     without any input changing, so they are inputs of compiled regions,
-    not constants of them."""
+    not constants of them. For the same reason the steps of GraphNodes
+    running as one step with such nodes inside are not compiled."""
     sourceless = [step for step in steps if _sourceless(step)]
     groups: list[list[Step]] = [sourceless] if sourceless else []
     for step in steps:
@@ -482,7 +473,29 @@ def _sourceless(step: Step) -> bool:
 
 
 def _compilable(step: Step) -> bool:
-    return NodeProperty.TRACEABLE in step.node.properties and not _sourceless(step)
+    return (
+        NodeProperty.TRACEABLE in step.node.properties
+        and not _sourceless(step)
+        and not _holds_sourceless(step.node)
+    )
+
+
+def _holds_sourceless(node: Node) -> bool:
+    """Whether `node` is a GraphNode running as one step with nodes without
+    inputs inside (e.g. its parameters), at any depth."""
+    from qewton.graphs.control_nodes.graph_node import GraphNode
+
+    return isinstance(node, GraphNode) and not node.runs_inner_steps and _has_sourceless(node.inner_graph)
+
+
+def _has_sourceless(graph) -> bool:
+    """Whether `graph` has nodes without inputs, also inside its GraphNodes."""
+    from qewton.graphs.control_nodes.graph_node import GraphNode
+
+    return any(
+        not inner.input_ports or isinstance(inner, GraphNode) and _has_sourceless(inner.inner_graph)
+        for inner in graph.nodes
+    )
 
 
 def _differentiated_steps(steps: tuple[Step, ...]) -> set[Step]:

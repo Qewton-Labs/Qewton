@@ -17,7 +17,8 @@ compare with 16 times `pinn`). The native steps are in
 `native_steps.py`.
 
 Variants per backend: Qewton (`GraphBasedTrainer`, Adam, the data in a
-DataLoader), Qewton compiled (`compile=True`), native, and for torch
+DataLoader), Qewton compiled by regions (`compile=Compilation.REGIONS`),
+Qewton compiled (`compile=True`, `Compilation.STEP`), native, and for torch
 native with `torch.compile` of the model and native as one CUDA graph. Each measurement runs in its own
 process on one GPU and is taken by `qewton.analyzers` (Qewton: its
 training callbacks, native: `analyze`): after `warmup` steps, the median
@@ -52,7 +53,7 @@ CASES = {
     "pinn-ensemble": {"n_points": 4096, "members": 16},
 }
 BACKENDS = ["torch", "jax", "tensorflow"]
-VARIANTS = ["qewton", "qewton-compiled", "native", "native-compiled", "native-graph"]
+VARIANTS = ["qewton", "qewton-regions", "qewton-compiled", "native", "native-compiled", "native-graph"]
 #: Steps per timed window: the analyzer waits for the device at its end.
 WINDOW = 10
 
@@ -186,7 +187,7 @@ def _qewton_case(case: str, sizes: dict, backend, device):
     raise ValueError(f"Unknown case {case!r}.")
 
 
-def qewton_trainer(case: str, backend_name: str, compiled: bool, steps: int, callbacks: list):
+def qewton_trainer(case: str, backend_name: str, compiled, steps: int, callbacks: list):
     """The Qewton training of a case on the first GPU: `steps` Adam (or
     L-BFGS) steps with `callbacks`."""
     import qewton
@@ -213,7 +214,7 @@ def qewton_trainer(case: str, backend_name: str, compiled: bool, steps: int, cal
 # endregion
 
 
-def _measure_qewton(case: str, backend_name: str, compiled: bool, warmup: int, steps: int) -> dict:
+def _measure_qewton(case: str, backend_name: str, compiled, warmup: int, steps: int) -> dict:
     """Time per step (median of windows of `WINDOW` steps without compiling),
     peak memory (`PeakMemory` after the first step) and compile time of a
     Qewton training, measured by the analyzer's callbacks."""
@@ -279,7 +280,11 @@ def _measure(args) -> None:
     compiled = args.variant.endswith("-compiled")
     try:
         if args.variant.startswith("qewton"):
-            result = _measure_qewton(args.case, args.backend, compiled, args.warmup, args.steps)
+            from qewton.optim import Compilation
+
+            compilation = {"qewton": Compilation.NONE, "qewton-regions": Compilation.REGIONS,
+                           "qewton-compiled": Compilation.STEP}[args.variant]
+            result = _measure_qewton(args.case, args.backend, compilation, args.warmup, args.steps)
         else:
             result = _measure_native(args.case, args.backend, compiled, args.warmup, args.steps,
                                      graphed=args.variant == "native-graph")

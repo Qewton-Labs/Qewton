@@ -75,12 +75,24 @@ packages) run in graphs of every backend, inside compiled steps too, as a
 
 ## Compiled training
 
-`GraphBasedTrainer(compile=True)` (the default) runs each training step as
-one compiled function: JAX `jax.jit`, TF XLA, torch on a GPU a recorded
-CUDA graph (eagerly on the CPU). The first step compiles (torch 0.2–0.5 s,
-JAX and TF 1–5 s). A step that cannot be compiled (a node that is not
-traceable) runs with a warning naming the node. `graph.run(compiled=True)`
-compiles the traceable parts of a single run.
+`GraphBasedTrainer(compile=...)` takes a `Compilation` (`qewton.optim`),
+the same in every backend:
+
+| `compile` | A training step | Compiling |
+|---|---|---|
+| `Compilation.STEP`, `True` (default) | one program: losses with their derivatives, gradient, update. JAX `jax.jit`, TF XLA, torch `torch.compile` of the gradient (by `torch.func`) recorded with the update as a CUDA graph | JAX, TF 1–5 s; torch longer (6–17 s in the benchmark cases), the longer the larger the graph |
+| `Compilation.REGIONS` | the regions of traceable nodes compiled one by one, gradient and update around them; torch on a GPU records the step as a CUDA graph | short |
+| `Compilation.NONE`, `False` | eagerly | – |
+
+On the CPU torch runs `STEP` and `REGIONS` eagerly. A step that cannot run
+as `STEP` (a node is not traceable, of a second backend, or the compiler
+fails on it, e.g. torch on `Vectorized`) runs as `REGIONS`, with a warning
+naming the reason. `STEP` gives the fastest steps where many small
+operations or derivatives with respect to values make up a step (PINNs,
+operator networks); steps of large matrix products or convolutions run
+about as fast with `REGIONS`, which compiles faster.
+`graph.run(compiled=True)` compiles the traceable regions of a single
+run.
 
 ## Unsupported operations
 

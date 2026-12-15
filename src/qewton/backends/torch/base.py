@@ -112,6 +112,12 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
         return super()._numpy_call(f, args, results)
 
     @staticmethod
+    def is_traced(value) -> bool:
+        return torch.compiler.is_compiling() or (
+            isinstance(value, torch.Tensor) and torch._C._functorch.is_functorch_wrapped_tensor(value)
+        )
+
+    @staticmethod
     def outside_compilation(f):
         """`f` left out of `torch.compile` (run eagerly; a CUDA graph of a
         training step still records its kernels), as tracing its Python

@@ -1,9 +1,40 @@
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from enum import Enum
 from typing import Any, NamedTuple
 
 from qewton.backends.base import Backend, TensorType
+
+
+class Compilation(Enum):
+    """How a training step is compiled, the same in every backend.
+
+    - `STEP`: the whole step (losses with the derivatives inside, gradient,
+      update) as one program: JAX `jax.jit`, TF XLA, torch `torch.compile`
+      of the gradient by `torch.func`, recorded with the update as a CUDA
+      graph on a GPU. Fastest steps; compiling takes longest, in torch the
+      longer the larger the graph.
+    - `REGIONS`: the regions of traceable nodes compiled one by one
+      (`ComputingBackend.compile`), gradient and update around them; torch
+      on a GPU records the step as a CUDA graph. Compiles quickly.
+    - `NONE`: eagerly, operation by operation.
+
+    A step that cannot run as `STEP` (a node is not traceable, or the
+    backend's compiler fails on it) runs as `REGIONS`, with a warning naming
+    the reason.
+    """
+
+    NONE = "none"
+    REGIONS = "regions"
+    STEP = "step"
+
+    @classmethod
+    def of(cls, compile: "bool | Compilation") -> "Compilation":
+        """`compile` as a Compilation: True is `STEP`, False `NONE`."""
+        if isinstance(compile, Compilation):
+            return compile
+        return cls.STEP if compile else cls.NONE
 
 
 class RunInputs(NamedTuple):
@@ -123,7 +154,7 @@ class OptimBackend(Backend[TensorType], protocol=True):
     def step_function(
         optimizer: Any,
         losses_of: Callable[[list, list, Any], tuple[dict[str, TensorType], list]],
-        compiled: bool,
+        compilation: Compilation,
     ) -> StepFunction:
         """One step of `optimizer` as a function `(values, states, inputs)
         -> (losses, values, states)`.
@@ -134,10 +165,12 @@ class OptimBackend(Backend[TensorType], protocol=True):
                 evaluation, as a function of the parameter values, the states
                 (of the StateNodes) and the run inputs (:class:`RunInputs`). An evaluation starts from the states of the previous
                 one; states are not differentiated.
-            compiled: Whether `losses_of` is pure and traceable and the
-                backend compiles the step as a whole (function, gradient and
-                update) once per shape of the inputs; else the step runs
-                eagerly (`losses_of` may then run compiled regions itself).
+            compilation: `STEP`: `losses_of` is pure and traceable, and
+                the backend compiles the step as a whole (function, gradient
+                and update) once per shape of the inputs; `REGIONS`:
+                `losses_of` runs compiled regions itself, the backend runs
+                the step around them eagerly (torch on a GPU records it);
+                `NONE`: eagerly.
 
         Returns:
             StepFunction: The step: from the parameter values, the states

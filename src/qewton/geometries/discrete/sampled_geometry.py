@@ -5,6 +5,7 @@ import numpy as np
 from qewton.geometries.discrete.mesh import Mesh
 
 from qewton.backends import TensorType
+from qewton.backends.selection import backend_of
 from qewton.geometries.base import DiscreteGeometry, Geometry, Structure
 
 
@@ -73,7 +74,14 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
                 vertices of a product mesh. Its factors are exposed as
                 `factors`, and its cells are only built when `mesh` is
                 accessed.
+
+        Points of a function being traced (e.g. a compiled training step,
+        `ComputingBackend.is_traced`) are not kept: the geometry keeps the
+        points of the last run that computed them.
         """
+        backend = backend_of(points)
+        if backend is not None and backend.is_traced(points):
+            return
         self._current_points = points
         self._current_cells = cells
         self._current_product = product

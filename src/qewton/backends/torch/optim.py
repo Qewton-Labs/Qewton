@@ -7,9 +7,10 @@ from typing import Any
 import torch
 from torch.profiler import record_function
 
-from qewton.backends.optim import OptimBackend, RunInputs, StepFunction
+from qewton.backends.optim import Compilation, OptimBackend, RunInputs, StepFunction
 from qewton.backends.profile import Component, Scope
 from qewton.backends.torch.profile import TorchProfileBackend, TorchTrace, replay_scope, template_scope
+from qewton.backends.torch.grad import TorchGradBackend
 from qewton.backends.torch.random import TorchRandomBackend
 
 
@@ -46,13 +47,18 @@ class TorchOptimBackend(OptimBackend[torch.Tensor]):
         return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max, eta_min)
 
     @staticmethod
-    def step_function(optimizer: torch.optim.Optimizer, losses_of: Callable, compiled: bool) -> StepFunction:
-        """Compiled on a GPU, the step is recorded as a CUDA graph
-        (:class:`TorchGraphStep`); else it runs eagerly
-        (:class:`TorchStep`)."""
+    def step_function(optimizer: torch.optim.Optimizer, losses_of: Callable,
+                      compilation: Compilation) -> StepFunction:
+        """On a GPU, `STEP` compiles the gradient and records it with the
+        update as a CUDA graph (:class:`TorchCompiledStep`), `REGIONS`
+        records the step as it runs (:class:`TorchGraphStep`); else the step
+        runs eagerly (:class:`TorchStep`)."""
         eager = TorchStep(optimizer, losses_of)
-        if not compiled or not all(p.is_cuda for group in optimizer.param_groups for p in group["params"]):
+        on_gpu = all(p.is_cuda for group in optimizer.param_groups for p in group["params"])
+        if compilation is Compilation.NONE or not on_gpu:
             return eager
+        if compilation is Compilation.STEP:
+            return TorchCompiledStep(optimizer, losses_of, eager)
         return TorchGraphStep(optimizer, losses_of, eager)
 
     @staticmethod
@@ -307,6 +313,79 @@ class TorchGraphStep(StepFunction):
             )
             return None
         return graph, results
+
+
+class TorchCompiledStep(TorchGraphStep):
+    """A :class:`TorchGraphStep` whose gradient is one function compiled by
+    `torch.compile`: `torch.func.grad` of the summed losses, with the
+    derivatives inside the graph by `torch.func` as well
+    (`TorchGradBackend.functional`), as `torch.compile` cannot differentiate
+    autograd's derivatives again. The update stays torch's optimizer; both
+    are recorded as one CUDA graph.
+
+    The compiled function gets detached parameter values (else autograd
+    would keep its intermediate values for a derivative of the gradient)
+    and no keys: its random draws come from the CUDA generator the recording
+    seeds from them. A step `torch.compile` fails on (e.g. a node it cannot
+    trace) is recorded as it runs, with a warning.
+    """
+
+    #: Compiled variants (shapes) added to torch's limits per step.
+    VARIANTS = 8
+
+    def __init__(self, optimizer: torch.optim.Optimizer, losses_of: Callable, eager: TorchStep) -> None:
+        super().__init__(optimizer, losses_of, eager)
+        torch._dynamo.config.recompile_limit += self.VARIANTS
+        torch._dynamo.config.accumulated_recompile_limit += self.VARIANTS
+
+        trained = [index for index, value in enumerate(eager.parameters) if value.requires_grad]
+
+        def gradient(values: list, states: list, inputs: RunInputs) -> tuple:
+            def total(differentiated: list) -> tuple:
+                given = list(values)
+                for index, value in zip(trained, differentiated):
+                    given[index] = value
+                losses, new_states = self.losses_of(given, states, inputs)
+                return sum(losses.values()), (losses, new_states)
+
+            return torch.func.grad(total, has_aux=True)([values[index] for index in trained])
+
+        # tensors keep their layout: convolutions in channels-last pay off on
+        # tensor-core types only, in float32 the conversions cost more
+        self._gradient: Callable | None = torch.compile(
+            gradient, fullgraph=True, dynamic=False, options={"layout_optimization": False}
+        )
+        self._compiled_once = False
+
+    def _evaluate(self, values: list, states: list, inputs) -> tuple[dict, list, torch.Tensor]:
+        if self._gradient is None:
+            return super()._evaluate(values, states, inputs)
+        without_keys = RunInputs(inputs.fixed, inputs.varying, [[None] * len(keys) for keys in inputs.keys])
+        with TorchProfileBackend.scope(Scope(Component.GRADIENT)):
+            try:
+                with TorchGradBackend.functional():
+                    gradients, (losses, new_states) = self._gradient(
+                        [value.detach() for value in values], states, without_keys
+                    )
+            except Exception as error:  # what torch.compile cannot compile is recorded as it runs
+                if self._compiled_once:
+                    raise
+                self._gradient = None
+                warnings.warn(
+                    "torch.compile cannot compile the training step, it is recorded as it runs "
+                    f"(as Compilation.REGIONS): {str(error).splitlines()[0] if str(error) else type(error).__name__}",
+                    RuntimeWarning,
+                    stacklevel=4,
+                )
+                return super()._evaluate(values, states, inputs)
+            self._compiled_once = True
+            for value, gradient in zip(_differentiated(values), gradients):
+                if value.grad is None:
+                    value.grad = gradient.clone()
+                else:
+                    value.grad.copy_(gradient)
+        losses = {name: loss.detach() for name, loss in losses.items()}
+        return losses, [state.detach() for state in new_states], sum(losses.values())
 
 
 class _Recording:

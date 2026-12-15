@@ -38,7 +38,7 @@ Status: done, partial (with the gap named), open.
 | R2 | `grad`, `param`, `optim`: derivatives, parameter handling and optimizer/scheduler steps give the result of the reference. | DL matrix green. | T2 | done |
 | R3 | Models with the same weights give the same output, derivatives, loss and weights after optimizer steps in every backend; training converges comparably. | Model matrix green for FCN (PINN), FNO, DeepONet. | T3 | done |
 | R4 | The backend is chosen in one place; a script differs between backends only there. | One example script per scenario S1–S3 parametrized by the backend. | T4 | done |
-| R5 | A training step costs at most 10 % more time than a native implementation in the same backend, or at most 0.2 ms more where that is larger (steps under 2 ms); its peak device memory is at most 25 % above native. L-BFGS is compared with a native L-BFGS loop. | Benchmark per backend against a hand-written native loop (T5 cases), compiled: time and peak memory per step. | T5 | done (see Measurements); torch differentiated steps run as an unfused CUDA graph, a whole-step `torch.compile` would be faster (open) |
+| R5 | A training step costs at most 10 % more time than a native implementation in the same backend, or at most 0.2 ms more where that is larger (steps under 2 ms); its peak device memory is at most 25 % above native. L-BFGS is compared with a native L-BFGS loop. | Benchmark per backend against a hand-written native loop (T5 cases), compiled: time and peak memory per step. | T5 | done (see Measurements) |
 | R6 | Mixing backends in one graph is not supported and is found by matching the dtypes of configurations, without dedicated code. | Connecting a torch source to a TF node raises `DataConfigMismatchError`. | T6 | done |
 | R7 | An op or dtype a backend lacks raises `ValueError` naming backend and op, at setup where possible, else at first use; the README lists them. | Matrix entries marked unsupported raise. | T1, T2 | done |
 | R8 | Qewton imports with any subset of backends installed; the default backend is the first available. | Import with backends blocked. | T7 | done |
@@ -77,7 +77,8 @@ Tests of a backend that is not installed are skipped.
 ## Measurements
 
 T5, 2026-12-12, RTX A6000, float32 at full precision, Adam, Qewton
-compiled vs. native, ms per step (peak MB where it is close to R5):
+compiled vs. native, ms per step (peak MB where it is close to R5); torch
+compiled is the step as recorded CUDA graph, today `Compilation.REGIONS`:
 
 | Case | torch | JAX | TF |
 |---|---|---|---|
@@ -94,3 +95,18 @@ compiled vs. native, ms per step (peak MB where it is close to R5):
 15.7 ms, TF 14.3 vs. 15.5; torch with 256 / 1024 / 4096 points per member
 3.6 vs. 22.9, 10.4 vs. 25.0, 40.6 vs. 40.7 (at 4096 points one model
 already keeps the device busy).
+
+torch `Compilation.STEP` against `REGIONS`, 2026-12-14 (device shared with
+other jobs: times relative only), ms per step and peak MB:
+
+| Case | STEP | REGIONS |
+|---|---|---|
+| pinn | 1.30, 33 MB | 2.54, 49 MB |
+| deeponet | 21 MB | 37 MB |
+| pi-deeponet | 3.94, 21 MB | 4.63, 37 MB |
+| fno | 43 MB | 60 MB |
+| cnn, device time | 15.2 | 16.0 |
+
+Times not listed and the memory of mlp and cnn are equal within the noise.
+Compiling takes 6–17 s with STEP, up to 8 s with REGIONS (pinn 10.5 vs.
+0.3 s).

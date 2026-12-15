@@ -48,7 +48,12 @@ host-bound (7.6 ms native eager, 1.19 ms as one recorded step).
 - A graph with a step that cannot be in the function (not traceable, or
   of a second backend) trains with compiled regions and the gradient
   outside; the trainer warns once and names the node.
-- `GraphBasedTrainer(compile=True)` is the default: the first step
-  compiles (torch 0.2–0.5 s, JAX and TF 1–5 s), repaid after a few
-  hundred steps. `DataLoader(drop_last=True)` is the default, so training
+- How a step is compiled is the user's choice, the same in every backend
+  (`Compilation`: `STEP`, `REGIONS`, `NONE`), not a decision taken from
+  the graph: whether compiling a whole step pays off depends on the
+  training's length and on how long the compiler takes (torch 10–15 s for
+  a PINN as `STEP`), which only the user knows. `STEP` is the default
+  (`compile=True`): the fastest steps, and the same program structure in
+  every backend; where it cannot run, the step runs as `REGIONS` with a
+  warning naming the reason. `DataLoader(drop_last=True)` is the default, so training
   batches have one shape and compile once.

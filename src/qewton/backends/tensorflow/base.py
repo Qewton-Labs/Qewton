@@ -116,6 +116,10 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
     def memory_consumption(cls, data) -> int:
         return data.shape.num_elements() * data.dtype.size
 
+    @staticmethod
+    def is_traced(value) -> bool:
+        return tf.is_symbolic_tensor(value)
+
     @classmethod
     def compile(cls, function, differentiated):
         """`tf.function` of `function`, run on the device of its inputs;

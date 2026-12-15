@@ -91,7 +91,12 @@ A *unit* is what is measured once: a training step, a call of a function.
   scope but not in a scope inside it; component `unit` for the time
   outside every scope.
 - `device_seconds` (per component): time of the kernels and copies of the
-  component on the device.
+  component on the device. How finely the device time is split
+  depends on how the step is compiled: eagerly, per node; in a program
+  XLA compiles (JAX, TF), per node by the names in the program (part of
+  it to the step); in a program torch compiles (`Compilation.STEP`, the
+  regions of `REGIONS`), the program as a whole (`gradient`). For a split
+  per node, train with `compile=False`.
 - `device_busy`: share of the traced time the device computes. Low means
   the host limits the speed.
 

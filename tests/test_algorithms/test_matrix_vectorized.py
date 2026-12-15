@@ -24,6 +24,7 @@ from qewton.algorithms.building_blocks.parameters import ParameterNode
 from qewton.algorithms.building_blocks.vectorized import Vectorized
 from qewton.algorithms.dl_models.fcn import FCN
 from qewton.backends import use_backend
+from qewton.backends.optim import Compilation
 from qewton.config import dtypes as qd
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
@@ -200,9 +201,9 @@ def test_a_node_with_state_is_refused():
         Vectorized(BatchNorm1D(4, backend=backend), MEMBERS, backend=backend)
 
 
-@pytest.mark.parametrize("compiled", [False, True], ids=["eager", "compiled"])
+@pytest.mark.parametrize("compilation", list(Compilation), ids=[c.value for c in Compilation])
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
-def test_an_ensemble_of_pinns_trains(backend, compiled, tmp_path):
+def test_an_ensemble_of_pinns_trains(backend, compilation, tmp_path):
     """An ensemble of PINNs for -Δu = 1, the residual inside each member,
     trains with the usual trainer: the loss falls, the members stay apart."""
     from qewton.constraints import PINNConstraint
@@ -221,7 +222,7 @@ def test_an_ensemble_of_pinns_trains(backend, compiled, tmp_path):
 
     def loss_after(steps):
         trainer = GraphBasedTrainer([OptimizationPhase(Adam(backend=backend), 1e-2, steps)], [graph], [constraint],
-                                    device="cpu", enable_logging=False, compile=compiled, save_path=str(tmp_path))
+                                    device="cpu", enable_logging=False, compile=compilation, save_path=str(tmp_path))
         trainer.run(show_progress=False)
         return float(trainer.train_state.losses[EvaluationPhase.TRAIN][constraint.name])
 

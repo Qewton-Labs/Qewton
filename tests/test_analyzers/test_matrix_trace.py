@@ -1,5 +1,5 @@
-"""Test matrix of traces: backend × device × compiled, unit kind (training
-step, function call).
+"""Test matrix of traces: backend × device × compilation (`Compilation`),
+unit kind (training step, function call).
 
 A data-driven FCN trains two phases with a `TraceCallback` (and a
 `TrainingTimeCallback` after it, whose hook runs inside the unit); a
@@ -9,7 +9,7 @@ function is traced with `analyze`. Expected:
   (`HOST_SCOPES`; in a compiled step its parts are scopes of the
   program, not of the host);
 - on a GPU, the kernels of a unit are attributed to the parts of the step
-  (`DEVICE_COMPONENTS`), at least the share of device time in
+  (`DEVICE_COMPONENTS`, fewer where `DEVICE_COMPONENTS_OF` says), at least the share of device time in
   `ATTRIBUTED` below the step (the rest to the step: an XLA program runs
   cuBLAS kernels in a CUDA graph in an order that does not always tell
   which library call they belong to); the backward pass is told apart
@@ -49,6 +49,7 @@ from qewton.backends import backend_named
 from qewton.backends.profile import Copy
 from qewton.config import dtypes as qd
 from qewton.config.devices import cpu, cuda
+from qewton.optim import Compilation
 
 DEVICES = [cpu] + ([cuda(0)] if torch.cuda.is_available() else [])
 UNITS = 2
@@ -58,29 +59,45 @@ HOST_SCOPES = {"run_inputs", "data", "step", "finish", "callback"}
 
 #: The components of the kernels of a training step on a GPU.
 DEVICE_COMPONENTS = {"data", "forward", "constraint", "optimizer"}
+#: Where fewer parts are told apart: a program torch compiles (a region,
+#: the gradient of a step) has no names inside, nor do TF's regions (no
+#: XLA); JAX names the nodes of a region, but not the constraint's ops.
+DEVICE_COMPONENTS_OF = {
+    ("TorchBackend", Compilation.STEP): {"data", "gradient", "optimizer"},
+    ("TorchBackend", Compilation.REGIONS): {"data", "gradient", "optimizer"},
+    ("TensorflowBackend", Compilation.REGIONS): {"data", "gradient", "optimizer"},
+    ("JaxBackend", Compilation.REGIONS): {"data", "forward", "gradient", "optimizer"},
+}
 
 #: Least share of device time attributed below the step (to a node, a
 #: constraint, data, the gradient or the optimizer), per backend and
-#: compiled; measured: 1.0 but JAX compiled 0.68-0.85, TF compiled 0.83
+#: compilation; measured: torch STEP and REGIONS 0.96-0.97, 1.0 but JAX compiled 0.68-0.85, TF compiled 0.83
 #: (the compiled step's own copies, about 25 us, belong to no part).
 ATTRIBUTED = {
-    ("TorchBackend", False): 0.95,
-    ("TorchBackend", True): 0.95,
-    ("JaxBackend", False): 0.95,
-    ("JaxBackend", True): 0.6,
-    ("TensorflowBackend", False): 0.95,
-    ("TensorflowBackend", True): 0.75,
+    ("TorchBackend", Compilation.NONE): 0.95,
+    ("TorchBackend", Compilation.REGIONS): 0.9,
+    ("TorchBackend", Compilation.STEP): 0.9,
+    ("JaxBackend", Compilation.NONE): 0.95,
+    ("JaxBackend", Compilation.REGIONS): 0.95,
+    ("JaxBackend", Compilation.STEP): 0.6,
+    ("TensorflowBackend", Compilation.NONE): 0.95,
+    ("TensorflowBackend", Compilation.REGIONS): 0.95,
+    ("TensorflowBackend", Compilation.STEP): 0.75,
 }
 
-#: Whether the backward pass is told apart, per backend and compiled:
-#: JAX and TF name it in compiled programs only, torch by autograd.
+#: Whether the backward pass is told apart, per backend and compilation:
+#: JAX and TF name it in programs compiled as a whole only, torch by
+#: autograd (not inside a gradient it compiles).
 BACKWARD = {
-    ("TorchBackend", False): True,
-    ("TorchBackend", True): True,
-    ("JaxBackend", False): False,
-    ("JaxBackend", True): True,
-    ("TensorflowBackend", False): False,
-    ("TensorflowBackend", True): True,
+    ("TorchBackend", Compilation.NONE): True,
+    ("TorchBackend", Compilation.REGIONS): True,
+    ("TorchBackend", Compilation.STEP): False,
+    ("JaxBackend", Compilation.NONE): False,
+    ("JaxBackend", Compilation.REGIONS): False,
+    ("JaxBackend", Compilation.STEP): True,
+    ("TensorflowBackend", Compilation.NONE): False,
+    ("TensorflowBackend", Compilation.REGIONS): False,
+    ("TensorflowBackend", Compilation.STEP): True,
 }
 
 
@@ -106,14 +123,14 @@ def device_seconds(kernels) -> float:
 
 @pytest.mark.slow
 @pytest.mark.filterwarnings("ignore:torch.compile cannot compile")
-@pytest.mark.parametrize("compile", [False, True], ids=["eager", "compiled"])
+@pytest.mark.parametrize("compile", list(Compilation), ids=lambda c: c.name)
 @pytest.mark.parametrize("device", DEVICES, ids=str)
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
 def test_trace_of_a_training(backend, device, compile, tmp_path):
     in_own_process(check_training, backend, device, compile, tmp_path)
 
 
-def check_training(backend, device, compile: bool, tmp_path) -> None:
+def check_training(backend, device, compile: Compilation, tmp_path) -> None:
     trace = TraceCallback(units=UNITS)
     trainer, _ = _trainer(backend, device, compile, "adam", [trace, TrainingTimeCallback()], tmp_path)
     trainer.run(show_progress=False)
@@ -140,7 +157,7 @@ def check_training(backend, device, compile: bool, tmp_path) -> None:
     assert (not carried.empty) == WORKER[backend.__name__]
     assert set(carried.component) <= {"data"} and "host MainThread" not in set(carried.lane)
     key = (backend.__name__, compile)
-    assert DEVICE_COMPONENTS <= set(kernels.component.dropna())
+    assert DEVICE_COMPONENTS_OF.get(key, DEVICE_COMPONENTS) <= set(kernels.component.dropna())
     detailed = kernels[kernels.component.notna() & (kernels.component != "step")]
     assert device_seconds(detailed) >= ATTRIBUTED[key] * device_seconds(kernels)
     assert kernels.backward.any() == BACKWARD[key]

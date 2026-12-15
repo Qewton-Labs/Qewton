@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Iterator
 
-from qewton.backends.optim import RunInputs
+from qewton.backends.optim import Compilation, RunInputs
 from qewton.config import dtypes as qd
 from qewton.graphs.plan import run_key_place
 from qewton.optim.base import EvaluationPhase
@@ -25,10 +25,11 @@ class TrainingStep(ABC):
     :meth:`~qewton.backends.optim.OptimBackend.step_function`).
 
     Attributes:
-        compiled: Whether the backend compiles the step as a whole.
+        compilation: How the backend compiles the step
+            (:class:`~qewton.backends.optim.Compilation`).
     """
 
-    compiled: bool = False
+    compilation: Compilation = Compilation.NONE
 
     def __init__(self, parameters, state_nodes: list) -> None:
         self.parameters = parameters
@@ -168,13 +169,14 @@ class GraphTrainingStep(TrainingStep):
         state_nodes: The StateNodes of the trainer.
         backend: The backend of the parameters (makes the weights arrays).
         device: The device of the weights.
-        compile: Whether the step is compiled: as a whole if every step of
-            the function is traceable in one backend, else by regions
-            (with a warning naming the node).
+        compile: How the step is compiled (:class:`~qewton.backends.optim.Compilation`;
+            True is `STEP`, False `NONE`). `STEP` runs as `REGIONS` if a
+            step of the function is not traceable in one backend (with a
+            warning naming the node).
     """
 
     def __init__(self, graphs, constraints, parameters, state_nodes: list, backend, device,
-                 compile: bool) -> None:
+                 compile: bool | Compilation) -> None:
         super().__init__(parameters, state_nodes)
         bound = {group.node for group in parameters} | set(state_nodes)
         self.parts = [
@@ -185,9 +187,13 @@ class GraphTrainingStep(TrainingStep):
         blocking = next(
             (node for part in self.parts if (node := part.function.untraceable()) is not None), None
         )
-        self.compiled = compile and blocking is None
-        self._compiled_regions = compile and not self.compiled
-        if compile and blocking is not None:
+        requested = Compilation.of(compile)
+        #: How the step is compiled.
+        self.compilation = requested
+        if requested is Compilation.STEP and blocking is not None:
+            self.compilation = Compilation.REGIONS
+        self._compiled_regions = self.compilation is Compilation.REGIONS
+        if requested is Compilation.STEP and blocking is not None:
             warnings.warn(
                 f"The training step runs compiled by regions, not as a whole: {blocking.name} "
                 "cannot be traced or is of a second backend.",

@@ -73,6 +73,24 @@ rejects two backends. Within the deep learning part of a graph there is
 one backend. Other kinds of computation (NumPy, FEM) meet it only through
 explicit conversion nodes, which the dtypes then require.
 
+### Traced values are not kept
+
+`ComputingBackend.is_traced(value)` tells a placeholder of a function being
+traced or transformed (a JAX tracer, a symbolic TF tensor, a torch value
+inside `torch.compile` or `torch.func`) from a computed value. What keeps
+values beyond a call (e.g. the points a sampler hands to its
+`SampledGeometry` for plots) keeps computed ones only, so a compiled step
+leaves the values of the last run that computed them (`Graph.remember`
+too); `torch.compile` would otherwise return the placeholder as an extra
+output and fail on it, and a JAX tracer kept would be read by the next
+run.
+
+For the same reason a GraphNode running as one step with nodes without
+inputs inside (e.g. the parameters of a `Vectorized` node) is not compiled
+as part of a region: like the steps of parameters, its values change
+between runs without any input changing, and a compiled region would keep
+the values of its first trace.
+
 ### No assignment into tensors
 
 Library code never assigns into a tensor (`x[i] = v`): JAX's arrays are
@@ -172,7 +190,25 @@ whole step `(values, states, inputs) → (losses, values, states)`:
   argument costs ~25 µs per call, a variable ~5 µs), and counts the step
   number on the device: every value copied from the host to a GPU in TF
   waits until the GPU has run what was queued before.
-- torch on a GPU: the step recorded as a CUDA graph and replayed, one
+- torch on a GPU (`STEP`): the gradient as one function compiled by
+  `torch.compile`: `torch.func.grad` of the summed losses, the derivatives
+  inside the graph by `torch.func` as well (`grad.functional`), since
+  `torch.compile` cannot differentiate autograd's derivatives again (still
+  so in torch 2.14). The compiled function gets detached parameter values
+  (else autograd keeps its intermediate values for a derivative of the
+  gradient: PINN 118 instead of 41 MB) and no keys (its draws come from
+  the generator the recording seeds). Fusing and recording together pay
+  off: native PINN step 2.85 ms recorded eagerly, 1.94–2.09 ms compiled,
+  1.68–1.80 ms compiled and recorded; deeponet 26 % faster than recorded
+  eagerly, large matrix products and convolutions (mlp, cnn) unchanged.
+  Inductor's layout optimization is off: it switched the convolutions of
+  cnn to channels-last, which pays off on tensor-core types only; in
+  float32 the conversions cost 1.7 ms per step (device time 17.9 instead
+  of 15.2 ms). Inside `torch.compile`, profiling scopes do nothing (reading the host
+  there would make torch compile again when a measurement starts): the
+  analyzer sees the compiled gradient as a whole.
+- torch on a GPU, recording (`STEP` with the compiled gradient, `REGIONS`
+  with the step as it runs): one
   recording per shape of inputs and states, all in one memory pool; inputs
   and states are copied into the recorded tensors before a replay; the
   learning rate is a tensor, Adam `capturable=True`; the keys seed the
@@ -316,9 +352,9 @@ stacked and kept by the inner graph, so `value_of` reads them after an
 uncompiled run, as a frontend shows inner activations.
 
 torch runs the step outside `torch.compile`: Dynamo traced the Python of
-the inner graph run for minutes (466 s for a PINN, no faster after).
-Training regions with derivatives are not compiled by `torch.compile`
-anyway, so nothing is lost there; inside `vmap`, torch derivatives use
+the inner graph run for minutes (466 s for a PINN, no faster after). A
+torch training step with a `Vectorized` node therefore runs as `REGIONS`
+(with a warning) rather than `STEP`; inside `vmap`, torch derivatives use
 `torch.func.vjp`, as `autograd.grad` fails on batched values. An ensemble
 pays off where one model leaves the device idle (REQUIREMENTS
 Measurements). Elementwise optimizers train members independently; the

@@ -157,6 +157,14 @@ class ComputingBackend(Backend[TensorType]):
         return x
 
     @staticmethod
+    def is_traced(value: Any) -> bool:
+        """Whether `value` is a placeholder of a function being traced or
+        transformed (e.g. a JAX tracer, a symbolic TF tensor, a torch value
+        inside `torch.compile` or `torch.func`) rather than a computed
+        value: it is not kept beyond the call, e.g. in a node."""
+        return False
+
+    @staticmethod
     def outside_compilation(f: Callable) -> Callable:
         """`f` run as it is, also inside a function this backend compiles:
         for a call whose Python is costly to trace (e.g. a graph run inside
