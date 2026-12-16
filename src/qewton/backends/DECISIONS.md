@@ -241,7 +241,7 @@ transposes (TF fno 7.70 → 6.45 ms).
 
 ## Process
 
-### Coexistence, precision and determinism (R10, R14)
+### Coexistence, precision, determinism and threads (R10, R14)
 
 - Triton and TensorFlow both carry LLVM; Triton's native library binds to
   TensorFlow's copy if TensorFlow was loaded first and crashes. The torch
@@ -261,6 +261,19 @@ transposes (TF fno 7.70 → 6.45 ms).
   their setting when the GPU starts: switched later, torch and JAX warn.
   With the seed and the steps of runs, a training repeats bit for bit on
   one machine.
+- One switch for the CPU threads the same way (`set_cpu_threads(n)`),
+  the libraries' default (one thread per core) until set: the right number
+  depends on the work (few for a training on a GPU or a shared machine,
+  many for large tensors on the CPU), so Qewton does not choose it. With
+  the default, torch splits even the small gathering and copying of a
+  batch across all threads, whose OpenMP threads wait busily: on a machine
+  with 56 cores under load, 33.9 ms per step of a GPU training with data on
+  the host kept 33 cores busy, 1 thread 2.1 ms and one core. torch
+  `set_num_threads` (any time), TF `tf.config.threading` (before TF starts:
+  its global generator is made at the first draw, not at import, else
+  importing the backend started TF; later, TF warns). XLA has no setting
+  (its flags did not change the threads used); JAX warns and points to the
+  process's cores (`taskset`). NumPy's own operations use one thread.
 
 ### Placement of computations (R10)
 

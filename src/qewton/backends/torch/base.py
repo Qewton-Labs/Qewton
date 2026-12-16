@@ -85,6 +85,12 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
         torch.backends.cuda.matmul.allow_tf32 = tf32
         torch.backends.cudnn.allow_tf32 = tf32
 
+    @classmethod
+    def apply_cpu_threads(cls, threads: int) -> None:
+        """The threads of operations on the CPU (`torch.set_num_threads`,
+        also OpenMP and MKL); changeable at any time."""
+        torch.set_num_threads(threads)
+
     #: The cuBLAS workspace setting deterministic matrix products need.
     _CUBLAS_WORKSPACES = (":4096:8", ":16:8")
 

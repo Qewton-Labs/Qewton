@@ -157,6 +157,16 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
             "highest" if precision is Float32Precision.FULL else "tensorfloat32",
         )
 
+    @classmethod
+    def apply_cpu_threads(cls, threads: int) -> None:
+        """XLA offers no setting of its CPU threads (one per core); the
+        cores of the process limit them (e.g. `taskset`)."""
+        warnings.warn(
+            "JAX has no setting of its CPU threads; it keeps one thread per core available to "
+            "the process. Limit the process's cores instead, e.g. with taskset.",
+            stacklevel=3,
+        )
+
     _DETERMINISTIC_FLAG = "--xla_gpu_deterministic_ops"
 
     @classmethod

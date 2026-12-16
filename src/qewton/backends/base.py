@@ -243,6 +243,13 @@ class ComputingBackend(Backend[TensorType]):
         raise NotImplementedError("The float32 precision is backend dependent.")
 
     @classmethod
+    def apply_cpu_threads(cls, threads: int) -> None:
+        """Sets the library to compute on the CPU with `threads` threads
+        (process-wide); called through
+        :func:`~qewton.backends.set_cpu_threads`."""
+        raise NotImplementedError("The CPU threads are backend dependent.")
+
+    @classmethod
     def apply_determinism(cls, deterministic: bool) -> None:
         """Sets the library to compute deterministically or not
         (process-wide); called through

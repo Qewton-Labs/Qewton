@@ -77,6 +77,8 @@ _float32_precision = Float32Precision.FULL
 _seed: int | None = None
 _portable = False
 _deterministic = False
+#: The CPU threads of `set_cpu_threads`; None: each library's default.
+_cpu_threads: int | None = None
 
 
 def register_backend(backend: type[ComputingBackend]) -> None:
@@ -86,6 +88,8 @@ def register_backend(backend: type[ComputingBackend]) -> None:
         _registered.append(backend)
     backend.apply_float32_precision(_float32_precision)
     backend.apply_determinism(_deterministic)
+    if _cpu_threads is not None:
+        backend.apply_cpu_threads(_cpu_threads)
     if _seed is not None:
         _seed_backend(backend)
 
@@ -179,6 +183,37 @@ def set_float32_precision(precision: Float32Precision) -> None:
 def float32_precision() -> Float32Precision:
     """The precision of float32 matrix products and convolutions."""
     return _float32_precision
+
+
+def set_cpu_threads(threads: int) -> None:
+    """Lets every backend (also those imported later) compute on the CPU
+    with `threads` threads. Until set, each library uses its own default,
+    one thread per core.
+
+    Few threads suit trainings on the GPU, whose CPU work (gathering and
+    copying batches) consists of small operations, and machines shared with
+    other processes; computations of large tensors on the CPU need many.
+    Some libraries take the setting only before their first computation: set
+    it at the start of the program; a backend warns if it is too late.
+
+    Args:
+        threads: The number of threads, at least 1.
+
+    Raises:
+        ValueError: If `threads` is less than 1.
+    """
+    if threads < 1:
+        raise ValueError(f"Computing needs at least one thread, not {threads}.")
+    global _cpu_threads
+    _cpu_threads = threads
+    for backend in _registered:
+        backend.apply_cpu_threads(threads)
+
+
+def cpu_threads() -> int | None:
+    """The CPU threads of :func:`set_cpu_threads`; None: each library's
+    default."""
+    return _cpu_threads
 
 
 def set_deterministic(deterministic: bool = True) -> None:

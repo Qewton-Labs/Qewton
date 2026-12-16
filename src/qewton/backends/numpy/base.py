@@ -102,6 +102,12 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
         return None
 
     @classmethod
+    def apply_cpu_threads(cls, threads: int) -> None:
+        # NumPy's own operations use one thread; its BLAS reads its threads
+        # from the environment (OMP_NUM_THREADS, ...) when NumPy is imported.
+        return None
+
+    @classmethod
     def apply_determinism(cls, deterministic: bool) -> None:
         # NumPy computes deterministically.
         return None
