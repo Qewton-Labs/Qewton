@@ -186,7 +186,7 @@ class Variable(Serializable):
         """
         if self.value_shape is None:
             raise ValueError(f"{self.name!r} has no dim, so its values have no shape.")
-        numbers, shape = _numbers_and_shape(value, self.name)
+        numbers, shape = nested_numbers(value)
         if shape != self.value_shape:
             expected = self.value_shape
             needed = f"shape {expected}" if expected else "a number"
@@ -432,16 +432,27 @@ class TimeVariable(Variable):
         super().__init__(name, dim=1)
 
 
-def _numbers_and_shape(value: object, name: str | None) -> tuple[float | tuple, tuple]:
-    # `value` as nested tuples of floats, with its shape; raises for anything that
-    # is no (rectangular nesting of) numbers. `name` names the variable in errors.
+def nested_numbers(value: object) -> tuple[float | tuple, tuple[int, ...]]:
+    """A number, vector or matrix as nested tuples of floats, with its shape: () for
+    a number, (n,) for a vector, (n, m) for a matrix.
+
+    Args:
+        value: A Python or numpy number, or (nested) lists or tuples of them.
+
+    Returns:
+        tuple: The nested tuples of floats, then the shape.
+
+    Raises:
+        TypeError: For a value that is not made of numbers; a bool is no number.
+        ValueError: For a ragged nesting.
+    """
     if isinstance(value, (list, tuple)):
-        found = [_numbers_and_shape(item, name) for item in value]
+        found = [nested_numbers(item) for item in value]
         shapes = {shape for _, shape in found}
         if len(shapes) > 1:
-            raise ValueError(f"A value of {name!r} must be rectangular, got {value!r}.")
+            raise ValueError(f"Expected a rectangular nesting of numbers, got {value!r}.")
         inner = shapes.pop() if shapes else ()
         return tuple(numbers for numbers, _ in found), (len(found), *inner)
     if isinstance(value, Real) and not isinstance(value, bool):
         return float(value), ()
-    raise TypeError(f"A value of {name!r} is made of numbers, got {value!r}.")
+    raise TypeError(f"Expected numbers in (nested) lists or tuples, got {value!r}.")

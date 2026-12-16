@@ -57,12 +57,15 @@ equality.
 ### 3.2 Expressions (`expressions/`)
 
 `Expr` with structure (`children`, `with_children`, `walk`, `transform`, `symbols`),
-`shape` computed at construction, `free_coordinates`, `linearity(functions)`,
-`derivative_orders()`, text. Leaves `FunctionSymbol(variable, inputs)` (identity
-equality, declared dim), `Coord`, `Const`, `Normal`, `Tangent`; `Apply(op, operands,
-along)`; wrappers `Restrict`, `Integral`, `Shift`, `Index`. `Operator` classes state
-arity, order, linearity, algebraic traits, `result_shape`, `expansion` and notation;
-`OPS` holds them.
+`shape` and `free_coordinates` computed at construction, `linearity(functions)`,
+`derivative_orders()`, `expanded()`, text (each node prints itself by precedence).
+Leaves `FunctionSymbol(variable, inputs)` (identity equality, declared dim), `Coord`,
+`Const`, `Normal`, `Tangent`; `Apply(op, operands, along)`; wrappers `Restrict`,
+`Integral`, `Mean`, `Jump`, `Shift`, `Index`. `Operator` classes state arity, order,
+linearity, `result_shape`, `expansion` and notation; the operators are instances
+registered in `OPS` and called directly (`grad(u, x)`, `sym(A)`), so there are no
+helper functions. Division is a power of -1. Algebraic traits for normalization come
+with step 4.
 
 ### 3.3 Problem (`problem/`)
 

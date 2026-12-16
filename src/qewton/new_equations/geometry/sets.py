@@ -213,13 +213,19 @@ def check_set(value: object) -> SetNode:
 
 
 def check_coordinate(variable: object) -> Variable:
-    """`variable`, if it can be a coordinate: a Variable with a positive integer dim.
+    """`variable`, if it can be a coordinate: a Variable with a positive integer dim
+    that is no product of others.
 
     Raises:
         ValueError: If it is no such Variable.
     """
     if not isinstance(variable, Variable):
         raise ValueError(f"A coordinate is a Variable, got {type(variable).__name__}.")
+    if variable.is_composite:
+        raise ValueError(
+            f"{variable.name} is a product of coordinates; a single coordinate is "
+            "needed here."
+        )
     if not isinstance(variable.dim, int) or variable.dim < 1:
         raise ValueError(
             f"The coordinate {variable.name!r} needs a positive integer dim, got "

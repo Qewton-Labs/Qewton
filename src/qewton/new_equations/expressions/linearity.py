@@ -41,16 +41,13 @@ class Linearity(str, Enum):
         Returns:
             Linearity: The dependence of the sum.
         """
-        if self is Linearity.ZERO:
-            return other
-        if other is Linearity.ZERO:
-            return self
+        if Linearity.ZERO in (self, other):
+            return other if self is Linearity.ZERO else self
         if Linearity.NONLINEAR in (self, other):
             return Linearity.NONLINEAR
-        if not self.involved and not other.involved:
-            return Linearity.NONE
-        if self is other is Linearity.LINEAR:
-            return Linearity.LINEAR
+        # Two summands without the functions, or two linear ones, keep their kind.
+        if self is other and self in (Linearity.NONE, Linearity.LINEAR):
+            return self
         return Linearity.AFFINE
 
     def times(self, other: Linearity) -> Linearity:

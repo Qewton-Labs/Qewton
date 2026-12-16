@@ -44,7 +44,8 @@ class TestCoordinates:
         assert check_coordinate(x) is x
 
     @pytest.mark.parametrize(
-        "bad", [Variable("z"), Variable("z", dim=0), Variable("z", dim=(2, 2)), "x"]
+        "bad",
+        [Variable("z"), Variable("z", dim=0), Variable("z", dim=(2, 2)), "x", x * t],
     )
     def test_anything_else_is_refused(self, bad):
         with pytest.raises(ValueError):
