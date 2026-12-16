@@ -288,8 +288,14 @@ class Graph(Serializable):
             return None
         if not self._matching.has_place((path, port.node)):
             self._ensure_plan()
-            if not self._matching.has_place((path, port.node)):
-                return None
+        return self._matched_config(path, port)
+
+    def _matched_config(self, path: tuple, port: Port) -> DataConfiguration | None:
+        """The configuration of `port` at `path` as matched so far, without
+        planning: None if its node has no place (e.g. inside a GraphNode not
+        set up)."""
+        if not self._matching.has_place((path, port.node)):
+            return None
         return self._config(path, port).resolve()
 
     def value_of(self, port: Port, within=None) -> Any:
@@ -1120,7 +1126,7 @@ class Graph(Serializable):
         inner_runs: set = set()
         steps = self._list_steps((), inner_runs)
         self._inner_runs = frozenset(inner_runs)
-        self._plan = plan_steps(steps, lambda place: self.config_of(place[1], within=place[0]))
+        self._plan = plan_steps(steps, lambda place: self._matched_config(*place))
         self._key_initial_values()
 
     def _key_initial_values(self, draw: bool = False) -> None:
