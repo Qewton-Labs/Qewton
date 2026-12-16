@@ -202,7 +202,8 @@ class Theme:
                 resolves to this theme's field for that role (None means
                 sequential; ``cmaps.categorical`` means the palette). A
                 :class:`~qewton.visualization.themes.cmaps.QewtonColormap`
-                becomes its colorscale list. Anything else, e.g. a
+                becomes its colorscale list; with `steps`, a list of colors
+                one band per color, cycling. Anything else, e.g. a
                 renderer's colormap name or colorscale list, is returned
                 unchanged.
             steps: Number of equal bands, e.g. one per category: the
@@ -223,6 +224,8 @@ class Theme:
         if cmap == cmaps.categorical:
             palette = self.primary_color_palette
             return _bands([palette[i % len(palette)] for i in range(steps or len(palette))])
+        if steps is not None and isinstance(cmap, list) and all(isinstance(c, str) for c in cmap):
+            return _bands([cmap[i % len(cmap)] for i in range(steps)])
         if isinstance(cmap, cmaps.ColormapRole):
             resolved = getattr(self, f"{cmap.name}_cmap")
             if isinstance(resolved, cmaps.ColormapRole):

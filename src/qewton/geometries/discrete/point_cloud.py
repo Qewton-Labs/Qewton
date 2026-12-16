@@ -4,9 +4,9 @@ import math
 from qewton.config.variables import Variable
 from qewton.geometries.base import Geometry, DiscreteGeometry, Structure
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Bool
+from qewton.backends.selection import backend_or_in_use
 
 
 class PointCloud(DiscreteGeometry[TensorType]):
@@ -19,7 +19,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
         discretization_of (Geometry | None, optional): The geometry this
             mesh is a discretization of. Defaults to None.
         backend (type[ComputingBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -27,8 +27,9 @@ class PointCloud(DiscreteGeometry[TensorType]):
         variable: Variable,
         discretization_points: TensorType,
         discretization_of: Geometry | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(
             # Excludes the trailing coordinate-component axis, same
             # convention as MeshGeometry (mesh.vertices.shape[0]) and
@@ -78,7 +79,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
             replace=(n_points > point_count),
             device=self.device,
         )
-        return self._transfer(self.discretization_points[idx], device)
+        return self._moved_to(self.discretization_points[idx], device)
 
     def sample_grid_from_discretization(
         self, n_points: int, device: Device | str = cpu
@@ -87,7 +88,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
         # TODO: Could be done distance based
         point_count = len(self.discretization_points)
         if n_points <= point_count:
-            return self._transfer(self.discretization_points[:n_points], target_device)
+            return self._moved_to(self.discretization_points[:n_points], target_device)
 
         reps = n_points // point_count
         rem = n_points % point_count
@@ -97,24 +98,25 @@ class PointCloud(DiscreteGeometry[TensorType]):
         extra_idx = self.backend.random.permutation(point_count, device=device)[:rem]
         extra = self.discretization_points[extra_idx]
 
-        return self._transfer(self.backend.math.vstack([base, extra]), target_device)
+        return self._moved_to(self.backend.math.vstack([base, extra]), target_device)
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
         return self.sample_random_uniform_from_discretization(
             n_points=n_points, device=device
         )
 
-    def sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
+    def _sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
         return self.sample_grid_from_discretization(n_points=n_points, device=device)
 
-    def contains(self, points):
+    def _contains(self, points):
         points_device = self._device_of(points)
-        points = self._transfer(points, self.device)
-        point_check = self.backend.math.zeros(
-            (len(points), 1), dtype=self.backend.dtypes[Bool], device=self.device
-        )
-        for i, p in enumerate(points):
-            point_check[i] = p in self.discretization_points
-        return self._transfer(point_check, points_device, warn=False)
+        points = self._moved_to(points, self.device)
+        # a point is contained if all its coordinates equal those of one
+        # discretization point
+        math = self.backend.math
+        known = self.discretization_points.reshape(-1, points.shape[-1])
+        equal = math.all(points[:, None, :] == known[None, :, :], axis=2)
+        point_check = math.any(equal, axis=1)[:, None]
+        return self._moved_to(point_check, points_device, warn=False)

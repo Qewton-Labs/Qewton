@@ -12,11 +12,11 @@ class NumpyLinAlgBackend(LinAlgBackend[np.ndarray]):
 
     @staticmethod
     def pca(x: np.ndarray, q=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        U, S, V = np.linalg.svd(x)
-        return U[:, :q], S[:q], V[:, :q]
+        U, S, Vh = np.linalg.svd(x, full_matrices=False)
+        return U[:, :q], S[:q], Vh.T[:, :q]
 
     @staticmethod
-    def norm(x: np.ndarray, order="fro", axis=None, keepdims=False) -> np.ndarray:
+    def norm(x: np.ndarray, order=None, axis=None, keepdims=False) -> np.ndarray:
         return np.linalg.norm(x, ord=order, axis=axis, keepdims=keepdims)
 
     @staticmethod

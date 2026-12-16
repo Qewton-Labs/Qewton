@@ -4,17 +4,18 @@
 import meshio
 
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.dtypes import Int32
+from qewton.backends.selection import backend_or_in_use
 
 
 def load_file_with_meshio(
     file_path,
     marker_key: str | None = None,
     default_cell_tags: int = -1,
-    backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+    backend: type[ComputingBackend[TensorType]] | None = None,
     prune_z: bool = False,
 ):
+    backend = backend_or_in_use(backend)
     msh = meshio.read(file_path)
     # Read all cell data:
     priority = ["tetra", "triangle", "line", "vertex"]
@@ -60,16 +61,16 @@ def read_markers_from_file(
             cells.extend(block.data)
     faces = []
     cell_markers = default_cell_tags * backend.math.ones(
-        (len(cells),), dtype=backend.dtypes[Int32]
+        (len(cells),), dtype=Int32
     )
-    face_markers = backend.math.empty((0,), dtype=backend.dtypes[Int32])
+    face_markers = backend.math.empty((0,), dtype=Int32)
     # Try to read out the markers from the mesh:
     if marker_key in msh.cell_data:
         marker_counter = 0
         for i, block in enumerate(msh.cells):
             # Cell data has markers for each block
             markers = backend.build_tensor(
-                msh.cell_data[marker_key][i], dtype=backend.dtypes[Int32]
+                msh.cell_data[marker_key][i], dtype=Int32
             )
             # Markers of main dimension:
             if block.type == cell_key:
@@ -77,7 +78,9 @@ def read_markers_from_file(
                     m == default_cell_tags for m in markers
                 ), f"Default marker {default_cell_tags} tag found in the mesh \
                     data. This can lead to unexpected behavior."
-                cell_markers[marker_counter : marker_counter + len(markers)] = markers
+                cell_markers = backend.math.set_at(
+                    cell_markers, slice(marker_counter, marker_counter + len(markers)), markers
+                )
                 marker_counter += len(markers)
             # Facets marker:
             elif block.type == face_key:

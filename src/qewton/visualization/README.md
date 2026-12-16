@@ -47,7 +47,7 @@ to references: Variables or Axes of the configuration.
 | `BarPlot` | a bar per point of a 1D domain |
 | `VectorPlot` | an arrow per point |
 | `ImagePlot` | RGB(A) colors on a 2D grid |
-| `TableScatter`, `TableLine`, `TableHeatMap`, `ParallelCoordinatesPlot` | rows of a table (columns by name); `TableLine` joins them in the order of x |
+| `TableScatter`, `TableLine`, `TableBar`, `TableHeatMap`, `ParallelCoordinatesPlot` | rows of a table (columns by name); `TableLine` joins them in the order of x; `TableBar` draws a bar per row from a start column (or 0), also horizontal, e.g. intervals on lanes |
 | `GeometryPlot` | a geometry without data |
 | `GraphPlot` | a computation graph |
 

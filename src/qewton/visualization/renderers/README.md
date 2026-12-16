@@ -96,7 +96,7 @@ needs `latex`.
 | `SurfaceResult` | `tripcolor` (Gouraud) or one fill, `triplot` edges | `Poly3DCollection`, shaded if uniform |
 | `LineResult` | `LineCollection` | `Line3DCollection` |
 | `MarkerResult` | `scatter` | `scatter` |
-| `BarResult` | `bar` | – |
+| `BarResult` | `bar`, `barh` (horizontal) | – |
 | `ImageResult` | `pcolormesh` of RGB(A) cells | – |
 | `ArrowResult` | `quiver` | `quiver` |
 

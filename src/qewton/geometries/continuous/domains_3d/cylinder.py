@@ -7,11 +7,11 @@ from qewton.geometries.continuous.base import (
 )
 from qewton.config.variables import Variable
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32
 from qewton.geometries.continuous.domains_2d.circle import Circle
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry, Mesh
+from qewton.backends.selection import backend_or_in_use
 
 
 class Cylinder(ContinuousGeometry[TensorType]):
@@ -26,8 +26,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
         radius (float): The radius of the cylinder.
         height (float): The height of the cylinder.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -36,8 +35,9 @@ class Cylinder(ContinuousGeometry[TensorType]):
         center: TensorType | list[float] | tuple[float, float, float],
         radius: float,
         height: float,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert variable.dim == 3
         super().__init__(variable=variable, backend=backend)
         self.center: TensorType = self.backend.build_tensor(center, dtype=Float32)
@@ -49,11 +49,11 @@ class Cylinder(ContinuousGeometry[TensorType]):
         self.radius = self.backend.to(self.radius, device=device)
         self.height = self.backend.to(self.height, device=device)
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.center, self._device_of(points))
         radius = self._on(self.radius, self._device_of(points))
         height = self._on(self.height, self._device_of(points))
-        p_device = points.device if hasattr(points, "device") else cpu
+        p_device = self._device_of(points)
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
         # Distance from axis in x-y plane
         radial_dist = self.backend.linalg.norm(
@@ -78,7 +78,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
         bounds.append(z_max)
         return self._bounds(bounds)
 
-    def sample_random_uniform(self, n_points: int, device: Device = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device = cpu):
         center = self._on(self.center, device)
         radius = self._on(self.radius, device)
         height = self._on(self.height, device)
@@ -101,7 +101,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
         points = self.backend.math.concatenate([x, y, z], axis=1)
         return points
 
-    def sample_grid(self, n_points: int, device: Device = cpu):
+    def _sample_grid(self, n_points: int, device: Device = cpu):
         center = self._on(self.center, device)
         height = self._on(self.height, device)
         # Use a single radial grid and replicate it evenly along the cylinder height.
@@ -156,7 +156,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
     def create_boundary(self):
         return CylinderBoundary(self)
 
-    def create_mesh(
+    def _create_mesh(
         self, max_vertex_distance: float | None = None, device: Device = cpu
     ) -> MeshGeometry:
         radius = self._on(self.radius, device)
@@ -170,10 +170,10 @@ class Cylinder(ContinuousGeometry[TensorType]):
         tetrahedra = []
         nz = math.ceil(height / max_vertex_distance) + 1
         for k in range(nz):
-            vertices_copy = self.backend.math.copy(vertices)
-            # triangles_copy = self.backend.math.copy(triangles)
-            vertices_copy[:, 2] = height * (k / (nz - 1))
-            all_vertices.append(vertices_copy)
+            # the layer at height k / (nz - 1) of the cylinder
+            all_vertices.append(vertices + self.backend.build_tensor(
+                [0.0, 0.0, height * (k / (nz - 1))], dtype=Float32, device=device
+            ))
             if k == nz - 1:
                 continue
             # Build tetraheder
@@ -195,7 +195,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
 
         return MeshGeometry(
             variable=self.variable,
-            mesh=Mesh(vertices=all_vertices, cells=tetrahedra, device=device),
+            mesh=Mesh(vertices=all_vertices, cells=tetrahedra, backend=self.backend, device=device),
             discretization_of=self,
         )
 
@@ -229,11 +229,11 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: Cylinder = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         center = self._on(self.geometry.center, self._device_of(points))
         radius = self._on(self.geometry.radius, self._device_of(points))
         height = self._on(self.geometry.height, self._device_of(points))
-        p_device = points.device if hasattr(points, "device") else cpu
+        p_device = self._device_of(points)
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
         radial_dist = self.backend.linalg.norm(
             points[:, :2] - center[:2], axis=1, order=2
@@ -263,7 +263,7 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
             self.backend.math.logical_or(on_side, on_bottom), on_top
         )
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         """Sample uniformly from all surfaces (side + bottom + top)."""
@@ -308,7 +308,7 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device = cpu, include_normals: bool = False
     ):
         """Sample on a grid from all surfaces."""
@@ -428,33 +428,25 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
         points = self.backend.math.concatenate([x, y, z], axis=-1)
         return points
 
-    def normal(self, points, device: Device = cpu):
+    def _normal(self, points, device: Device = cpu):
         """Compute outward normal vectors at boundary points."""
         center = self._on(self.geometry.center, self._device_of(points))
         height = self._on(self.geometry.height, self._device_of(points))
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 3)
-        normals = self.backend.math.zeros_like(points, device=device)
-
+        math = self.backend.math
         z_min = center[2] - height / 2.0
         z_max = center[2] + height / 2.0
+        bottom_mask = math.isclose(points[:, 2], z_min)
+        top_mask = math.isclose(points[:, 2], z_max)
 
-        # On bottom cap
-        bottom_mask = self.backend.math.isclose(points[:, 2], z_min)
-        bottom_normal = self.backend.build_tensor([0, 0, -1], dtype=Float32)
-        normals[bottom_mask] = self.backend.to(bottom_normal, device=device)
-
-        # On top cap
-        top_mask = self.backend.math.isclose(points[:, 2], z_max)
-        top_normal = self.backend.build_tensor([0, 0, 1], dtype=Float32)
-        normals[top_mask] = self.backend.to(top_normal, device=device)
-
-        # On side surface: radial direction
-        side_mask = ~(bottom_mask | top_mask)
-        radial = points[side_mask, :2] - center[:2]
+        # on the caps (-1 or 1 in z), on the side the radial direction
+        cap = math.where(top_mask, 1.0, math.where(bottom_mask, -1.0, 0.0))
+        radial = points[:, :2] - center[:2]
         radial_dist = self.backend.linalg.norm(radial, order=2, axis=1, keepdims=True)
-        normals[side_mask, :2] = radial / radial_dist
-
-        return normals
+        side = (~(bottom_mask | top_mask))[:, None]
+        radial = math.where(side, radial / math.where(side, radial_dist, 1.0), 0.0)
+        normals = math.concatenate([radial, self.backend.cast_dtype(cap, Float32)[:, None]], axis=1)
+        return self.backend.to(normals, device=device)
 
     def _get_volume(self):
         """Surface area of the cylinder."""

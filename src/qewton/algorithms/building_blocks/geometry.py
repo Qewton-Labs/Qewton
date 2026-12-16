@@ -1,4 +1,4 @@
-from qewton.backends import DEFAULT_DL_BACKEND, TensorType
+from qewton.backends import TensorType
 from qewton.backends.base import ComputingBackend
 from qewton.config.axes import FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration
@@ -6,6 +6,7 @@ from qewton.config.variables import Variable
 from qewton.geometries.base import DiscreteGeometry
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
 from qewton.graphs.nodes import InputPort, Node, OutputPort
+from qewton.backends.selection import backend_or_in_use
 
 
 class MeshInterpolationNode(Node[TensorType]):
@@ -39,19 +40,21 @@ class MeshInterpolationNode(Node[TensorType]):
         field_variable: Variable,
         target_geometry: DiscreteGeometry,
         name: str | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ) -> None:
-        assert backend == mesh_geometry.backend, (
-            f"MeshInterpolationNode and mesh_geometry should use the same backend, "
-            f"found {backend} and {mesh_geometry.backend}"
-        )
+        if backend is None:
+            backend = mesh_geometry.backend
+        if backend is not mesh_geometry.backend:
+            raise ValueError(
+                f"MeshInterpolationNode uses the backend of its mesh geometry "
+                f"({mesh_geometry.backend.__name__}), not {backend.__name__}."
+            )
         self.mesh_geometry = mesh_geometry
         self.field_variable = field_variable
         self.target_geometry = target_geometry
 
         super().__init__(name=name or "MeshInterpolationNode", backend=backend)
         self.backend: type[ComputingBackend[TensorType]] = backend
-
         # Replace the ports _build_ports() inferred from forward()'s (bare,
         # untyped) signature - the real configs depend on constructor
         # parameters, not on forward()'s type hints.

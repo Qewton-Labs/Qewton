@@ -1,8 +1,8 @@
 from typing import Any
 
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.backends.base import DeepLearningBackend
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 class LR_Scheduler:
@@ -10,16 +10,14 @@ class LR_Scheduler:
     Base class for all learning rate schedulers.
     """
 
-    requires_closure = False
-
-    def __init__(self, backend: type[DeepLearningBackend] = DEFAULT_DL_BACKEND) -> None:
+    def __init__(self, backend: type[DeepLearningBackend] | None = None) -> None:
         """
         Initializes the learning rate scheduler with a specified backend.
         Args:
             backend (Backend, optional): The deep learning backend to use.
-                                         Defaults to DEFAULT_DL_BACKEND.
+                                         Defaults to the backend in use.
         """
-        self.backend = backend
+        self.backend = backend_or_in_use(backend)
 
     def build_scheduler(self, optimizer_obj: Any) -> Any:
         """
@@ -52,7 +50,7 @@ class StepLR(LR_Scheduler):
         self,
         step_size: int | HyperParameter,
         gamma: float | HyperParameter,
-        backend: type[DeepLearningBackend] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend] | None = None,
     ) -> None:
         super().__init__(backend)
         self.step_size = HyperParameter.from_value(step_size, "Step Size")
@@ -79,7 +77,7 @@ class ExponentialLR(LR_Scheduler):
     def __init__(
         self,
         gamma: float | HyperParameter,
-        backend: type[DeepLearningBackend] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend] | None = None,
     ) -> None:
         super().__init__(backend)
         self.gamma = HyperParameter.from_value(gamma, "Gamma")
@@ -104,7 +102,7 @@ class CosineAnnealingLR(LR_Scheduler):
         self,
         T_max: int | HyperParameter,
         eta_min: float | HyperParameter = 0.0,
-        backend: type[DeepLearningBackend] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend] | None = None,
     ) -> None:
         super().__init__(backend)
         self.T_max = HyperParameter.from_value(T_max, "T_max")

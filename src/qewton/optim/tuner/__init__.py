@@ -10,8 +10,5 @@ from .grid_search import GridSearchTuner
 
 from .results.tune_results import TuneResultCollector
 
-if importlib.util.find_spec("pandas") is not None:
-    from .results.analyzer import TuningAnalyzer
-
 if importlib.util.find_spec("optuna") is not None:
     from .optuna_tuner import OptunaTuner

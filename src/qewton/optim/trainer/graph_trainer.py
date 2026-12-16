@@ -2,11 +2,13 @@
 
 import warnings
 
+from qewton.backends.optim import Compilation
 from qewton.optim.trainer.base_trainer import Trainer
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallback
 from qewton.optim.trainer.callbacks.training_callbacks import GraphEvalCallback
 from qewton.optim.trainer.training_controllers import OptimizationPhase
+from qewton.optim.trainer.training_step import GraphTrainingStep
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs import Graph
@@ -45,6 +47,16 @@ class GraphBasedTrainer(Trainer):
             Defaults to ``True``.
         log_interval (int, optional): The number of iterations between log
             outputs. Defaults to 100.
+        compile (bool or Compilation, optional): How training and validation
+            run compiled (:class:`~qewton.optim.Compilation`, the same in
+            every backend): `STEP` (or True) compiles a training step as a
+            whole, with gradient and update; `REGIONS` compiles the regions
+            of traceable nodes one by one and compiles faster; False runs
+            eagerly. A step that cannot be compiled as a whole runs as
+            `REGIONS`, with a warning naming the reason. Validation runs
+            compiled by regions unless False (see :meth:`Graph.run`).
+            Compiling costs time once at the start (and for every new shape
+            of the batches, e.g. a smaller last one). Defaults to True.
 
     Raises:
         AssertionError: If a training objective is not evaluated in the
@@ -78,6 +90,7 @@ class GraphBasedTrainer(Trainer):
         progress_bar: ProgressBarCallback | None = None,
         enable_logging=True,
         log_interval=100,
+        compile: bool | Compilation = True,
     ):
         if callbacks is None:
             callbacks = []
@@ -111,17 +124,16 @@ class GraphBasedTrainer(Trainer):
         self._find_all_constraints()
         self._make_constraint_names_unique()
 
-        # Add callbacks that evaluate the graphs
-        train_callback = GraphEvalCallback(
-            self.train_graphs, EvaluationPhase.TRAIN, self.training_constraints
-        )
-        callbacks.append(train_callback)
+        self.compile = compile
+        # The training losses are the trainer's training step (made at the
+        # start of training); validation is a callback.
         if len(self.validation_constraints) > 0:
             validation_callback = GraphEvalCallback(
                 self.validation_graphs,
                 EvaluationPhase.VALIDATION,
                 self.validation_constraints,
                 evaluation_interval=validation_interval,
+                compiled=Compilation.of(compile) is not Compilation.NONE,
             )
             callbacks.append(validation_callback)
 
@@ -331,6 +343,16 @@ class GraphBasedTrainer(Trainer):
         if parameters is None:
             raise ValueError("Did not find any trainable parameters in this setup!")
         self.set_trainable_parameters(parameters=parameters)
+        self.collect_state_nodes(self.all_nodes)
+        self.training_step = GraphTrainingStep(
+            [graph for graph in self.graphs if graph in self.train_graphs],
+            sorted(self.training_constraints, key=lambda c: c.node_id),
+            parameters,
+            self.state_nodes,
+            backend=next(iter(parameters)).node.backend,
+            device=self.device,
+            compile=self.compile,
+        )
 
         return super().on_training_start()
 

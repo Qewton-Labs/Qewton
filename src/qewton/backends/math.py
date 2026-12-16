@@ -5,7 +5,7 @@ from qewton.backends.base import Backend, TensorType
 from qewton.config.devices import cpu, Device
 
 
-class MathBackend(Backend[TensorType]):
+class MathBackend(Backend[TensorType], protocol=True):
     """A Backend that implements all basic mathematical methods,
     method selection inspired by numpy.
 
@@ -66,7 +66,7 @@ class MathBackend(Backend[TensorType]):
 
     @staticmethod
     @abstractmethod
-    def ones_like(x: Any, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+    def ones_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> TensorType:
         pass
 
     @staticmethod
@@ -76,7 +76,7 @@ class MathBackend(Backend[TensorType]):
 
     @staticmethod
     @abstractmethod
-    def zeros_like(x: Any, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+    def zeros_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> TensorType:
         pass
 
     @staticmethod
@@ -86,7 +86,7 @@ class MathBackend(Backend[TensorType]):
 
     @staticmethod
     @abstractmethod
-    def empty_like(x: Any, dtype: Any = None, device: Device | str = cpu) -> TensorType:
+    def empty_like(x: Any, dtype: Any = None, device: Device | str | None = None) -> TensorType:
         pass
 
     @staticmethod
@@ -482,6 +482,14 @@ class MathBackend(Backend[TensorType]):
 
     @staticmethod
     @abstractmethod
+    def set_at(x: Any, index: Any, value: Any) -> TensorType:
+        """`x` with `x[index] = value`, the way to change part of a tensor
+        (JAX's arrays cannot be assigned to). `x` itself may be changed
+        (torch and NumPy assign in place), so only the result is used
+        afterwards; in torch, `x` must not be needed for a derivative."""
+
+    @staticmethod
+    @abstractmethod
     def expm1(x: Any) -> TensorType:
         pass
 
@@ -515,7 +523,7 @@ class MathBackend(Backend[TensorType]):
     @staticmethod
     @abstractmethod
     def full_like(
-        x: Any, fill_value: Any, dtype: Any = None, device: Device | str = cpu
+        x: Any, fill_value: Any, dtype: Any = None, device: Device | str | None = None
     ) -> TensorType:
         pass
 
@@ -785,6 +793,7 @@ class MathBackend(Backend[TensorType]):
         pass
 
     @staticmethod
+    @abstractmethod
     def nanmin(x: Any, axis: Any = None, keepdims: bool = False) -> TensorType:
         pass
 
@@ -971,6 +980,18 @@ class MathBackend(Backend[TensorType]):
     @abstractmethod
     def array_split(x: Any, indices_or_sections: Any, axis: int = 0) -> list[TensorType]:
         pass
+
+    @staticmethod
+    @abstractmethod
+    def vmap(f: Any, in_axes: tuple, out_axes: int = 0) -> Any:
+        """`f`, written for single members, as a function of many: the
+        arguments whose entry in `in_axes` is an axis carry the members
+        along it, those with None are shared by all members; every output
+        of `f` (a tensor or a tuple, list or dict of them) gets the members
+        along `out_axes`. Usable inside compiled functions; derivatives
+        through it work, and inside it in torch only by `torch.func`
+        (`grad.vjp` without values at hand, `grad.jvp`). Random draws: see
+        `ComputingBackend.vmap`, which gives each member keys of its own."""
 
     @staticmethod
     @abstractmethod

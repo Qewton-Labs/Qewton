@@ -8,9 +8,9 @@ from qewton.geometries.continuous.base import (
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry, Mesh
 from qewton.config.variables import Variable
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32
+from qewton.backends.selection import backend_or_in_use
 
 
 class Parallelogram(ContinuousGeometry[TensorType]):
@@ -25,8 +25,7 @@ class Parallelogram(ContinuousGeometry[TensorType]):
         corner_2 (TensorType | list[float] | tuple[float, float]):
             A third corner adjacent to `origin`.
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
-            should use for computations, etc. Defaults to the deep learning
-            backend (DEFAULT_DL_BACKEND).
+            should use for computations, etc. Defaults to the backend in use.
     """
 
     def __init__(
@@ -35,15 +34,16 @@ class Parallelogram(ContinuousGeometry[TensorType]):
         origin: Any | list[float] | tuple[float, float],
         corner_1: Any | list[float] | tuple[float, float],
         corner_2: Any | list[float] | tuple[float, float],
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         assert variable.dim == 2
         super().__init__(variable=variable, backend=backend)
         self.origin = self._to_vector(origin)
         self.corner_1 = self._to_vector(corner_1)
         self.corner_2 = self._to_vector(corner_2)
 
-    def contains(self, points):
+    def _contains(self, points):
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 2)
         origin, corner_1, corner_2 = self.corners_on(self._device_of(points))
         dir_1 = corner_1 - origin
@@ -73,7 +73,7 @@ class Parallelogram(ContinuousGeometry[TensorType]):
             [mins[0:1], maxs[0:1], mins[1:2], maxs[1:2]], axis=0
         )
 
-    def create_mesh(
+    def _create_mesh(
         self, max_vertex_distance: float | None = None, device: Device = cpu
     ) -> MeshGeometry:
         origin, corner_1, corner_2 = self.corners_on(device)
@@ -132,7 +132,7 @@ class Parallelogram(ContinuousGeometry[TensorType]):
 
         return MeshGeometry(
             variable=self.variable,
-            mesh=Mesh(vertices=vertices, cells=triangles, device=device),
+            mesh=Mesh(vertices=vertices, cells=triangles, backend=self.backend, device=device),
             discretization_of=self,
         )
 
@@ -150,7 +150,7 @@ class Parallelogram(ContinuousGeometry[TensorType]):
             self._on(self.corner_2, device),
         )
 
-    def sample_random_uniform(self, n_points: int, device: Device | str = cpu):
+    def _sample_random_uniform(self, n_points: int, device: Device | str = cpu):
         origin, corner_1, corner_2 = self.corners_on(device)
         bary_coords = self.backend.random.uniform((n_points, 2), device=device)
         dir_1 = corner_1 - origin
@@ -158,7 +158,7 @@ class Parallelogram(ContinuousGeometry[TensorType]):
         points = origin + bary_coords[:, :1] * dir_1 + bary_coords[:, 1:] * dir_2
         return points
 
-    def sample_grid(self, n_points: int, device: Device | str = cpu):
+    def _sample_grid(self, n_points: int, device: Device | str = cpu):
         origin, corner_1, corner_2 = self.corners_on(device)
         n_side = int(math.ceil(math.sqrt(n_points)))
         u = self.backend.math.linspace(0.0, 1.0, num=n_side + 2, device=device)[1:-1]
@@ -214,7 +214,7 @@ class ParallelogramBoundary(ContinuousBoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: Parallelogram = geometry  # type: ignore
 
-    def contains(self, points):
+    def _contains(self, points):
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 2)
         origin, corner_1, corner_2 = self.geometry.corners_on(self._device_of(points))
         dir_1 = corner_1 - origin
@@ -252,7 +252,7 @@ class ParallelogramBoundary(ContinuousBoundaryGeometry[TensorType]):
             self.backend.math.logical_or(close_to_0, close_to_1), between_0_1
         )
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         origin, corner_1, corner_2 = self.geometry.corners_on(device)
@@ -316,7 +316,7 @@ class ParallelogramBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def sample_grid(
+    def _sample_grid(
         self, n_points: int, device: Device | str = cpu, include_normals: bool = False
     ):
         origin, corner_1, corner_2 = self.geometry.corners_on(device)
@@ -382,7 +382,7 @@ class ParallelogramBoundary(ContinuousBoundaryGeometry[TensorType]):
             return points, normals
         return points
 
-    def normal(self, points, device: Device | str = cpu):
+    def _normal(self, points, device: Device | str = cpu):
         points = self.backend.build_tensor(points, dtype=Float32).reshape(-1, 2)
         origin, corner_1, corner_2 = self.geometry.corners_on(self._device_of(points))
         dir_1 = corner_1 - origin
@@ -404,8 +404,7 @@ class ParallelogramBoundary(ContinuousBoundaryGeometry[TensorType]):
                 )
 
         norms = self.backend.linalg.norm(normals, order=2, axis=1, keepdims=True)
-        small_norm = self.backend.math.where(self.backend.math.abs(norms) <= 1.0e-6)[0]
-        norms[small_norm] += 1.0e-6
+        norms = self.backend.math.where(self.backend.math.abs(norms) <= 1.0e-6, norms + 1.0e-6, norms)
         return normals / norms
 
     def _get_normal_direction(self, direction: TensorType, device: Device | str = cpu):

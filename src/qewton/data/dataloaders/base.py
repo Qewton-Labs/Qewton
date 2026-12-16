@@ -6,7 +6,9 @@ from abc import abstractmethod
 from typing import TYPE_CHECKING
 
 from qewton.graphs.nodes import NodeState
-from qewton.backends import Backend, DEFAULT_DL_BACKEND, TensorType
+from qewton.graphs.node_properties import NodeProperty
+from qewton.backends import Backend, TensorType
+from qewton.backends.profile import Component
 from qewton.config.devices import Device, cpu
 
 from qewton.optim.base import EvaluationPhase
@@ -66,6 +68,10 @@ class DataNode(Node[TensorType]):
     in the graph. This is a base class and should be subclassed for
     specific data loading implementations.
 
+    A data node is only `STATEFUL`: every run gives the next batch or new
+    samples, drawn with its own random numbers outside the backend's
+    compiled functions.
+
     Args:
         batch_size (int | DiscreteHyperparameter | CategoricalHyperparameter):
             Number of samples per batch in training, and in every phase
@@ -74,7 +80,7 @@ class DataNode(Node[TensorType]):
         state (NodeState, optional): Initial state of the node.
             Defaults to NodeState.FIXED.
         backend (type[Backend] | None, optional): Computing backend
-            (e.g., TorchBackend). Defaults to DEFAULT_DL_BACKEND.
+            (e.g., TorchBackend). Defaults to the backend in use.
         validation_batch_size (int | DiscreteHyperparameter |
             CategoricalHyperparameter | None, optional): Number of samples
             per batch in validation. Defaults to None, i.e. `batch_size`.
@@ -83,12 +89,15 @@ class DataNode(Node[TensorType]):
             per batch in testing. Defaults to None, i.e. `batch_size`.
     """
 
+    properties = frozenset({NodeProperty.STATEFUL})
+    component = Component.DATA
+
     def __init__(
         self,
         batch_size: int | DiscreteHyperparameter | CategoricalHyperparameter,
         name: str = "DataNode",
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] | None = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         validation_batch_size: (
             int | DiscreteHyperparameter | CategoricalHyperparameter | None
         ) = None,
@@ -112,7 +121,6 @@ class DataNode(Node[TensorType]):
             else HyperParameter.from_value(test_batch_size, name="test_batch_size")
         )
         self._phase_batch_size = PhaseBatchSize(self)
-        self._batch_progress = 0
         self._is_cached = False
         self._device = cpu
         if backend is None:

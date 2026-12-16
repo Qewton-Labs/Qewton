@@ -118,16 +118,22 @@ class MarkerResult(Result):
 
 @dataclass(kw_only=True)
 class BarResult(Result):
-    """A bar per point, from 0 to its height.
+    """A bar per point, from its start (0 by default) to its end.
 
     Args:
-        positions: Shape ``(n_points, 2)``: the position along x and the
-            height.
+        positions: Shape ``(n_points, 2)``: x and y of the end of each bar:
+            its place along x and its end along y, or for horizontal bars
+            its end along x and its place along y.
         values: One value per bar, or None for a uniform color.
+        start: Where each bar starts along its length, shape
+            ``(n_points,)``; None for 0.
+        horizontal: Whether the bars lie along x.
     """
 
     positions: np.ndarray
     values: np.ndarray | None = None
+    start: np.ndarray | None = None
+    horizontal: bool = False
 
 
 @dataclass(kw_only=True)

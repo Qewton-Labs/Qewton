@@ -11,13 +11,14 @@ from qewton.algorithms.building_blocks.spectral_convolution import (
     FFTNorm,
     SpectralConv,
 )
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, NodeState, OutputPort
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 class FNOBlock(GraphNode, Generic[TensorType]):
@@ -85,7 +86,7 @@ class FNOBlock(GraphNode, Generic[TensorType]):
             spectral convolution. Defaults to "forward".
         name (str, optional): Name of the node. Defaults to "fno_block".
         backend (type[Backend[TensorType]], optional): The backend used for the
-            computations. Defaults to DEFAULT_DL_BACKEND.
+            computations. Defaults to the backend in use.
 
     Raises:
         TypeError: If `non_linearity` is neither None nor a node class.
@@ -109,8 +110,9 @@ class FNOBlock(GraphNode, Generic[TensorType]):
         init_std: float | Literal["auto"] | HyperParameter = "auto",
         fft_norm: FFTNorm | HyperParameter = "forward",
         name: str = "fno_block",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.in_channels = HyperParameter.from_value(
             in_channels, "FNOBlock input channels"
         )

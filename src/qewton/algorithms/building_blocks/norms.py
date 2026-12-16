@@ -1,13 +1,15 @@
 from qewton.graphs.control_nodes.graph_node import GraphNode
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.graphs.graphs import SequentialGraph
 
 from qewton.algorithms.building_blocks.math import Mean, Square, Sum
+from qewton.backends.selection import backend_or_in_use
 
 
 class MSN(GraphNode):
 
-    def __init__(self, backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND):
+    def __init__(self, backend: type[Backend[TensorType]] | None = None):
+        backend = backend_or_in_use(backend)
         self.mean_node = Mean(backend=backend)
         self.sum_node = Sum(backend=backend, axis=-1)
         self.square_node = Square(backend=backend)

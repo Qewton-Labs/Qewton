@@ -1,0 +1,120 @@
+# Backends
+
+Qewton computes with PyTorch, TensorFlow or JAX as deep learning backend,
+and with NumPy on the host. A model, its data pipeline and its trainer are
+written once; the backend is chosen in one place. Nodes are written
+against the backend API (`backend.math`, `backend.nn`, ...), never against
+a library directly. Requirements and measurements are in
+[REQUIREMENTS.md](REQUIREMENTS.md), the reasons for the design in
+[DECISIONS.md](DECISIONS.md).
+
+## Choosing the backend
+
+```python
+import qewton
+
+backend = qewton.backends.backend_named("jax")   # "torch", "tensorflow", "jax", "numpy"
+qewton.backends.set_backend(backend)              # everything created without a backend uses it
+qewton.backends.set_seed(0)
+device = qewton.cuda(0) if qewton.cuda(0) in backend.available_devices() else qewton.cpu
+```
+
+`use_backend(backend)` is the same as a context. Objects take the backend
+of their source where they have one (a sampler from its geometry, a data
+loader from its dataset); giving another one explicitly raises. Mixing two
+deep learning backends in one graph fails when connecting
+(`DataConfigMismatchError`). Qewton imports only the default backend's
+library (torch if installed); `backend_named` imports the others when
+asked. `examples/backends` holds a data fit, a PINN and operator learning
+that run in every backend (`--backend`).
+
+## The backend API
+
+A backend consists of parts, each implementing a protocol:
+
+| Part | What it provides |
+|---|---|
+| `math` | NumPy-like operations, including `vmap` (a function of one member over a leading member axis) |
+| `linalg` | linear algebra |
+| `random` | random numbers, keys (`key`, `split`, `fold_in`, `keyed`) |
+| `transfer` | copying values to a device while other work runs |
+| `profile` | waiting, memory and environment for `qewton.analyzers` |
+| `nn` | layers' operations (`linear`, convolutions, ...) |
+| `grad` | derivatives (`vjp`, `jvp`, `custom_vjp`, `constant`) and the differential operators |
+| `param` | parameter tensors |
+| `optim` | optimizers, schedulers and compiled training steps |
+
+Operations follow NumPy's semantics. Float32 is the default dtype; float64
+on request (JAX switches x64 on).
+
+## Settings for every backend
+
+```python
+qewton.backends.set_float32_precision(qewton.backends.Float32Precision.TF32)  # default: FULL
+qewton.backends.set_deterministic(True)   # default: False (faster algorithms)
+qewton.backends.set_seed(0, portable=True)
+```
+
+Each applies to every backend, also to those imported later.
+Determinism, with a seed, repeats a training bit for bit on one machine.
+Portable mode draws the same random numbers in every backend (slower;
+binomial, Poisson, gamma and beta numbers are not available in it).
+
+Several backends coexist in one process in any import order; TF and JAX
+take GPU memory as they need it unless configured otherwise.
+
+## Derivatives
+
+Differential operators (`gradient`, `laplacian`, `hessian`, ...) take
+`differentiation`, a `DifferentiationMode` (`REVERSE`, `FORWARD`,
+`REVERSE_OVER_REVERSE`, `FORWARD_OVER_REVERSE`) or `AUTO`, the faster mode
+of the backend for the sizes at hand. Computations in NumPy (SciPy, FEM
+packages) run in graphs of every backend, inside compiled steps too, as a
+`NumPyNode`; with a `vjp` rule they can be differentiated through
+(`CustomDerivative` for rules in backend operations).
+
+## Compiled training
+
+`GraphBasedTrainer(compile=...)` takes a `Compilation` (`qewton.optim`),
+the same in every backend:
+
+| `compile` | A training step | Compiling |
+|---|---|---|
+| `Compilation.STEP`, `True` (default) | one program: losses with their derivatives, gradient, update. JAX `jax.jit`, TF XLA, torch `torch.compile` of the gradient (by `torch.func`) recorded with the update as a CUDA graph | JAX, TF 1–5 s; torch longer (6–17 s in the benchmark cases), the longer the larger the graph |
+| `Compilation.REGIONS` | the regions of traceable nodes compiled one by one, gradient and update around them; torch on a GPU records the step as a CUDA graph | short |
+| `Compilation.NONE`, `False` | eagerly | – |
+
+On the CPU torch runs `STEP` and `REGIONS` eagerly. A step that cannot run
+as `STEP` (a node is not traceable, of a second backend, or the compiler
+fails on it, e.g. torch on `Vectorized`) runs as `REGIONS`, with a warning
+naming the reason. `STEP` gives the fastest steps where many small
+operations or derivatives with respect to values make up a step (PINNs,
+operator networks); steps of large matrix products or convolutions run
+about as fast with `REGIONS`, which compiles faster.
+`graph.run(compiled=True)` compiles the traceable regions of a single
+run.
+
+## Unsupported operations
+
+Calling an operation a backend lacks raises `ValueError` naming backend
+and operation. The list (checked against `backend.unsupported_ops()` by
+the tests):
+
+<!-- unsupported-ops -->
+| Backend | Unsupported |
+|---|---|
+| NumPy | – |
+| torch | `math.bartlett`, `math.blackman`, `math.correlate`, `math.hamming`, `math.hanning`, `math.histogram`, `math.kaiser`, `math.vectorize` |
+| TensorFlow | `math.bartlett`, `math.blackman`, `math.correlate`, `math.hamming`, `math.hanning`, `math.kaiser`, `math.vectorize` |
+| JAX | – |
+<!-- /unsupported-ops -->
+
+## Benchmarks
+
+`tests/benchmarks/backend_steps.py` measures the time and peak memory per
+training step of Qewton against native code in each backend (not part of
+the test run):
+
+```
+python tests/benchmarks/backend_steps.py --cases pinn mlp --backends jax --gpu 0
+```

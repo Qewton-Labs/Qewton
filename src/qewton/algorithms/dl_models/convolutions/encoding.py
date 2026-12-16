@@ -1,6 +1,7 @@
 from typing import Annotated, Generic, Literal
 import math
 
+from qewton.algorithms.building_blocks.initializers import weight_init_before
 from qewton.algorithms.building_blocks.conv import (
     Conv,
     AvgPool1D,
@@ -13,7 +14,7 @@ from qewton.algorithms.building_blocks.conv import (
 from qewton.algorithms.building_blocks.activation_functions import ReLU
 from qewton.algorithms.building_blocks.array_operations import Flatten
 from qewton.algorithms.dl_models.fcn import FCN
-from qewton.backends import DEFAULT_DL_BACKEND, DeepLearningBackend, TensorType
+from qewton.backends import DeepLearningBackend, TensorType
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
@@ -21,6 +22,7 @@ from qewton.graphs.graphs import SequentialGraph
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 class ConvolutionalEncoder(GraphNode, Generic[TensorType]):
@@ -60,7 +62,7 @@ class ConvolutionalEncoder(GraphNode, Generic[TensorType]):
         name (str, optional): The name of the encoder node. Defaults to
             "ConvolutionalEncoder".
         backend (type[DeepLearningBackend[TensorType]], optional): The
-            deep learning backend to use. Defaults to DEFAULT_DL_BACKEND.
+            deep learning backend to use. Defaults to the backend in use.
     """
 
     def __init__(
@@ -77,9 +79,10 @@ class ConvolutionalEncoder(GraphNode, Generic[TensorType]):
         bias: bool | HyperParameter = True,
         activation: type[Node] | HyperParameter = ReLU,
         name: str = "ConvolutionalEncoder",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
         # Handle variable as input and output channels
+        backend = backend_or_in_use(backend)
         if isinstance(in_channels, Variable):
             self.input_var = in_channels
             in_channels = in_channels.dim
@@ -188,12 +191,13 @@ class ConvolutionalEncoder(GraphNode, Generic[TensorType]):
                     kernel_size=self.conv_kernel_size.value,
                     padding=tuple((k - 1) // 2 for k in self.conv_kernel_size.value),
                     bias=self.bias.value,
+                    weight_init=weight_init_before(self.activation.value),
                     name=f"conv_{i}",
                     backend=backend,
                 )
             )
             nodes.append(self.activation.value(backend=backend))
-            nodes.append(self.pooling_node(self.pooling_kernel_size.value))
+            nodes.append(self.pooling_node(self.pooling_kernel_size.value, backend=backend))
         # Then we flatten the output and add a fully connected layer
         nodes.append(Flatten(start_dim=1, backend=backend))
 

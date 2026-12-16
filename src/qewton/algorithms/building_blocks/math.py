@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from qewton.backends import DEFAULT_DL_BACKEND, TensorType, DeepLearningBackend
+from qewton.backends import TensorType, DeepLearningBackend
 from qewton.backends.base import Backend
 from qewton.graphs.nodes import Node, NodeState
 from qewton.config.data_configurations import DataConfiguration as DC, DynamicDataConfiguration
@@ -12,6 +12,7 @@ from qewton.config.axes import (
     FeatureAxes,
     MinimumDim,
 )
+from qewton.backends.selection import backend_or_in_use
 
 # The following classes represent basic mathematical operations.
 # They are designed to work with different operations and one only needs to pass
@@ -155,8 +156,9 @@ class Power(BroadcastingNode[TensorType]):
         self,
         power: float | None = None,
         name=None,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(name, backend=backend)
         self.power = power
         if power is not None:
@@ -470,9 +472,10 @@ class Norm(Node[TensorType]):
         ord: float | str = 2,
         name: str | None = None,
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.ord = ord
         super().__init__(name, state, backend, **kwargs)
 
@@ -497,9 +500,10 @@ class Inner(Node[TensorType]):
         keepdims: bool = False,
         name: str | None = None,
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.keepdims = keepdims
         super().__init__(name, state, backend, **kwargs)
 
@@ -529,8 +533,9 @@ class ReductionNode(Node[TensorType]):
         name=None,
         axis: None | int | tuple[int, ...] = None,
         keepdims=False,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.axis = axis
         self.keepdims = keepdims
         super().__init__(name=name, backend=backend)
@@ -601,8 +606,9 @@ class Transpose(Node[TensorType]):
     def __init__(
         self,
         perm: list | None = None,
-        backend=DEFAULT_DL_BACKEND,
+        backend=None,
     ):
+        backend = backend_or_in_use(backend)
         self.perm = perm if perm is not None else [1, 0]
         super().__init__(name=None, backend=backend)
 

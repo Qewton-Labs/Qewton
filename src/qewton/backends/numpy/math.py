@@ -4,6 +4,8 @@ from qewton.backends.math import MathBackend
 from qewton.config.devices import Device, cpu
 
 
+from qewton.backends.numpy.dtypes import DTYPES
+
 class NumpyMathBackend(MathBackend[np.ndarray]):
     """NumPy implementation of the MathBackend."""
 
@@ -105,6 +107,20 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     vstack = np.vstack
     hstack = np.hstack
     dstack = np.dstack
+
+    @staticmethod
+    def vmap(f: Any, in_axes: tuple, out_axes: int = 0) -> Any:
+        def batched(*args):
+            sizes = {np.shape(a)[axis] for a, axis in zip(args, in_axes) if axis is not None}
+            if len(sizes) != 1:
+                raise ValueError(f"The mapped arguments need one number of members, got {sorted(sizes)}.")
+            outs = [
+                f(*(a if axis is None else np.take(a, m, axis=axis) for a, axis in zip(args, in_axes)))
+                for m in range(sizes.pop())
+            ]
+            return _stacked(outs, out_axes)
+
+        return batched
     hsplit = np.hsplit
     vsplit = np.vsplit
     dsplit = np.dsplit
@@ -129,10 +145,16 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     kron = np.kron
     tensordot = np.tensordot
     trace = np.trace
-    tri = np.tri
+    @staticmethod
+    def tri(N: int, M: int | None = None, k: int = 0, dtype: Any = None) -> np.ndarray:
+        dtype = DTYPES.native(dtype, np.float32)
+        return np.tri(N, M, k, dtype=dtype)
     tril = np.tril
     triu = np.triu
-    identity = np.identity
+    @staticmethod
+    def identity(n: int, dtype: Any = None) -> np.ndarray:
+        dtype = DTYPES.native(dtype, np.float32)
+        return np.identity(n, dtype=dtype)
     meshgrid = np.meshgrid
     cross = np.cross
 
@@ -157,7 +179,9 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     unique = np.unique
     argpartition = np.argpartition
     unravel_index = np.unravel_index
-    corrcoef = np.corrcoef
+    @staticmethod
+    def corrcoef(x: Any) -> np.ndarray:
+        return np.corrcoef(x).astype(x.dtype)
     correlate = np.correlate
     select = np.select
     slogdet = np.linalg.slogdet
@@ -196,8 +220,12 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     ndim = np.ndim
     size = np.size
     histogram = np.histogram
-    cumsum = np.cumsum
-    cumprod = np.cumprod
+    @staticmethod
+    def cumsum(x: Any, axis: Any = None, dtype: Any = None) -> np.ndarray:
+        return np.cumsum(x, axis=axis, dtype=DTYPES.native(dtype))
+    @staticmethod
+    def cumprod(x: Any, axis: Any = None, dtype: Any = None) -> np.ndarray:
+        return np.cumprod(x, axis=axis, dtype=DTYPES.native(dtype))
     take = np.take
 
     # Reduction - wrappers to handle argument mapping
@@ -205,7 +233,9 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     max = np.max
     min = np.min
     sum = np.sum
-    prod = np.prod
+    @staticmethod
+    def prod(x: Any, axis: Any = None, keepdims: bool = False, dtype: Any = None) -> np.ndarray:
+        return np.prod(x, axis=axis, keepdims=keepdims, dtype=DTYPES.native(dtype))
     std = np.std
     var = np.var
     all = np.all
@@ -234,38 +264,48 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     # Factories
     @staticmethod
     def ones(shape: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
+        dtype = DTYPES.native(dtype, np.float32)
         return np.ones(shape, dtype=dtype)
 
     @staticmethod
     def ones_like(x: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
+        dtype = DTYPES.native(dtype)
         return np.ones_like(x, dtype=dtype)
 
     @staticmethod
     def zeros(shape: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
+        dtype = DTYPES.native(dtype, np.float32)
         return np.zeros(shape, dtype=dtype)
 
     @staticmethod
     def zeros_like(x: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
+        dtype = DTYPES.native(dtype)
         return np.zeros_like(x, dtype=dtype)
 
     @staticmethod
     def empty(shape: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
+        dtype = DTYPES.native(dtype, np.float32)
         return np.empty(shape, dtype=dtype)
 
     @staticmethod
     def empty_like(x: Any, dtype: Any = None, device: Device | str = cpu) -> np.ndarray:
+        dtype = DTYPES.native(dtype)
         return np.empty_like(x, dtype=dtype)
 
     @staticmethod
     def full(
         shape: Any, fill_value: Any, dtype: Any = None, device: Device | str = cpu
     ) -> np.ndarray:
+        dtype = DTYPES.native(dtype)
+        if dtype is None and isinstance(fill_value, float):
+            dtype = np.float32
         return np.full(shape, fill_value, dtype=dtype)
 
     @staticmethod
     def full_like(
         x: Any, fill_value: Any, dtype: Any = None, device: Device | str = cpu
     ) -> np.ndarray:
+        dtype = DTYPES.native(dtype)
         return np.full_like(x, fill_value, dtype=dtype)
 
     @staticmethod
@@ -276,6 +316,7 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         dtype: Any = None,
         device: Device | str = cpu,
     ) -> np.ndarray:
+        dtype = DTYPES.native(dtype, np.float32)
         return np.eye(N, M=M, k=k, dtype=dtype)
 
     @staticmethod
@@ -289,6 +330,7 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         axis: int = 0,
         device: Device | str = cpu,
     ) -> np.ndarray:
+        dtype = DTYPES.native(dtype, np.float32)
         return np.linspace(
             start,
             stop,
@@ -310,6 +352,7 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         axis: int = 0,
         device: Device | str = cpu,
     ) -> np.ndarray:
+        dtype = DTYPES.native(dtype, np.float32)
         return np.logspace(
             start, stop, num=num, endpoint=endpoint, base=base, dtype=dtype, axis=axis
         )
@@ -322,6 +365,9 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         dtype: Any = None,
         device: Device | str = cpu,
     ) -> np.ndarray:
+        dtype = DTYPES.native(dtype)
+        if dtype is None and any(isinstance(v, float) for v in (start, stop, step)):
+            dtype = np.float32
         return np.arange(start, stop=stop, step=step, dtype=dtype)
 
     @staticmethod
@@ -333,6 +379,7 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
         dtype: Any = None,
         axis: int = 0,
     ) -> np.ndarray:
+        dtype = DTYPES.native(dtype, np.float32)
         return np.geomspace(
             start, stop, num=num, endpoint=endpoint, dtype=dtype, axis=axis
         )
@@ -340,11 +387,17 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     # API mismatch wrappers
     @staticmethod
     def view(x: Any, dtype: Any = None) -> np.ndarray:
+        dtype = DTYPES.native(dtype)
         return x.view(dtype=dtype)
 
     @staticmethod
     def slice(x: Any, slice_config: Any) -> np.ndarray:
         return x[slice_config]
+
+    @staticmethod
+    def set_at(x: np.ndarray, index: Any, value: Any) -> np.ndarray:
+        x[index] = value
+        return x
 
     @staticmethod
     def unsqueeze(x: Any, axis: Any = None) -> np.ndarray:
@@ -377,3 +430,56 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
             return x.ravel()
         new_shape = shape[:start_dim] + (-1,) + shape[end_dim + 1 :]
         return x.reshape(new_shape)
+
+    bitwise_left_shift = np.left_shift
+    bitwise_right_shift = np.right_shift
+    exp2 = np.exp2
+    @staticmethod
+    def vander(x: Any, N: int | None = None, increasing: bool = False) -> np.ndarray:
+        return np.vander(x, N, increasing).astype(x.dtype)
+
+    @staticmethod
+    def nancumsum(x: Any, axis: Any = None, dtype: Any = None) -> np.ndarray:
+        return np.nancumsum(x, axis=axis, dtype=DTYPES.native(dtype))
+
+    @staticmethod
+    def nancumprod(x: Any, axis: Any = None, dtype: Any = None) -> np.ndarray:
+        return np.nancumprod(x, axis=axis, dtype=DTYPES.native(dtype))
+
+    @staticmethod
+    def narrow(x: Any, dim: int, start: int, length: int) -> np.ndarray:
+        index = [slice(None)] * x.ndim
+        index[dim] = slice(start, start + length)
+        return x[tuple(index)]
+
+    @staticmethod
+    def unflatten(x: Any, axis: int, sizes: tuple[int, ...]) -> np.ndarray:
+        axis = axis % x.ndim
+        return x.reshape(x.shape[:axis] + tuple(sizes) + x.shape[axis + 1 :])
+
+    @staticmethod
+    def rfftn(x: Any, s: Any = None, dim: Any = None, norm: Any = None) -> np.ndarray:
+        return np.fft.rfftn(x, s=s, axes=dim, norm=norm)
+
+    @staticmethod
+    def irfftn(x: Any, s: Any = None, dim: Any = None, norm: Any = None) -> np.ndarray:
+        return np.fft.irfftn(x, s=s, axes=dim, norm=norm)
+
+    @staticmethod
+    def fftshift(x: Any, dim: Any = None) -> np.ndarray:
+        return np.fft.fftshift(x, axes=dim)
+
+    @staticmethod
+    def ifftshift(x: Any, dim: Any = None) -> np.ndarray:
+        return np.fft.ifftshift(x, axes=dim)
+
+
+def _stacked(outs: list, axis: int) -> Any:
+    """The outputs of the members stacked along `axis`, keeping their
+    structure (a tuple, list or dict of arrays)."""
+    first = outs[0]
+    if isinstance(first, dict):
+        return {k: _stacked([o[k] for o in outs], axis) for k in first}
+    if isinstance(first, (tuple, list)):
+        return type(first)(_stacked([o[i] for o in outs], axis) for i in range(len(first)))
+    return np.stack(outs, axis=axis)
