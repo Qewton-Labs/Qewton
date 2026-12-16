@@ -48,6 +48,8 @@ class Overlay(Layout):
         margin (float): The margin of the drawn position ranges: 0 if
             any plot ends at its domain (e.g. arrows over a heatmap), else
             the largest of its plots.
+        pixels_per_unit (float or None): The largest natural scale of its
+            plots, in pixels per unit; None if none has one.
         title (str or None): Title of the cell.
     """
 
@@ -107,6 +109,11 @@ class Overlay(Layout):
     def margin(self) -> float:
         margins = [plot.margin for plot in self._plots]
         return 0.0 if not margins or min(margins) == 0 else max(margins)
+
+    @property
+    def pixels_per_unit(self) -> float | None:
+        scales = [plot.pixels_per_unit for plot in self._plots if plot.pixels_per_unit]
+        return max(scales, default=None)
 
     @property
     def title(self) -> str | None:

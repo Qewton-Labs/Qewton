@@ -22,8 +22,12 @@ from .plots.result import (
     ArrowResult,
     ParallelCoordinatesResult,
     ParallelDimension,
+)
+from .plots.graph.result import (
     NodeCategory,
     PortLayout,
+    TextLayout,
+    LabelFrame,
     NodeLayout,
     ClusterBox,
     EdgeLayout,
