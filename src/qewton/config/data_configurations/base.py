@@ -246,6 +246,44 @@ class DataConfiguration(Serializable):
                 if dim.size is not None and dim.origin is None:
                     dim.origin = origin
 
+    def bind_shape(self, shape: tuple[int | None, ...], origin: Any = None) -> None:
+        """Make this configuration describe data of `shape`: an ellipsis is bound
+        to the dims the others leave, and every dim takes the size at its place.
+
+        Args:
+            shape: The shape of the data; None for a size that stays unknown, e.g.
+                one that differs between the samples of a list.
+            origin: What the sizes come from, e.g. "the data of u"; errors name
+                it.
+
+        Raises:
+            DataConfigMismatchError: If the number of dims or a size contradicts
+                this configuration, or several ellipses leave open where the dims
+                go.
+        """
+        slots = self._slots()
+        open_slots = [slot for slot in slots if _is_open(slot)]
+        missing = len(shape) - len(slots) + len(open_slots)
+        if missing < 0 or (missing and not open_slots):
+            raise DataConfigMismatchError(
+                f"Data of shape {tuple(shape)} does not fit {self.describe()}."
+            )
+        if missing and len(open_slots) > 1:
+            raise DataConfigMismatchError(
+                f"Data of shape {tuple(shape)} leaves open which ellipsis of "
+                f"{self.describe()} holds which dims."
+            )
+        for _ in range(missing):
+            _open_up(next(slot for slot in self._slots() if _is_open(slot)), True)
+        for axes, dim in self._slots():
+            if _is_open((axes, dim)):
+                bind(axes if dim is None else dim, ())
+        for (_, dim), size in zip(self._slots(), shape):
+            if size is not None:
+                given = AxesDim(int(size))
+                given.origin = origin
+                dim.merge(given)
+
     @classmethod
     def of_value(cls, value: Any) -> DataConfiguration | None:
         """The configuration of a given value, e.g. the default of an

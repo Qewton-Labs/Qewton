@@ -32,7 +32,7 @@ normalization. The weak form moves to its own package later.
 | shape inference (`model/shapes.py` + hooks) | 156 + hooks | **cut**: output dims are declared; a shape that does not fit raises `ShapeError` |
 | monomials | 413 | **becomes the normalized form**, its rules read from operator traits |
 | constraints, Problem, Task, roles, builder | 1009 | **rewrite** smaller: explicit roles, no `TaskBuilder`, no `LearnedMapping` |
-| data layer | 3394 | **replace** by ~500 lines: sample sources (array, list, lazy, files) read for shapes only; layout checks are `DataConfiguration` merges |
+| data layer | 3394 | **replace** by ~1.4k lines (with docstrings): sample sources (array, list, lazy, files) read for shapes only; layouts are `DataConfiguration` readings bound to the shapes |
 | prepare (validation, normalization, signatures) | 670 | **normalization stays**; validation shrinks to shapes (at construction) and coverage (an analysis); signatures go |
 | structure (split, batching, batch axes, coupling graph) | 820 | **keep the ideas** in two analyses; the coupling graph goes |
 | classification | 2422 | **cut for now**; PDE type comes back as an analysis for the fingerprint |
@@ -97,36 +97,62 @@ written.
 ### 3.5 Data (`data/`)
 
 ```python
-B = BatchAxes(None)                          # one batch axis, shared by identity
-Data(values, batch=B, on=Omega)              # canonical layout [B, points of Omega, f]
-Data(values, config=DataConfiguration(B, FeatureAxes(f), GeometryAxes(mesh)))
-Data(Samples.from_files(paths, load), batch=B)
-Data(0.1)                                    # a constant
-Data(sin(pi * x[0]) * sin(pi * x[1]))        # an analytic form in f's inputs
-Data(Interval(mu, 0.1, 1.0), batch=B)        # drawn per instance from a domain
-Data(Rectangle(v, ...), batch=B)             # a vector parameter from a square
+B = BatchAxes(None)                                   # shared by identity
+ArrayData(values, batch=B, on=Omega * I)              # [B, points of x, times, u]
+ArrayData(values, config=DataConfiguration(B, GeometryAxes(times), GeometryAxes(mesh),
+                                           FeatureAxes(u.variable)))
+ArrayData(Samples.from_files(paths, np.load), batch=B, noisy=True)
+ExpressionData(a * sin(Coord(x, 0)))                  # inputs and given functions
+DomainData(Interval(mu, 0.1, 1.0), batch=B)           # one value per instance
 ```
 
-- The function knows its expected layout: `[*batch axes, one GeometryAxes per input
-  coordinate (the set's discrete geometry, else open), FeatureAxes(output)]`, scalars
-  with a trailing axis of 1. Checking merges the given config with it axis by axis,
-  matched by role (so permuted configs work), then binds the sample shapes to the
-  dims (`DataConfiguration.bind_shape` in `qewton.config`). Mismatches raise at task
-  construction.
-- Kinds of data are classes, each checking itself: `ArrayData` over a `Samples`
-  source (stacked tensor, list, lazy sequence, one file per sample; read for shapes
-  only), `ConstantData`, `ExpressionData` (only the function's inputs and other given
-  functions, which pass on their batch axes: `a * sin(pi x)` with a batched `a`),
-  `DomainData` (a `qewton.geometries` geometry over the function's output variable,
-  sampled per instance; constant functions only).
-- `noisy=True` marks measurement noise.
+- Kinds of data are explicit classes, each checking itself against its function
+  (`Data.check`); `Data.of` reads a plain value (an array as `ArrayData`, a number,
+  nested numbers or an expression as `ExpressionData`). A constant is
+  `ExpressionData`. `DomainData` is for constant functions, over their Variable, and
+  needs batch axes.
+- `Samples` (`samples.py`) read the values for their shapes only, without numpy or
+  backends: `StackedSamples` (anything with a `shape`, or nested numbers),
+  `ListSamples` (shapes may differ per sample), `LazySamples` (probed at 16 samples),
+  `FileSamples` (a `load` given). The entries of a list, sequence or files are the
+  samples, so such data starts with a batch axis.
+- `Layout` (`layout.py`): the data is stored as batch axes, one block of positions per
+  input coordinate not fixed by `on` (the points of the set's discrete geometry, else
+  a list of points or a grid; or scattered points of all open coordinates together)
+  and the components, always with axes of their own (`(1,)` for a scalar). Every
+  reading is a `DataConfiguration`; exactly one must fit the shapes in rank and known
+  sizes (else the error names the readings, a missing trailing axis, or the order the
+  sizes fit), and it is bound with `DataConfiguration.bind_shape`. Without a
+  configuration the positions follow the input order; `order_assumed` records when
+  the sizes fit another order as well (as `[B, x, t, u]` and `[B, t, x, u]` with both
+  open). A configuration is matched by role, never by position: a BatchAxes by
+  identity, a GeometryAxes by the coordinates of its geometry (a placeholder only
+  for data in one coordinate; a continuous geometry leaves its sizes open; it must
+  agree with the set's discrete geometry), the FeatureAxes by the output.
+- `Instances` (`instances.py`): data binds the task's copy of each BatchAxes, so the
+  BatchAxes given stay unchanged; data on one BatchAxes must have as many instances
+  (`DataConfigMismatchError` naming both).
 
-### 3.6 Task (`task.py`)
+### 3.6 Task (`problem/task.py`)
 
-`problem.task(unknowns=[u], given={f: ..., nu: ...}, observed={u: Data(...)})`. Every
-function is listed (else `ValueError`); given data may be missing (reported). Batch
-axes are the distinct `BatchAxes` objects of the given data; an unknown varies along
-those of the functions it depends on, and its observations must carry exactly them.
+`problem.task(unknowns=[u], given={f: ..., nu: 0.1, g: None}, observed={u: ...},
+reference={u: ...})`. Every function of the problem is listed once, as unknown or
+given (else `ValueError`); `None` is data that comes later (`missing`). Observations
+(which a solution has to fit) and references (which only evaluate a solution, such
+as an exact solution) are of unknowns; an unknown may have both. Determination
+counts observations, never references, so a forward problem with a reference
+solution stays forward. Data is computed only from given functions, not in a cycle,
+and varies along their batch axes (`batch_axes_of(data)`). `layouts` maps every
+array data to its bound layout; an ArrayData belongs to one function. Which batch
+axes the observations of an unknown must carry follows from its dependencies in
+step 7.
+
+Train / validation / test splits are not part of the task: a split by ratio cuts
+instances (data on one BatchAxes together) in the coupling to `qewton.data`, and a
+separate test set is a second task over the same problem and roles. The coupling to
+`qewton.data` and the graphs (DataSet, DataLoader, PointSampler for collocation
+points and parameter domains) is a layer of its own after this package; this
+package never imports them.
 
 ### 3.7 Analysis (`analysis/`)
 
@@ -140,7 +166,7 @@ first access (`report[Linearity]`) and prints all. A new analysis is a new class
 | `DerivativeOrders` | highest space and time order per unknown; nonlocal terms |
 | `Batching` | batch axes, owners, sizes; where each batched function enters (constraint, region, operator or source, affine or not); which unknowns vary along it |
 | `Coverage` | per unknown: an equation on every subdomain, a condition on every boundary part (if differentiated in space), an initial condition (if differentiated in time); what is missing |
-| `Determination` | from the equations: matching of bulk equations to unknowns (state variables first) plus coverage, giving the unknowns the equations leave open; then from the data: whether observations close them |
+| `Determination` | from the equations: matching of bulk equations to unknowns (state variables first) plus coverage, giving the unknowns the equations leave open; then from the data: whether observations close them (references never count) |
 | `TaskKind` | **direction** FORWARD / INVERSE / DATA_DRIVEN and **batching** SINGLE / PARAMETER_STUDY / OPERATOR_LEARNING, each with its reason |
 | `PdeType` (for the fingerprint) | elliptic / parabolic / hyperbolic / ... per bulk equation |
 

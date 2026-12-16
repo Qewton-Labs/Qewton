@@ -6,9 +6,10 @@ their data, is the task's part.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
+from typing import TYPE_CHECKING
 
 from qewton.config.variables import TimeVariable, Variable
 from qewton.new_equations.expressions import FunctionSymbol
@@ -20,6 +21,9 @@ from qewton.new_equations.geometry import (
     coordinates_text,
 )
 from qewton.new_equations.problem.constraints import Constraint
+
+if TYPE_CHECKING:
+    from qewton.new_equations.problem.task import Task
 
 
 @dataclass(frozen=True)
@@ -153,6 +157,41 @@ class Problem:
                 "use the same TimeVariable everywhere."
             )
         return time
+
+    def task(
+        self,
+        unknowns: Iterable[FunctionSymbol],
+        given: Mapping[FunctionSymbol, object] | None = None,
+        observed: Mapping[FunctionSymbol, object] | None = None,
+        reference: Mapping[FunctionSymbol, object] | None = None,
+    ) -> Task:
+        """The task of finding `unknowns` from what is given for the other functions.
+
+        Args:
+            unknowns: The functions to find.
+            given: Every other function with its data (see `Task`).
+            observed: Observations of unknowns, such as measurements.
+            reference: Reference values of unknowns, which only evaluate a
+                solution.
+
+        Returns:
+            Task: The task.
+
+        Raises:
+            TypeError: For functions or data of the wrong kind.
+            ValueError: For roles or data that do not fit the problem (see `Task`).
+        """
+        # Task depends on Problem, so it is imported where it is used.
+        # pylint: disable-next=import-outside-toplevel
+        from qewton.new_equations.problem.task import Task
+
+        return Task(
+            self,
+            tuple(unknowns),
+            dict(given or {}),
+            dict(observed or {}),
+            dict(reference or {}),
+        )
 
     def partition_of(self, whole: SetNode) -> Partition | None:
         """The partition of `whole`.

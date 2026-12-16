@@ -5,7 +5,8 @@
 - `problem.py`: `Problem`, the constraints together with the declarations about
   their sets;
 - `normalization.py`: `NormalConstraint`, one form for constraints written
-  differently.
+  differently;
+- `task.py`: `Task`, a problem with roles and data.
 """
 
 from qewton.new_equations.problem.constraints import (
@@ -21,6 +22,7 @@ from qewton.new_equations.problem.constraints import (
 )
 from qewton.new_equations.problem.normalization import NormalConstraint
 from qewton.new_equations.problem.problem import Problem
+from qewton.new_equations.problem.task import Task
 
 __all__ = [
     "Complementarity",
@@ -34,4 +36,5 @@ __all__ = [
     "NormalConstraint",
     "Problem",
     "Relation",
+    "Task",
 ]

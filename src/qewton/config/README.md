@@ -29,6 +29,8 @@ part it stands for, the dtypes are merged. `config.resolve()` shows the
 result in place. A contradiction raises `DataConfigMismatchError`, naming
 the ports the conflicting values come from. Graphs merge along their edges
 (see `qewton.graphs`); the static configuration of a port is never changed.
+`config.bind_shape(shape, origin)` makes a configuration describe data of a
+given shape, e.g. stored samples.
 
 ## Relations of nodes
 
