@@ -196,6 +196,18 @@ class Matching:
         """
         return _for_kind(_MERGE, first)(self, first, second)
 
+    def merge_size(self, dim, size: int, origin: Any = None) -> None:
+        """Make `dim` of `size`, e.g. the size of given data; a contradiction
+        names `origin` (e.g. "the data of u") as where `size` comes from.
+
+        Raises:
+            DataConfigMismatchError: If the size of `dim` is another.
+        """
+        given = AxesDim(size)
+        if origin is not None:
+            self._origin[given] = origin
+        self.merge(dim, given)
+
     def merge_configurations(self, first, second) -> None:
         """Make two configurations describe the same data: their dtypes and
         their sequences of axes. Only configurations of this matching are

@@ -35,10 +35,11 @@ class Parallelogram(ContinuousGeometry[TensorType]):
         corner_1: Any | list[float] | tuple[float, float],
         corner_2: Any | list[float] | tuple[float, float],
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         assert variable.dim == 2
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
         self.origin = self._to_vector(origin)
         self.corner_1 = self._to_vector(corner_1)
         self.corner_2 = self._to_vector(corner_2)
@@ -134,6 +135,7 @@ class Parallelogram(ContinuousGeometry[TensorType]):
             variable=self.variable,
             mesh=Mesh(vertices=vertices, cells=triangles, backend=self.backend, device=device),
             discretization_of=self,
+            backend=self.backend,
         )
 
     def _move_data(self, device: Device | str) -> None:

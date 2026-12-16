@@ -35,10 +35,11 @@ class Box(ContinuousGeometry[TensorType]):
         height: float,
         depth: float,
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         assert variable.dim == 3
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
         self.origin = self._to_vector(origin)
         self.width = float(width)
         self.height = float(height)
@@ -181,6 +182,7 @@ class Box(ContinuousGeometry[TensorType]):
             variable=self.variable,
             mesh=Mesh(vertices=vertices, cells=tetrahedra, backend=self.backend, device=device),
             discretization_of=self,
+            backend=self.backend,
         )
 
 

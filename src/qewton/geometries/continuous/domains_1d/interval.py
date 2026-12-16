@@ -31,12 +31,13 @@ class Interval(ContinuousGeometry[TensorType]):
         lower_bound: float,
         upper_bound: float,
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         assert variable.dim == 1
         self.lower_bound = lower_bound
         self.upper_bound = upper_bound
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
 
     def _contains(self, points):
         bigger_then_low = points >= self.lower_bound
@@ -101,7 +102,7 @@ class Interval(ContinuousGeometry[TensorType]):
     @property
     def boundary_right(self) -> IntervalSingleBoundaryPoint:
         """Returns only the right boundary value, useful for the definition
-        of end conditions. 
+        of end conditions.
         """
         return IntervalSingleBoundaryPoint(self, side=self.upper_bound, normal_vec=1)
 

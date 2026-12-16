@@ -1088,7 +1088,10 @@ class Graph(Serializable):
             # Sizes still open are inferred before the nodes are built.
             self._rebuild(refine=True)
         for node in self.sorted_nodes:
-            if isinstance(node, DataProcessingNode) and node.data_source_node not in self.nodes:
+            if (
+                isinstance(node, DataProcessingNode)
+                and node.data_source_node not in self.nodes
+            ):
                 continue
             node.setup(self)
         # A plan made during the setups (e.g. by run_to) may hold inner graphs
@@ -1401,10 +1404,9 @@ class Graph(Serializable):
         self._ensure_plan()
         self._execute(mode, owners=nodes_to_run, discretization=discretization)
 
-    def diagram(self,
-                depth: int = 1,
-                show_port_names: bool = False,
-                show_configs: bool = False) -> GraphPlot:
+    def diagram(
+        self, depth: int = 1, show_port_names: bool = False, show_configs: bool = False
+    ) -> GraphPlot:
         """Build a diagram of this graph's structure.
 
         Args:
@@ -1423,10 +1425,9 @@ class Graph(Serializable):
         """
         from qewton.visualization.plots.graph import GraphPlot
 
-        return GraphPlot(self,
-                         depth=depth,
-                         show_port_names=show_port_names,
-                         show_configs=show_configs)
+        return GraphPlot(
+            self, depth=depth, show_port_names=show_port_names, show_configs=show_configs
+        )
 
     def visualize(
         self,
@@ -1640,9 +1641,15 @@ class Graph(Serializable):
                     data, config = self._narrow_to_variable(
                         data, config, combined_variable
                     )
-                data, config, panel_kwargs = self._with_mask(data, config, value, mask_values)
+                data, config, panel_kwargs = self._with_mask(
+                    data, config, value, mask_values
+                )
                 plots.add(
-                    data, config, plot_type, color_scale=color_scale, **panel_kwargs,
+                    data,
+                    config,
+                    plot_type,
+                    color_scale=color_scale,
+                    **panel_kwargs,
                     **plot_kwargs,
                 )
         plots.check_controls()
@@ -1679,14 +1686,20 @@ class Graph(Serializable):
             )
         variable = config.feature_axes.variables
         axes = tuple(
-            FeatureAxes(variable * mask_variable) if isinstance(axes, FeatureAxes) else axes
+            (
+                FeatureAxes(variable * mask_variable)
+                if isinstance(axes, FeatureAxes)
+                else axes
+            )
             for axes in config.axes
         )
         data = np.concatenate([data, mask_data.astype(data.dtype)], axis=-1)
         value = value if value is not None else variable
-        return data, DataConfiguration(*axes, dtype=config.dtype), {
-            "value": value, "mask": mask_variable
-        }
+        return (
+            data,
+            DataConfiguration(*axes, dtype=config.dtype),
+            {"value": value, "mask": mask_variable},
+        )
 
     @staticmethod
     def _shared_value(variables: list[Variable] | None) -> "Selector | None":
@@ -1783,7 +1796,9 @@ class Graph(Serializable):
                 combined_variable
                 if combined_variable is not None
                 else (
-                    pred_config.feature_axes.variables if pred_config.feature_axes else None
+                    pred_config.feature_axes.variables
+                    if pred_config.feature_axes
+                    else None
                 )
             )
 
@@ -1820,7 +1835,9 @@ class Graph(Serializable):
                     if isinstance(geometry_axes, list)
                     else geometry_axes.geometry
                 )
-                ref_data = self._reference_to_numpy(reference(geometry.coordinates()), port)
+                ref_data = self._reference_to_numpy(
+                    reference(geometry.coordinates()), port
+                )
                 ref_data = ref_data.reshape(*pred_data.shape[:-1], ref_data.shape[-1])
                 ref_config = pred_config
             elif isinstance(reference, Port):
@@ -1833,7 +1850,9 @@ class Graph(Serializable):
                     port, pred_variable, ref_variable
                 )
 
-                run_ports = (port, ref_port, mask) if mask is not None else (port, ref_port)
+                run_ports = (
+                    (port, ref_port, mask) if mask is not None else (port, ref_port)
+                )
                 nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
                 if device is not None:
                     for node in nodes_to_run:
@@ -1925,8 +1944,12 @@ class Graph(Serializable):
             panels = AutoPlots(controls)
 
             def add_panel(data, config, **kwargs):
-                data, config, panel_kwargs = self._with_mask(data, config, value, mask_values)
-                return panels.add(data, config, plot_type, **panel_kwargs, **kwargs, **plot_kwargs)
+                data, config, panel_kwargs = self._with_mask(
+                    data, config, value, mask_values
+                )
+                return panels.add(
+                    data, config, plot_type, **panel_kwargs, **kwargs, **plot_kwargs
+                )
 
             reference_plot = add_panel(ref_data, ref_config, color_scale=color_scale)
             # The reference's scale (None without color) is shared if asked for.
@@ -1947,16 +1970,20 @@ class Graph(Serializable):
                     threshold = 1e-8 * np.max(np.abs(ref_data))
                     with np.errstate(divide="ignore", invalid="ignore"):
                         error_data = diff / ref_data
-                    error_data = np.where(np.abs(ref_data) < threshold, np.nan, error_data)
+                    error_data = np.where(
+                        np.abs(ref_data) < threshold, np.nan, error_data
+                    )
                     error_scale = ColorScale(cmap=cmaps.diverging, symmetric=True)
                 else:
                     raise ValueError(
                         'error must be "signed", "absolute", "relative", or '
                         f"None, got {error!r}."
                     )
-                error_kwargs = {} if reference_plot.color_scale is None else {
-                    "color_scale": error_scale
-                }
+                error_kwargs = (
+                    {}
+                    if reference_plot.color_scale is None
+                    else {"color_scale": error_scale}
+                )
                 add_panel(error_data, ref_config, **error_kwargs)
                 names.append("Error")
 
@@ -2430,6 +2457,31 @@ class TrackingObject:
         from qewton.algorithms.building_blocks.derivatives import MatrixDivergence
 
         return _differential_operator(MatrixDivergence, differentiation)(self, with_respect_to)
+
+    def __le__(self, other):
+        from qewton.algorithms.building_blocks.math import LessEqualNode
+
+        less_equal_node = LessEqualNode()
+        return less_equal_node(self, other)
+
+    def __lt__(self, other):
+        from qewton.algorithms.building_blocks.math import LessNode
+
+        less_node = LessNode()
+        return less_node(self, other)
+
+    def __ge__(self, other):
+        from qewton.algorithms.building_blocks.math import GreaterEqualNode
+
+        greater_equal_node = GreaterEqualNode()
+        return greater_equal_node(self, other)
+
+    def __gt__(self, other):
+        from qewton.algorithms.building_blocks.math import GreaterNode
+
+        greater_node = GreaterNode()
+        return greater_node(self, other)
+
 
 # endregion
 

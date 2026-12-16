@@ -1,4 +1,6 @@
-from .base import Geometry, DiscreteGeometry, BoundaryGeometry, PlaceholderGeometry
+from .base import Geometry, DiscreteGeometry, BoundaryGeometry, PlaceholderGeometry, Structure
+from .markers import Marker
+from .product import ProductGeometry
 
 from .continuous import *
 from .discrete import *

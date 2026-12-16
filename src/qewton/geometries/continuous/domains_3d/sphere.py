@@ -30,10 +30,11 @@ class Sphere(ContinuousGeometry[TensorType]):
         center: TensorType | list[float] | tuple[float, float, float],
         radius: float,
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         assert variable.dim == 3
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
         self.center: TensorType = self.backend.build_tensor(center, dtype=Float32)
         self.radius = self.backend.build_tensor(radius, dtype=Float32)
 
@@ -78,9 +79,7 @@ class Sphere(ContinuousGeometry[TensorType]):
         scaled_n = int(math.ceil((n_points * 6 / math.pi) ** (1.0 / 3.0)))
         if scaled_n < 2:
             return self.sample_random_uniform(n_points, device=device)
-        axis = self.backend.math.linspace(
-            -1.0 * radius, radius, scaled_n, device=device
-        )
+        axis = self.backend.math.linspace(-1.0 * radius, radius, scaled_n, device=device)
         X, Y, Z = self.backend.math.meshgrid(axis, axis, axis, indexing="xy")
         pts = self.backend.math.stack([X.ravel(), Y.ravel(), Z.ravel()], axis=-1)
         inside = self.backend.linalg.norm(pts, order=2, axis=1) <= radius

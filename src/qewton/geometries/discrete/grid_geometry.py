@@ -40,7 +40,9 @@ def _grid_cells(shape: tuple[int, ...]) -> np.ndarray:
                 path.append(corner(offset))
             tetrahedra.append(np.stack(path, axis=1))
         return np.concatenate(tetrahedra)
-    raise NotImplementedError("Cells of grids with more than three axes are not supported.")
+    raise NotImplementedError(
+        "Cells of grids with more than three axes are not supported."
+    )
 
 
 class GridGeometry(DiscreteGeometry[TensorType]):
@@ -84,6 +86,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
         point_filter: TensorType | None = None,
         discretization_of: Geometry | None = None,
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         assert (
@@ -105,6 +108,7 @@ class GridGeometry(DiscreteGeometry[TensorType]):
             dim=variable.dim,
             discretization_points=backend.build_tensor(point_grid),
             backend=backend,
+            name=name,
         )
         self.discretization_points: TensorType = self.discretization_points
         self.discretization_of = discretization_of

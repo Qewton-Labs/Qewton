@@ -24,8 +24,9 @@ class Rectangle(Parallelogram[TensorType]):
         width: float,
         height: float,
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         corner_1 = [origin[0] + width, origin[1]]
         corner_2 = [origin[0], origin[1] + height]
-        super().__init__(variable, origin, corner_1, corner_2, backend=backend)
+        super().__init__(variable, origin, corner_1, corner_2, backend=backend, name=name)

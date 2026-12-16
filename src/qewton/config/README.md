@@ -35,10 +35,12 @@ finds, e.g. for one graph:
   merged;
 - `config.resolve()` gives the configuration as known so far: every object
   replaced by the representative of its group, equal axes as one object.
+- `config.bind_shape(shape, origin)` makes a configuration describe data of
+  a given shape, e.g. stored samples.
 
 Configurations of a matching are `DynamicDataConfiguration`s (a
 `DataConfiguration` with its `matching`): only they have `merge`,
-`merge_dim`, `resolve` and the shape operations, and the results of those
+`merge_dim`, `bind_shape`, `resolve` and the shape operations, and the results of those
 belong to the same matching. A contradiction raises
 `DataConfigMismatchError`, naming the ports the conflicting values come
 from. Graphs match along their edges (see `qewton.graphs`).

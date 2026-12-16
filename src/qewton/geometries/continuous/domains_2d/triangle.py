@@ -35,10 +35,11 @@ class Triangle(ContinuousGeometry[TensorType]):
         corner_1: TensorType | list[float] | tuple[float, float],
         corner_2: TensorType | list[float] | tuple[float, float],
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         assert variable.dim == 2
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
         self.origin = self._to_vector(origin)
         self.corner_1 = self._to_vector(corner_1)
         self.corner_2 = self._to_vector(corner_2)
@@ -295,9 +296,7 @@ class TriangleBoundary(ContinuousBoundaryGeometry):
         mids = [0.5 * (a + b) for a, b in edges]
         edge_vecs = [b - a for a, b in edges]
         # normals (perp) and ensure outward by checking centroid
-        centroid = (
-            origin + corner_1 + corner_2
-        ) / 3.0
+        centroid = (origin + corner_1 + corner_2) / 3.0
         normals = []
         for vec, mid in zip(edge_vecs, mids):
             n = self.backend.build_tensor([vec[1], -vec[0]])

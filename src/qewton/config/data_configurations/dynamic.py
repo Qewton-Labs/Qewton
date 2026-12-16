@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from qewton.config.axes import (
     AddedDim,
@@ -75,6 +75,43 @@ class DynamicDataConfiguration(DataConfiguration):
 
     def belongs_to(self, matching) -> bool:
         return matching is self.matching
+
+    def bind_shape(self, shape: tuple[int | None, ...], origin: Any = None) -> None:
+        """Make this configuration describe data of `shape`: an ellipsis is bound
+        to the dims the others leave, and every dim takes the size at its place.
+
+        Args:
+            shape: The shape of the data; None for a size that stays unknown, e.g.
+                one that differs between the samples of a list.
+            origin: What the sizes come from, e.g. "the data of u"; errors name
+                it.
+
+        Raises:
+            DataConfigMismatchError: If the number of dims or a size contradicts
+                this configuration, or several ellipses leave open where the dims
+                go.
+        """
+        slots = self._slots()
+        open_slots = [slot for slot in slots if _is_open(slot)]
+        missing = len(shape) - len(slots) + len(open_slots)
+        if missing < 0 or (missing and not open_slots):
+            raise DataConfigMismatchError(
+                f"Data of shape {tuple(shape)} does not fit {self.describe()}."
+            )
+        if missing and len(open_slots) > 1:
+            raise DataConfigMismatchError(
+                f"Data of shape {tuple(shape)} leaves open which ellipsis of "
+                f"{self.describe()} holds which dims."
+            )
+        for _ in range(missing):
+            axes, dim = next(slot for slot in self._slots() if _is_open(slot))
+            self.matching.open_up(axes if dim is None else dim, True)
+        for axes, dim in self._slots():
+            if _is_open((axes, dim)):
+                self.matching.bind(axes if dim is None else dim, ())
+        for (_, dim), size in zip(self._slots(), shape):
+            if size is not None:
+                self.matching.merge_size(dim, int(size), origin)
 
 
     # region: Shape operations

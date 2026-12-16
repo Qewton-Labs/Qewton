@@ -256,9 +256,11 @@ class DataConfiguration(Serializable):
         """
         parts = []
         for axes in self.axes:
-            sizes = ", ".join(str(d.size) for d in axes.shape) if not isinstance(
-                axes, EllipsisAxes
-            ) else "..."
+            sizes = (
+                ", ".join(str(d.size) for d in axes.shape)
+                if not isinstance(axes, EllipsisAxes)
+                else "..."
+            )
             if isinstance(axes, FeatureAxes):
                 variable = axes.variables
                 names = (
@@ -266,7 +268,9 @@ class DataConfiguration(Serializable):
                     if variable is not None and not variable.is_empty
                     else None
                 )
-                parts.append(f"the features {names}" if names else f"unnamed features ({sizes})")
+                parts.append(
+                    f"the features {names}" if names else f"unnamed features ({sizes})"
+                )
             elif isinstance(axes, GeometryAxes):
                 variable = axes.geometry.variable
                 named = variable is not None and not variable.is_empty and variable.name
@@ -276,7 +280,9 @@ class DataConfiguration(Serializable):
                     else f"a geometry without a Variable ({sizes})"
                 )
             else:
-                parts.append(f"{type(axes).__name__.removesuffix('Axes').lower()} axes ({sizes})")
+                parts.append(
+                    f"{type(axes).__name__.removesuffix('Axes').lower()} axes ({sizes})"
+                )
         return ", ".join(parts)
 
     def get_variable_slice(self, variable: Variable) -> tuple:
@@ -406,7 +412,9 @@ class DataConfiguration(Serializable):
             self.dtype = self.element_dtype = None
             return
         self.dtype = loaded_dtype(serializer.id_to_obj[data_config["dtype"]])
-        self.element_dtype = loaded_dtype(serializer.id_to_obj[data_config["element_dtype"]])
+        self.element_dtype = loaded_dtype(
+            serializer.id_to_obj[data_config["element_dtype"]]
+        )
 
     def ready_to_load(self, serializer: Deserializer, data_config: dict) -> bool:
         keys = ("axes",) if serializer.version < 2 else ("axes", "dtype", "element_dtype")

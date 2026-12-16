@@ -1,4 +1,6 @@
-from qewton.config.variables import Variable
+import pytest
+
+from qewton.config.variables import TimeVariable, Variable
 
 
 class TestLeafNames:
@@ -43,7 +45,12 @@ class TestQuantity:
 
 class TestGetSlice:
     def test_a_vector_is_found_in_a_product_of_several_variables(self):
-        u, p, v, r = Variable("u", 1), Variable("p", 1), Variable("v", 2), Variable("r", 2)
+        u, p, v, r = (
+            Variable("u", 1),
+            Variable("p", 1),
+            Variable("v", 2),
+            Variable("r", 2),
+        )
         assert (u * p * v * r).get_slice(v) == slice(2, 4)
 
     def test_a_leaf_is_found_at_any_depth(self):
@@ -319,3 +326,73 @@ class TestName:
 
     def test_a_composite_is_named_after_its_parts(self):
         assert (Variable("x", 1) * Variable("t", 1)).name == "(x, t)"
+
+
+class TestStructure:
+    """is_composite, quantities and quantity: what a variable is made of."""
+
+    def test_own_components_do_not_make_a_variable_composite(self):
+        x = Variable("x", dim=2)
+        assert [c.name for c in x.children] == ["x_1", "x_2"]
+        assert not x.is_composite
+        assert not Variable("t", dim=1).is_composite
+
+    def test_a_product_is_composite_and_lists_its_quantities_in_order(self):
+        x, t, s = Variable("x", dim=2), Variable("t", dim=1), Variable("s", dim=1)
+        assert (x * t).is_composite
+        assert (x * t).quantities == [x, t]
+        assert (x * (t * s)).quantities == [x, t, s]
+        assert x.quantities == [x]
+
+    def test_a_component_is_its_own_quantity_and_part_of_its_variable(self):
+        x = Variable("x", dim=2)
+        assert x[0].quantities == [x[0]]
+        assert x[0].quantity is x and x[1].quantity is x
+        assert x.quantity is x
+
+    def test_a_product_leaves_its_parts_unchanged(self):
+        a, b = Variable("a", dim=1), Variable("b", dim=1)
+        a * b
+        assert a.parent is None
+        assert a.quantity is a
+
+
+class TestValues:
+    def test_the_shape_of_one_value_has_no_axis_for_a_scalar(self):
+        assert Variable("u", dim=1).value_shape == ()
+        assert Variable("v", dim=3).value_shape == (3,)
+        assert Variable("A", dim=(2, 2)).value_shape == (2, 2)
+        assert Variable("w").value_shape is None
+
+    def test_a_value_is_read_as_floats_in_its_shape(self):
+        assert Variable("t", dim=1).value_of(1) == 1.0
+        assert Variable("x", dim=2).value_of([1, 0]) == (1.0, 0.0)
+        assert Variable("A", dim=(2, 2)).value_of([[1, 0], [0, 1]]) == (
+            (1.0, 0.0),
+            (0.0, 1.0),
+        )
+
+    @pytest.mark.parametrize(
+        "variable, value",
+        [
+            (Variable("x", dim=2), 1.0),
+            (Variable("t", dim=1), (1.0,)),
+            (Variable("A", dim=(2, 2)), [[1, 0], [0]]),
+            (Variable("w"), 1.0),
+        ],
+    )
+    def test_a_value_of_another_shape_is_refused(self, variable, value):
+        with pytest.raises(ValueError):
+            variable.value_of(value)
+
+    @pytest.mark.parametrize("value", [True, "1", None])
+    def test_a_value_is_made_of_numbers(self, value):
+        with pytest.raises(TypeError):
+            Variable("t", dim=1).value_of(value)
+
+
+class TestTimeVariable:
+    def test_time_is_a_one_dimensional_variable_named_t(self):
+        t = TimeVariable()
+        assert (t.name, t.dim) == ("t", 1)
+        assert TimeVariable("tau").name == "tau"

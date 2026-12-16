@@ -27,6 +27,14 @@ class Axes(Serializable):
     kind_known = False
     #: HyperParameters bound to this object; axes have none of their own.
     parameters: tuple = ()
+    #: What axes of this kind hold, as messages name it; "?" for an unknown kind.
+    kind_label = "?"
+
+    @property
+    def label(self) -> str:
+        """What these axes hold, as messages name it: "batch", the name of the
+        coordinate of a geometry, "components"; "?" where it is not known."""
+        return self.kind_label
 
     @property
     def is_open(self) -> bool:
@@ -167,6 +175,7 @@ class Axes(Serializable):
         """
         return f"{self.__class__.__name__}([{', '.join(str(s) for s in self.shape)}])"
 
+
 class BatchAxes(Axes):
     """
     Represents batch-specific axes, inheriting from `Axes`.
@@ -176,6 +185,7 @@ class BatchAxes(Axes):
     """
 
     kind_known = True
+    kind_label = "batch"
 
 
 class GeometryAxes(Axes):
@@ -238,6 +248,13 @@ class GeometryAxes(Axes):
     @property
     def variables(self):
         return self.geometry.variable
+
+    @property
+    def label(self) -> str:
+        """The name of the coordinate of the geometry; "?" without one."""
+        if self._is_placeholder():
+            return self.kind_label
+        return str(self._geometry.variable.name)
 
     def _is_placeholder(self) -> bool:
         """Whether the geometry only stands in for a shape (it has no
@@ -334,6 +351,7 @@ class FeatureAxes(Axes):
     """
 
     kind_known = True
+    kind_label = "components"
 
     def __init__(
         self,
@@ -395,6 +413,7 @@ class FeatureAxes(Axes):
         """
         return self.variables.get_slice(variable)
 
+
 class EllipsisAxes(Axes):
     """
     Represents an ellipsis in axes, indicating a flexible number of dimensions.
@@ -404,6 +423,7 @@ class EllipsisAxes(Axes):
     """
 
     is_ellipsis = True
+    kind_label = "..."
 
     @property
     def is_open(self) -> bool:
@@ -702,6 +722,7 @@ class AddedDim(OperationDim):
         return []
 
 
+
 class SubDim(OperationDim):
     """A dimension whose size is the difference of two other dimensions."""
 
@@ -715,6 +736,7 @@ class SubDim(OperationDim):
         if second is not None and first is None:
             return [(self.dim_1, size + second)]
         return []
+
 
 
 class ProductDim(OperationDim):
@@ -735,6 +757,7 @@ class ProductDim(OperationDim):
         return [(unknown, size // known_size)]
 
 
+
 class DivideDim(OperationDim):
     """A dimension whose size is the first of two dimensions divided by the
     second, rounded down."""
@@ -743,11 +766,13 @@ class DivideDim(OperationDim):
         return first // second
 
 
+
 class MinimumDim(OperationDim):
     """A dimension whose size is the minimum of two other dimensions."""
 
     def _combine(self, first: int, second: int) -> int:
         return min(first, second)
+
 
 
 class SequenceProductDim(OperationDim):
@@ -824,7 +849,9 @@ class BroadcastDim(OperationDim):
         sizes = (sizes.size(self.dim_1), sizes.size(self.dim_2))
         beyond_one = {size for size in sizes if size not in (None, 1)}
         if len(beyond_one) > 1:
-            raise DataConfigMismatchError(f"Sizes {sizes[0]} and {sizes[1]} do not broadcast.")
+            raise DataConfigMismatchError(
+                f"Sizes {sizes[0]} and {sizes[1]} do not broadcast."
+            )
         if beyond_one:
             return beyond_one.pop()
         return 1 if sizes == (1, 1) else None

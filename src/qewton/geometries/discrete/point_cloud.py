@@ -28,6 +28,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
         discretization_points: TensorType,
         discretization_of: Geometry | None = None,
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         super().__init__(
@@ -41,6 +42,7 @@ class PointCloud(DiscreteGeometry[TensorType]):
             dim=variable.dim,
             discretization_points=backend.build_tensor(discretization_points),
             backend=backend,
+            name=name,
         )
         self.discretization_of = discretization_of
 

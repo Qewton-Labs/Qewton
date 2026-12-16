@@ -17,6 +17,7 @@ from .callbacks.training_callbacks import (
 from .callbacks.progressbar_callback import ProgressBarCallback
 from .callbacks.log_callback import CSVLogger, LogCallback, TensorboardLogger
 from .callbacks.stoper_callback import NaNStoppingCallback
+from .callbacks.save_callback import SaveBestModelCallback
 
 from .optimizers.optimizers import Optimizer, Adam, SGD, LBFGS
 from .optimizers.schedulers import LR_Scheduler, StepLR, ExponentialLR, CosineAnnealingLR

@@ -56,6 +56,13 @@ from .math import (
     Norm,
     Dot,
     Transpose,
+    LessNode,
+    LessEqualNode,
+    GreaterNode,
+    GreaterEqualNode,
+    EqualNode,
+    NotEqualNode,
+    Clip,
 )
 
 from .array_operations import (

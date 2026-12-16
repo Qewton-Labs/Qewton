@@ -1,0 +1,19 @@
+"""Fingerprints of tasks and the approaches recommended for them.
+
+    from qewton.fingerprint import Fingerprint, recommend
+
+    fingerprint = Fingerprint.of(task)    # named, typed features, stored as JSON
+    print(recommend(task))                # every approach, ranked, with its reasons
+
+    # Measure the values of the data too, on 100 samples by default:
+    print(recommend(task, analysis=DataAnalysis(samples=200)))
+
+See README.md for how to add features and approaches.
+"""
+
+from qewton.fingerprint import approaches, features, measures
+from qewton.fingerprint.approaches import *  # noqa: F401,F403  # pylint: disable=wildcard-import,unused-wildcard-import
+from qewton.fingerprint.features import *  # noqa: F401,F403  # pylint: disable=wildcard-import,unused-wildcard-import
+from qewton.fingerprint.measures import *  # noqa: F401,F403  # pylint: disable=wildcard-import,unused-wildcard-import
+
+__all__ = list(approaches.__all__) + list(features.__all__) + list(measures.__all__)

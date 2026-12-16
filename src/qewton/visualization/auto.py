@@ -162,9 +162,7 @@ def auto_plot(
     )
     kind, value = _kind(drawn, quantities, selector)
     if kind is not Kind.VALUES:
-        controls += [
-            default_control(_reference(axes, data_config)) for axes in leftover
-        ]
+        controls += [default_control(_reference(axes, data_config)) for axes in leftover]
     # The plot splits the source data by its controls itself, so what the
     # geometry knows beyond its factors (e.g. its point filter) is kept;
     # the drawn domain is bound by its Variable where it names it.
@@ -174,9 +172,7 @@ def auto_plot(
     ):
         data, data_config = source
 
-    choices = [
-        c for c in CHOICES[kind] if plot_type is None or c.plot_type is plot_type
-    ]
+    choices = [c for c in CHOICES[kind] if plot_type is None or c.plot_type is plot_type]
     domain = drawable_geometry([drawn]) if drawn is not None else None
     scales = {"color_scale": color_scale, "vector_scale": vector_scale}
     scales = {name: scale for name, scale in scales.items() if scale is not None}

@@ -30,13 +30,15 @@ load a file saved with it.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Iterator
+import logging
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
 from qewton.backends.base import Backend, ComputingBackend
 from qewton.backends.precision import Float32Precision
 
+_LOG = logging.getLogger(__name__)
 _default: type[Backend] = Backend
 _in_context: ContextVar[type[Backend] | None] = ContextVar("backend_in_use", default=None)
 
@@ -169,6 +171,27 @@ def resolve_backend(value: Any) -> type[ComputingBackend]:
     if backend is None:
         raise ValueError(f"No known backend recognizes tensors of type {type(value).__name__!r}.")
     return backend
+
+
+def common_backend(
+    backends: Iterable[type[ComputingBackend]] = (),
+) -> type[ComputingBackend]:
+    """The one backend all of `backends` are; NumPyBackend, the backend of plain
+    numbers and of data spread over several backends, if there are none or several.
+    Several backends are logged as a warning, as their data is converted."""
+    from qewton.backends.numpy.base import NumPyBackend  # imported late: it registers itself here
+
+    found = set(backends)
+    if len(found) == 1:
+        return found.pop()
+    if found:
+        names = ", ".join(sorted(backend.__name__ for backend in found))
+        _LOG.warning(
+            "The data uses several backends (%s); it is computed with %s.",
+            names,
+            NumPyBackend.__name__,
+        )
+    return NumPyBackend
 
 
 def set_float32_precision(precision: Float32Precision) -> None:

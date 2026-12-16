@@ -1,0 +1,198 @@
+"""`DependencyAnalysis`: which bulk equations determine which unknowns, and what each
+unknown depends on."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+
+from qewton.new_equations.analysis.kinds import ConstraintKind, KindAnalysis
+from qewton.new_equations.analysis.normal_forms import NormalizationAnalysis
+from qewton.new_equations.analysis.orders import OrdersAnalysis
+from qewton.new_equations.analysis.report import Analysis, Report, numbers_text
+from qewton.new_equations.expressions import FunctionSymbol
+from qewton.new_equations.problem import NormalConstraint
+
+Slot = tuple[FunctionSymbol, int]  # a component of an unknown
+Row = tuple[int, int]  # a component of a bulk equation, by the index of the equation
+
+
+class DependencyAnalysis(Analysis):
+    """Which bulk equations determine which unknowns, and what every unknown depends
+    on.
+
+    The bulk equations are matched to the unknowns they contain, component by
+    component: an equation with n components determines n components of unknowns.
+    Among the unknowns of an equation, the one differentiated to the highest order
+    is preferred, so the heat equation determines u rather than an unknown
+    coefficient of it. An unknown depends on every function of the equations that
+    determine it and of the other constraints it occurs in (conditions, and bulk
+    equations that determine no unknown), and on everything these depend on.
+
+    Attributes:
+        functions (tuple of tuple of FunctionSymbol): One per constraint, in order:
+            the functions of its normal form.
+        determined_by (dict): Each unknown with the indices of the bulk equations
+            that determine a component of it.
+        open (tuple of FunctionSymbol): The unknowns with a component no equation
+            determines, such as an unknown coefficient.
+        depends_on (dict): Each unknown with the functions it depends on, unknown
+            and given, in the order of the problem.
+        blocks (tuple of tuple of FunctionSymbol): The unknowns grouped into those
+            that depend on each other, each block after those it depends on.
+    """
+
+    title = "dependencies"
+
+    def __init__(self, report: Report):
+        super().__init__(report)
+        unknowns = self.task.unknowns
+        forms = report[NormalizationAnalysis].forms
+        self.functions = tuple(_functions(form) for form in forms)
+        matched = _match(self._candidates(report), self._rows(report, forms))
+        self.determined_by = {
+            u: tuple(sorted({i for (w, _), (i, _) in matched.items() if w is u}))
+            for u in unknowns
+        }
+        self.open = tuple(
+            u for u in unknowns if any((u, k) not in matched for k in range(_size(u)))
+        )
+        reached = _reached(self._direct(matched))
+        order = self.task.problem.symbols()
+        self.depends_on = {
+            u: tuple(f for f in order if f in reached[u] and f is not u) for u in unknowns
+        }
+        self.blocks = _blocks(unknowns, reached)
+
+    def _candidates(self, report: Report) -> dict[int, list[FunctionSymbol]]:
+        # The unknowns of each bulk equation, those of highest derivative order first.
+        orders = report[OrdersAnalysis].orders
+        return {
+            i: sorted(
+                (f for f in self.functions[i] if f in self.task.unknowns),
+                key=lambda f, i=i: -orders[i][f].order,
+            )
+            for i in report[KindAnalysis].of_kind(ConstraintKind.BULK)
+        }
+
+    @staticmethod
+    def _rows(report: Report, forms: Sequence[NormalConstraint]) -> dict[int, int]:
+        # The number of components of each bulk equation.
+        return {
+            i: _components(forms[i])
+            for i in report[KindAnalysis].of_kind(ConstraintKind.BULK)
+        }
+
+    def _direct(self, matched: Mapping[Slot, Row]) -> dict[FunctionSymbol, set]:
+        # The functions each unknown depends on directly.
+        direct: dict[FunctionSymbol, set] = {u: set() for u in self.task.unknowns}
+        for index, functions in enumerate(self.functions):
+            determined = {u for (u, _), (i, _) in matched.items() if i == index}
+            for unknown in determined or (f for f in functions if f in direct):
+                direct[unknown].update(functions)
+        return direct
+
+    def __str__(self) -> str:
+        lines = []
+        for unknown in self.task.unknowns:
+            line = f"{unknown}: {self._source_text(unknown)}"
+            if self.depends_on[unknown]:
+                names = ", ".join(str(f) for f in self.depends_on[unknown])
+                line += f"; depends on {names}"
+            lines.append(line)
+        if len(self.task.unknowns) > 1:
+            blocks = (", ".join(str(u) for u in block) for block in self.blocks)
+            lines.append(f"blocks: {' | '.join(blocks)}")
+        return "\n".join(lines)
+
+    def _source_text(self, unknown: FunctionSymbol) -> str:
+        # The equations that determine an unknown, e.g. "equation 1, partly open".
+        indices = self.determined_by[unknown]
+        if not indices:
+            return "open"
+        noun = "equation" if len(indices) == 1 else "equations"
+        text = f"{noun} {numbers_text(indices)}"
+        return f"{text}, partly open" if unknown in self.open else text
+
+
+def _functions(form: NormalConstraint) -> tuple[FunctionSymbol, ...]:
+    # The functions of a constraint in normal form, in order of appearance.
+    return tuple(dict.fromkeys(s for term in form.terms for s in term.expr.symbols()))
+
+
+def _components(form: NormalConstraint) -> int:
+    # The number of components of a constraint: those of a side that is no number.
+    shapes = (side.shape for side in form.origin.sides if side.number is None)
+    return math.prod(next(shapes, ()))
+
+
+def _size(unknown: FunctionSymbol) -> int:
+    # The number of components of an unknown.
+    return math.prod(unknown.shape)
+
+
+def _match(
+    candidates: Mapping[int, Sequence[FunctionSymbol]], rows: Mapping[int, int]
+) -> dict[Slot, Row]:
+    # A matching of as many components of the equations to components of their
+    # unknowns as possible, by augmenting paths; a free component of the first
+    # candidate is taken first.
+    taken: dict[Slot, Row] = {}
+
+    def slots(row: Row) -> list[Slot]:
+        return [(u, k) for u in candidates[row[0]] for k in range(_size(u))]
+
+    def place(row: Row, seen: set[Slot]) -> bool:
+        free = next((slot for slot in slots(row) if slot not in taken), None)
+        if free is not None:
+            taken[free] = row
+            return True
+        for slot in slots(row):
+            if slot not in seen:
+                seen.add(slot)
+                if place(taken[slot], seen):
+                    taken[slot] = row
+                    return True
+        return False
+
+    for index, count in rows.items():
+        for component in range(count):
+            place((index, component), set())
+    return taken
+
+
+def _reached(direct: Mapping[FunctionSymbol, set]) -> dict[FunctionSymbol, set]:
+    # Everything each unknown depends on, directly or through other unknowns.
+    reached = {}
+    for unknown in direct:
+        found: set = set()
+        pending = [unknown]
+        while pending:
+            for function in direct[pending.pop()] - found:
+                found.add(function)
+                if function in direct:
+                    pending.append(function)
+        reached[unknown] = found
+    return reached
+
+
+def _blocks(
+    unknowns: Sequence[FunctionSymbol], reached: Mapping[FunctionSymbol, set]
+) -> tuple[tuple[FunctionSymbol, ...], ...]:
+    # The unknowns that depend on each other, a block after those it depends on.
+    blocks: list[tuple[FunctionSymbol, ...]] = []
+    for unknown in unknowns:
+        if not any(unknown in block for block in blocks):
+            blocks.append(
+                tuple(
+                    v
+                    for v in unknowns
+                    if v is unknown or (v in reached[unknown] and unknown in reached[v])
+                )
+            )
+
+    def upstream(block: tuple[FunctionSymbol, ...]) -> int:
+        # How many unknowns the block depends on, itself included.
+        return len({f for f in reached[block[0]] if f in reached} | set(block))
+
+    return tuple(sorted(blocks, key=upstream))

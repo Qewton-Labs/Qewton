@@ -7,6 +7,7 @@ import numpy as np
 from qewton.config.variables import Variable
 from qewton.geometries.base import Geometry, DiscreteGeometry, BoundaryGeometry, Structure
 from qewton.geometries.discrete.mesh import Mesh
+from qewton.geometries.markers import Marker
 from qewton.backends.base import TensorType, ComputingBackend
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Bool, Int32
@@ -31,6 +32,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         mesh: Mesh,
         discretization_of: Geometry | None = None,
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         assert (
@@ -42,6 +44,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
             shape=(mesh.vertices.shape[0],),
             discretization_points=mesh.vertices,
             backend=backend,
+            name=name,
         )
         if discretization_of is not None:
             self.discretization_of = discretization_of
@@ -99,8 +102,7 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
 
     @property
     def topological_dim(self) -> int:
-        # A simplex with k vertices has dimension k - 1.
-        return self.mesh.cells.shape[1] - 1
+        return self.mesh.topological_dim
 
     @property
     def cells(self) -> np.ndarray:
@@ -119,8 +121,20 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         cell_volumes = self.mesh.compute_cell_volumes()
         return self.backend.math.sum(cell_volumes)
 
-    def get_marker(self, marker):
-        return self.get_submesh(marker=marker)
+    def get_region(self, name):
+        return self.get_submesh(marker=name)
+
+    def subdomain_markers(self) -> tuple[Marker, ...]:
+        return self.mesh.subdomain_markers()
+
+    def boundary_markers(self) -> tuple[Marker, ...]:
+        return self.mesh.boundary_markers()
+
+    def covers_cells(self, ids: set[int]) -> bool:
+        return self.mesh.covers_cells(ids)
+
+    def covers_boundary(self, ids: set[int]) -> bool:
+        return self.mesh.covers_boundary(ids)
 
     def mesh_info(self):
         """Print out some general information about the mesh."""

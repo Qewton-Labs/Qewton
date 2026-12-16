@@ -36,10 +36,11 @@ class Cylinder(ContinuousGeometry[TensorType]):
         radius: float,
         height: float,
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
         assert variable.dim == 3
-        super().__init__(variable=variable, backend=backend)
+        super().__init__(variable=variable, backend=backend, name=name)
         self.center: TensorType = self.backend.build_tensor(center, dtype=Float32)
         self.radius = self.backend.build_tensor(radius, dtype=Float32)
         self.height = self.backend.build_tensor(height, dtype=Float32)
@@ -197,6 +198,7 @@ class Cylinder(ContinuousGeometry[TensorType]):
             variable=self.variable,
             mesh=Mesh(vertices=all_vertices, cells=tetrahedra, backend=self.backend, device=device),
             discretization_of=self,
+            backend=self.backend,
         )
 
     def ordering_vertices(self, vertices, a_original, b_original, c_original):
@@ -415,14 +417,8 @@ class CylinderBoundary(ContinuousBoundaryGeometry[TensorType]):
         phi_flat = phi_grid.flatten()[:n_points]
         z_flat = z_grid.flatten()[:n_points]
 
-        x = (
-            radius * self.backend.math.cos(phi_flat)
-            + center[0]
-        ).reshape(-1, 1)
-        y = (
-            radius * self.backend.math.sin(phi_flat)
-            + center[1]
-        ).reshape(-1, 1)
+        x = (radius * self.backend.math.cos(phi_flat) + center[0]).reshape(-1, 1)
+        y = (radius * self.backend.math.sin(phi_flat) + center[1]).reshape(-1, 1)
         z = self.backend.math.unsqueeze(z_flat, axis=-1)
 
         points = self.backend.math.concatenate([x, y, z], axis=-1)

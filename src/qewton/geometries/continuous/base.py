@@ -23,9 +23,10 @@ class ContinuousGeometry(Geometry[TensorType]):
         variable: Variable,
         shape: tuple[int | None, ...] | EllipsisType = ...,
         backend: type[ComputingBackend[TensorType]] | None = None,
+        name: str | None = None,
     ):
         backend = backend_or_in_use(backend)
-        super().__init__(variable, dim=variable.dim, shape=shape, backend=backend)
+        super().__init__(variable, dim=variable.dim, shape=shape, backend=backend, name=name)
 
     def create_boundary(self):
         return ContinuousBoundaryGeometry(self)
