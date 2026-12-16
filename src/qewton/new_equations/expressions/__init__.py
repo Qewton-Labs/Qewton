@@ -8,6 +8,8 @@
 - `apply.py`: `Apply`, an operator applied to its operands;
 - `wrappers.py`: restriction, integral, mean, jump, shift and component of an
   expression;
+- `terms.py`: `TermSum`, an expression as a sum of terms in one form however it is
+  written;
 - `linearity.py`, `derivatives.py`: how an expression depends on functions, and how
   often they are differentiated;
 - `notation.py`: precedence and numbers in the text of expressions;
@@ -52,6 +54,7 @@ from qewton.new_equations.expressions.operators import (
     tr,
     transpose,
 )
+from qewton.new_equations.expressions.terms import Term, TermSum
 from qewton.new_equations.expressions.wrappers import (
     Index,
     Integral,
@@ -90,6 +93,8 @@ __all__ = [
     "ShapeError",
     "Shift",
     "Tangent",
+    "Term",
+    "TermSum",
     "Wrapper",
     "as_expr",
     "cos",

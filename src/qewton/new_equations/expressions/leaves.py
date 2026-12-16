@@ -179,7 +179,6 @@ class Const(Leaf):
 
     Attributes:
         value (float or tuple): The value, as nested tuples of floats.
-        is_zero (bool): Whether every entry is zero.
 
     Raises:
         TypeError: For a value that is not made of numbers.

@@ -79,6 +79,13 @@ class Restrict(Wrapper):
     def _free_coordinates(self) -> frozenset[Variable]:
         return self.expr.free_coordinates - self.on.sliced_coordinates
 
+    @property
+    def acts_along(self) -> frozenset[Variable]:
+        return frozenset(self.on.coordinates)
+
+    def within(self, where: SetNode) -> Expr:
+        return self.expr if where.lies_in(self.on) else self
+
     def __str__(self) -> str:
         return f"{self.expr.operand_text(Precedence.ATOM)}|_{{{self.on}}}"
 
@@ -106,6 +113,13 @@ class Integral(Wrapper):
         return self.expr.free_coordinates - set(self.over.coordinates)
 
     @property
+    def acts_along(self) -> frozenset[Variable]:
+        return frozenset(self.over.coordinates)
+
+    def of_constant(self) -> Expr | float:
+        return Integral(1, self.over)
+
+    @property
     def precedence(self) -> Precedence:
         return Precedence.PREFIX
 
@@ -117,6 +131,9 @@ class Integral(Wrapper):
 class Mean(Integral):
     """The average of `expr` over the set `over`: its integral divided by the
     integral of 1."""
+
+    def of_constant(self) -> Expr | float:
+        return 1.0
 
     def expanded(self) -> Expr:
         return Integral(self.expr, self.over) / Integral(1, self.over)
@@ -217,6 +234,10 @@ class Shift(Wrapper):
                 f"{{{coordinates_text(found)}}} only."
             )
         return found
+
+    @property
+    def acts_along(self) -> frozenset[Variable]:
+        return frozenset({self.axis.quantity})
 
     def linearity(self, functions: Collection[FunctionSymbol]) -> Linearity:
         if self.offset.linearity(functions).involved:

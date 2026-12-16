@@ -130,6 +130,21 @@ class SetNode(ABC):
         """
         return self == other
 
+    def lies_in(self, other: SetNode) -> bool:
+        """Whether every point of this set lies in `other`, which may live in fewer
+        coordinates: a subset of it, or a product with a factor that is one, as
+        Gamma_D × I lies in Gamma_D.
+
+        Args:
+            other: The possibly larger set.
+
+        Returns:
+            bool: True if it lies inside; False if that does not follow.
+        """
+        return self.is_subset_of(other) or any(
+            f.is_subset_of(other) for f in self.factors
+        )
+
     def is_domain_of(self, coordinate: Variable) -> bool:
         """Whether this set is a domain of the coordinate `coordinate`.
 

@@ -196,3 +196,8 @@ class TestFromGeometries:
 
     def test_with_factors(self):
         assert with_factors([Omega * I, Omega]) == (Omega * I, Omega, I)
+
+    def test_a_product_lies_in_a_set_of_one_of_its_factors(self):
+        assert (Gamma_D * I).lies_in(Gamma_D) and (Gamma_D * I).lies_in(dOmega)
+        assert (Omega * start).lies_in(start) and (Omega * I).lies_in(Omega * I)
+        assert not (Omega * I).lies_in(start) and not Omega.lies_in(Gamma_D)

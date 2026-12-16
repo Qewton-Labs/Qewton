@@ -25,9 +25,11 @@ from qewton.new_equations.expressions.notation import Precedence
 
 if TYPE_CHECKING:
     from qewton.new_equations.expressions.leaves import FunctionSymbol
+    from qewton.new_equations.geometry.sets import SetNode
 
 
-class Expr(ABC):
+# The interface every node answers, so it has many methods.
+class Expr(ABC):  # pylint: disable=too-many-public-methods
     """An expression: a side of an equation, or a part of one.
 
     Expressions are immutable and compare by structure; a function compares by
@@ -41,6 +43,15 @@ class Expr(ABC):
             with, e.g. {x, t}.
         number (float or None): The value of a constant number; None for anything
             else.
+        is_zero (bool): Whether the value is zero everywhere: a zero constant.
+        multiplies (bool): Whether the value is the product of the children, so
+            that their factors join, as for u * v.
+        commutative (bool): Whether the two children can be swapped, as for
+            inner(A, B).
+        acts_along (frozenset of Variable): The coordinates along which a node that
+            is linear in its first child combines the values of different points:
+            a scalar factor that varies with none of them can leave it, as nu
+            leaves grad(nu * u, x). Empty for a node that acts pointwise.
         precedence (Precedence): How tightly the expression binds as an operand.
         signed (bool): Whether its text starts with a minus sign, as -u and -2 do.
 
@@ -54,7 +65,10 @@ class Expr(ABC):
         `combines` or `linearity` if they do not depend linearly on their children,
         `differentiation` if they take a derivative, `expanded` if they can be
         written with more basic operators, and `precedence`, `signed` and
-        `unsigned_text` if their text needs it.
+        `unsigned_text` if their text needs it. A node that combines its children
+        linearly is a sum (`summands`) or linear in its first child, the other
+        children being parameters such as the offset of a shift; it overrides
+        `acts_along` and `of_constant` where it does not act pointwise.
     """
 
     def __post_init__(self):
@@ -144,6 +158,44 @@ class Expr(ABC):
     def number(self) -> float | None:
         return None
 
+    @property
+    def is_zero(self) -> bool:
+        return False
+
+    # region Algebra
+    def summands(self) -> tuple[tuple[Expr, int], ...] | None:
+        """The children with their signs, if this node is their signed sum.
+
+        Returns:
+            tuple or None: Each child with +1 or -1, ((u, 1), (v, -1)) for u - v;
+                None for a node that is no sum.
+        """
+        return None
+
+    @property
+    def multiplies(self) -> bool:
+        return False
+
+    @property
+    def commutative(self) -> bool:
+        return False
+
+    @property
+    def acts_along(self) -> frozenset[Variable]:
+        return frozenset()
+
+    def of_constant(self) -> Expr | float:
+        """What this node, linear in its first child, gives for the constant 1 as
+        that child.
+
+        Returns:
+            Expr or float: 1 for a node that acts pointwise, 0 for a derivative,
+                the integral of 1 for an integral.
+        """
+        return 1.0
+
+    # endregion
+
     # region Dependence on functions
     @property
     def combines(self) -> OpLinearity:
@@ -204,6 +256,19 @@ class Expr(ABC):
         return {symbol: DerivativeOrders.of(found) for symbol, found in paths.items()}
 
     # endregion
+
+    def within(self, where: SetNode) -> Expr:
+        """This node as part of a constraint that holds on `where`.
+
+        Args:
+            where: The set the constraint holds on.
+
+        Returns:
+            Expr: The node itself; for a restriction to a set `where` lies in, its
+                expression, since the restriction changes nothing there.
+        """
+        del where
+        return self
 
     def expanded(self) -> Expr:
         """This node written with more basic operators, e.g. lap(u, x) as

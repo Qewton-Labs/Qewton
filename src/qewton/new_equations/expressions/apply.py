@@ -104,6 +104,25 @@ class Apply(Expr):
     def combines(self) -> OpLinearity:
         return self.op.linearity
 
+    def summands(self) -> tuple[tuple[Expr, int], ...] | None:
+        # pylint: disable-next=assignment-from-no-return
+        return self.op.summands(self.operands)
+
+    @property
+    def multiplies(self) -> bool:
+        return self.op.multiplies
+
+    @property
+    def commutative(self) -> bool:
+        return self.op.commutative
+
+    @property
+    def acts_along(self) -> frozenset[Variable]:
+        return self.along_coordinates
+
+    def of_constant(self) -> Expr | float:
+        return self.op.of_constant()
+
     def differentiation(self) -> Differentiation | None:
         if not self.op.differentiates:
             return None

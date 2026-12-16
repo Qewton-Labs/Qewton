@@ -42,18 +42,25 @@ class Operator:
             along; 0 for an operator that does not differentiate.
         differentiates (bool): Whether it takes a derivative.
         linearity (OpLinearity): How it depends on its operands.
+        multiplies (bool): Whether its result is the product of its operands, so
+            that their factors join.
+        commutative (bool): Whether its two operands can be swapped.
         precedence (Precedence): How tightly its result binds as an operand.
 
     Notes:
-        Subclasses set `arity`, `order`, `linearity` and `precedence`, and override
-        `result_shape` (by default the shape of the first operand), `expansion` (by
-        default none) and `text` (by default `name(operands)`). An operator whose
-        text can start with a minus sign overrides `signed` and `unsigned_text`.
+        Subclasses set `arity`, `order`, `linearity`, `multiplies`, `commutative`
+        and `precedence`, and override `result_shape` (by default the shape of the
+        first operand), `expansion` (by default none) and `text` (by default
+        `name(operands)`). A linear operator of several operands is a sum and
+        overrides `summands`. An operator whose text can start with a minus sign
+        overrides `signed` and `unsigned_text`.
     """
 
     arity: int = 1
     order: int = 0
     linearity: OpLinearity = OpLinearity.LINEAR
+    multiplies: bool = False
+    commutative: bool = False
     precedence: Precedence = Precedence.ATOM
 
     def __init__(self, name: str):
@@ -157,6 +164,25 @@ class Operator:
         """
         return self.text(operands, along)
 
+    def summands(self, operands: Operands) -> tuple[tuple[Expr, int], ...] | None:
+        """The operands with their signs, if the result is their signed sum.
+
+        Args:
+            operands: The operands.
+
+        Returns:
+            tuple or None: Each operand with +1 or -1; None by default.
+        """
+        del operands
+
+    def of_constant(self) -> float:
+        """What this linear operator of one operand gives for the constant 1.
+
+        Returns:
+            float: 1 by default.
+        """
+        return 1.0
+
     def reciprocal_of(self, operands: Operands) -> Expr | None:
         """The expression this operator applied to `operands` is the reciprocal of.
 
@@ -195,6 +221,10 @@ class Sum(Operator):
             return second
         raise ShapeError(f"Cannot add shapes {first} and {second}.")
 
+    def summands(self, operands):
+        first, second = operands
+        return ((first, 1), (second, self.sign))
+
     def text(self, operands, along):
         first, second = operands
         left = first.operand_text(Precedence.SUM)
@@ -212,6 +242,9 @@ class Negation(Operator):
     def text(self, operands, along):
         return f"-{self.unsigned_text(operands, along)}"
 
+    def summands(self, operands):
+        return ((operands[0], -1),)
+
     def signed(self, operands):
         return True
 
@@ -224,6 +257,7 @@ class Multiplication(Operator):
 
     arity = 2
     linearity = OpLinearity.MULTILINEAR
+    multiplies = True
     precedence = Precedence.PRODUCT
 
     def result_shape(self, operands, along):
@@ -292,6 +326,17 @@ class Power(ScalarFunction):
             raised = f"^{exponent.operand_text(Precedence.ATOM)}"
         return base.operand_text(Precedence.ATOM) + raised
 
+    def expansion(self, operands, along):
+        # A whole positive exponent is a repeated product, so u**2 is u * u.
+        base, exponent = operands
+        count = exponent.number
+        if count is None or count < 1 or not float(count).is_integer():
+            return None
+        result = base
+        for _ in range(int(count) - 1):
+            result = mul(result, base)
+        return result
+
     def reciprocal_of(self, operands):
         base, exponent = operands
         return base if exponent.number == -1 else None
@@ -322,6 +367,7 @@ class InnerProduct(Operator):
 
     arity = 2
     linearity = OpLinearity.MULTILINEAR
+    commutative = True
 
     def result_shape(self, operands, along):
         first, second = (operand.shape for operand in operands)
@@ -408,6 +454,9 @@ class Derivative(Operator):
     precedence = Precedence.PREFIX
     symbol: str = "∂"
     separator: str = " "
+
+    def of_constant(self) -> float:
+        return 0.0
 
     def text(self, operands, along):
         operand = operands[0].right_operand_text(Precedence.PREFIX)

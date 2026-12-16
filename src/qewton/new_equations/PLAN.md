@@ -69,22 +69,30 @@ with step 4.
 
 ### 3.3 Problem (`problem/`)
 
-`Eq / Le / Ge / Complementary(lhs, rhs).on(set)` → `Constraint`. `Problem(constraints,
-partitions=(), periodic=(), interfaces=(), functions=())`. A constraint uses only the
-coordinates of its set: time is always explicit (`.on(Omega * I)`, initial values
-`.on(Omega * Slice(t, 0))`). `Problem.dependencies(unknowns)`: which functions each
-unknown depends on through the equations.
+`Eq / Le / Ge / Complementary(lhs, rhs, on=set)`, or `.on(set)` later, build a
+`Constraint`; the relations are members of `Relation`, called like operators. A
+constraint without set holds globally, e.g. `Eq(Integral(p, Omega), 0)`. The sides
+have one shape (a number fits any) and vary only with the coordinates of their set:
+time is always explicit (`on=Omega * I`, boundary conditions `on=Gamma * I`, initial
+values `on=Omega * Slice(t, 0)`). `Problem(constraints, partitions=(), periodic=(),
+interfaces=(), functions=())` checks its entries, finds the one time coordinate and
+adds the partitions of mesh markers.
 
 ### 3.4 Normalization (`problem/normalization.py`)
 
-Each constraint becomes `Σ cᵢ·termᵢ REL 0`: lhs − rhs; `≥` turned into `≤`;
-composite operators expanded (each operator states its `expansion`, `lap → div∘grad`);
-linear operators distributed over sums and multilinear ones over each argument, read
-from the operator's traits; constants collected, zero terms dropped; terms in a
-structural canonical order; scaled so the leading coefficient is 1 (positively only
-for inequalities). Problems that differ only in how they are written normalize to
-equal constraints; `origin` keeps each constraint as written. Linearity, batching
-and coverage read the normalized terms.
+`NormalConstraint.of(c)` writes a constraint as `Σ cᵢ·tᵢ = 0` or `Σ cᵢ·tᵢ ≤ 0` (a
+complementarity keeps its two sides, in canonical order). Restrictions to a set the
+constraint holds on are dropped; both sides become a `TermSum` (`expressions/
+terms.py`), read from what each node declares: composites expanded (`lap → div∘grad`,
+`u**2 → u·u`), sums by their `summands`, products join factors (`multiplies`), a
+node linear in its first child is applied term by term and scalar factors leave it
+if constant along its `acts_along`, multilinear nodes distribute over both operands
+(commutative ones order them); terms with equal factors added, zero ones dropped,
+coefficients kept to 12 digits, terms ordered (derivative order, then terms with
+functions, then more factors, then text). Each `Relation` class forms its normal
+form: lhs − rhs with leading coefficient 1, an inequality turned into ≤ and scaled
+positively. Equal normal forms compare equal; `origin` keeps the constraint as
+written.
 
 ### 3.5 Data (`data/`)
 
@@ -144,7 +152,8 @@ first access (`report[Linearity]`) and prints all. A new analysis is a new class
 4. Normalization.
 5. `DataConfiguration.bind_shape`, sample sources, Data kinds, Task.
 6. Analysis framework, `Linearity`, `DerivativeOrders`.
-7. `Batching`.
+7. `Batching`, with the dependencies of each unknown on the functions through the
+   equations.
 8. `Coverage`, `Determination`, `TaskKind`.
 9. `PdeType`.
 10. Test catalog (Poisson, heat, Stokes, transmission, obstacle, delay, periodic,
