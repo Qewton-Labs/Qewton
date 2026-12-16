@@ -106,7 +106,11 @@ class TestReference:
     def test_a_reference_is_computed_from_given_functions(self):
         B = BatchAxes(None)
         exact = ExpressionData(a * sin(Coord(x, 0)))
-        given = {f: 0.0, nu: 0.1, a: DomainData(Interval(a.variable, 0.0, 1.0), batch=B)}
+        given = {
+            f: ExpressionData(a * sin(Coord(x, 0))),
+            nu: 0.1,
+            a: DomainData(Interval(a.variable, 0.0, 1.0), batch=B),
+        }
         task = heat.task(unknowns=[u], given=given, reference={u: exact})
         assert task.batch_axes_of(exact) == (B,)
         with pytest.raises(ValueError, match="computed from u, which is not a given"):
@@ -117,6 +121,59 @@ class TestReference:
         given = {f: data, nu: 0.1, a: 1.0}
         with pytest.raises(ValueError, match="array data of f is given for u too"):
             heat.task(unknowns=[u], given=given, reference={u: data})
+
+
+class TestInstances:
+    def test_observations_vary_as_their_unknown(self):
+        B = BatchAxes(None)
+        given = {f: batched(5, B), nu: 0.1, a: 1.0}
+        with pytest.raises(
+            ValueError,
+            match=r"u varies along the batch axes of the data of f \(5 instances\), "
+            "but its observations do not",
+        ):
+            heat.task(unknowns=[u], given=given, observed={u: np.zeros((4, 10, 1))})
+
+    def test_observations_with_batch_axes_of_their_own_are_refused(self):
+        given = {f: batched(5, BatchAxes(None)), nu: 0.1, a: 1.0}
+        observed = {u: batched(5, BatchAxes(None))}
+        with pytest.raises(
+            ValueError,
+            match=r"The observations of u vary along batch axes no other data has \(5 "
+            r"instances\) instead of the batch axes of the data of f \(5 instances\), "
+            "which u varies along. Data of the same instances shares one BatchAxes",
+        ):
+            heat.task(unknowns=[u], given=given, observed=observed)
+
+    def test_observations_vary_only_as_their_unknown(self):
+        B = BatchAxes(None)
+        given = {f: batched(5, B), nu: 0.1, a: 1.0}
+        observed = {u: ArrayData(np.zeros((5, 3, 4, 10, 1)), batch=(B, BatchAxes(3)))}
+        with pytest.raises(
+            ValueError,
+            match=r"The observations of u vary along batch axes no other data has \(3 "
+            r"instances\), but u does not: u varies only along the batch axes of the "
+            r"data of f \(5 instances\)\.",
+        ):
+            heat.task(unknowns=[u], given=given, observed=observed)
+
+    def test_a_reference_varies_only_with_the_data_of_its_unknown(self):
+        B = BatchAxes(None)
+        given = {f: 0.0, nu: 0.1, a: DomainData(Interval(a.variable, 0.0, 1.0), batch=B)}
+        with pytest.raises(
+            ValueError,
+            match=r"The reference of u varies along the batch axes of the data of a "
+            r"\(instances open\), but u does not: u depends on nu, f, whose data has "
+            "no batch axes",
+        ):
+            heat.task(unknowns=[u], given=given, reference={u: a * sin(Coord(x, 0))})
+
+    def test_observations_may_vary_with_data_to_come(self):
+        observed = {u: batched(5, BatchAxes(None))}
+        task = heat.task(
+            unknowns=[u], given={f: None, nu: 0.1, a: 1.0}, observed=observed
+        )
+        assert task.missing == (f,)
 
 
 class TestDependencies:
@@ -188,7 +245,7 @@ def test_the_task_reads_as_a_list():
         a: None,
     }
     observed = {u: ArrayData(np.zeros((5, 4, 10, 1)), batch=B, on=Omega * I, noisy=True)}
-    reference = {u: sin(Coord(x, 0))}
+    reference = {u: nu * sin(Coord(x, 0))}
     task = heat.task(unknowns=[u], given=given, observed=observed, reference=reference)
     assert str(task) == "\n".join(
         [
@@ -202,7 +259,7 @@ def test_the_task_reads_as_a_list():
             "  u: an array of shape (5, 4, 10, 1) on Omega × I, noisy, axes [batch: 5, "
             "x: 4, t: 10, components: 1]",
             "reference:",
-            "  u: sin(x_1)",
+            "  u: nu·sin(x_1)",
             "batch axes: 5 instances",
         ]
     )

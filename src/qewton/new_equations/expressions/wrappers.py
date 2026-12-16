@@ -116,6 +116,10 @@ class Integral(Wrapper):
     def acts_along(self) -> frozenset[Variable]:
         return frozenset(self.over.coordinates)
 
+    @property
+    def couples_along(self) -> frozenset[Variable]:
+        return self.acts_along
+
     def of_constant(self) -> Expr | float:
         return Integral(1, self.over)
 
@@ -238,6 +242,10 @@ class Shift(Wrapper):
     @property
     def acts_along(self) -> frozenset[Variable]:
         return frozenset({self.axis.quantity})
+
+    @property
+    def couples_along(self) -> frozenset[Variable]:
+        return self.acts_along
 
     def linearity(self, functions: Collection[FunctionSymbol]) -> Linearity:
         if self.offset.linearity(functions).involved:

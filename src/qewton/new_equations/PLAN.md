@@ -58,7 +58,8 @@ equality.
 
 `Expr` with structure (`children`, `with_children`, `walk`, `transform`, `symbols`),
 `shape` and `free_coordinates` computed at construction, `linearity(functions)`,
-`derivative_orders()`, `expanded()`, text (each node prints itself by precedence).
+`derivative_orders()`, `nonlocal_coordinates(functions)` (from the trait
+`couples_along` of `Integral`, `Mean` and `Shift`), `expanded()`, text (each node prints itself by precedence).
 Leaves `FunctionSymbol(variable, inputs)` (identity equality, declared dim), `Coord`,
 `Const`, `Normal`, `Tangent`; `Apply(op, operands, along)`; wrappers `Restrict`,
 `Integral`, `Mean`, `Jump`, `Shift`, `Index`. `Operator` classes state arity, order,
@@ -143,9 +144,11 @@ as an exact solution) are of unknowns; an unknown may have both. Determination
 counts observations, never references, so a forward problem with a reference
 solution stays forward. Data is computed only from given functions, not in a cycle,
 and varies along their batch axes (`batch_axes_of(data)`). `layouts` maps every
-array data to its bound layout; an ArrayData belongs to one function. Which batch
-axes the observations of an unknown must carry follows from its dependencies in
-step 7.
+array data to its bound layout; an ArrayData belongs to one function. The task
+holds its `report` and runs the analyses that check it when it is built
+(`Analysis.checks`): the observations and the reference of an unknown vary along
+exactly its batch axes (see `BatchingAnalysis`), else a `ValueError` names the data
+that has the axes, e.g. two `BatchAxes(None)` where one shared object was meant.
 
 Train / validation / test splits are not part of the task: a split by ratio cuts
 instances (data on one BatchAxes together) in the coupling to `qewton.data`, and a
@@ -156,19 +159,26 @@ package never imports them.
 
 ### 3.7 Analysis (`analysis/`)
 
-`Analysis` is a registered class family; `Report(task)` computes each result on
-first access (`report[Linearity]`) and prints all. A new analysis is a new class.
+`Analysis` (`report.py`) is a registered class family; `Report(task)` computes each
+result on first access (`task.report[LinearityAnalysis]`), refuses analyses that ask for
+each other in a cycle, and prints every registered analysis in order of definition.
+A new analysis is a new class; a subclass replaces the analysis it extends, so
+`report[LinearityAnalysis]` returns the subclass.
 
 | Analysis | Result |
 |---|---|
-| `Normalization` | normalized constraints with their origin |
-| `Linearity` | per constraint and system: none / linear / affine / nonlinear; operator and source terms |
-| `DerivativeOrders` | highest space and time order per unknown; nonlocal terms |
-| `Batching` | batch axes, owners, sizes; where each batched function enters (constraint, region, operator or source, affine or not); which unknowns vary along it |
+| `NormalizationAnalysis` | normalized constraints with their origin |
+| `KindAnalysis` | `ConstraintKind` per constraint from its set (bulk / boundary / initial / interface / global) and its relation (=, ≤, ⊥) |
+| `LinearityAnalysis` | per constraint a `Split` into operator terms (with unknowns), source terms (without) and nonlinear terms; per constraint and system none / linear / affine / nonlinear; the given functions that are coefficients of the operator |
+| `OrdersAnalysis` | per constraint and unknown the `DerivativeOrders`; per unknown merged over the bulk equations; the highest space and time order; the coordinates nonlocal terms of unknowns couple along (`Integral`, `Mean`, `Shift`; traces are local), and whether a bulk equation is nonlocal |
+| `DependencyAnalysis` | matching of the bulk equations to the unknowns, component by component and the highest derivative order first (`div v = 0` leaves `v` partly open, Stokes is one block); per unknown the equations that determine it, the functions it depends on (through its equations, and through every condition or unmatched equation it occurs in), the open unknowns, and the blocks of unknowns that depend on each other in solving order |
+| `BatchingAnalysis` | per batch axes the number of instances, the given functions varying along it with their `Placement` (source / operator, linear / operator, nonlinear / inequality / in no constraint, with the constraints), and the unknowns it reaches. A given function varies along the batch axes of its data, an unknown along those of what it depends on, an open unknown also along those of its own observations and reference (else it is shared by all instances). Checks the data of the unknowns when the task is built |
 | `Coverage` | per unknown: an equation on every subdomain, a condition on every boundary part (if differentiated in space), an initial condition (if differentiated in time); what is missing |
-| `Determination` | from the equations: matching of bulk equations to unknowns (state variables first) plus coverage, giving the unknowns the equations leave open; then from the data: whether observations close them (references never count) |
+| `Determination` | from the equations: the open unknowns of `DependencyAnalysis` plus coverage; then from the data: whether observations close them (references never count) |
 | `TaskKind` | **direction** FORWARD / INVERSE / DATA_DRIVEN and **batching** SINGLE / PARAMETER_STUDY / OPERATOR_LEARNING, each with its reason |
-| `PdeType` (for the fingerprint) | elliptic / parabolic / hyperbolic / ... per bulk equation |
+| `PdeType` (for the fingerprint) | elliptic / parabolic / hyperbolic / ... per bulk equation; kind of nonlinearity (semilinear / quasilinear / fully nonlinear) and symmetry of the operator, each with "other" where the heuristic cannot tell |
+
+Function spaces belong to the weak form, not to this package.
 
 ## 4. Steps (tests in `new_equations/tests`, black and pylint clean)
 
@@ -177,11 +187,12 @@ first access (`report[Linearity]`) and prints all. A new analysis is a new class
 3. Constraints and Problem.
 4. Normalization.
 5. `DataConfiguration.bind_shape`, sample sources, Data kinds, Task.
-6. Analysis framework, `Linearity`, `DerivativeOrders`.
-7. `Batching`, with the dependencies of each unknown on the functions through the
-   equations.
+6. `Analysis` and `Report`; `NormalizationAnalysis`, `KindAnalysis`,
+   `LinearityAnalysis`, `OrdersAnalysis`.
+7. `DependencyAnalysis` (matching, dependencies, blocks), `BatchingAnalysis` with
+   the check of the batch axes when the task is built.
 8. `Coverage`, `Determination`, `TaskKind`.
-9. `PdeType`.
+9. `PdeType`, with the kind of nonlinearity and the symmetry of the operator.
 10. Test catalog (Poisson, heat, Stokes, transmission, obstacle, delay, periodic,
     parameter study, operator learning, coefficient and initial-value
     identification, data only), `README.md`, `DECISIONS.md`.

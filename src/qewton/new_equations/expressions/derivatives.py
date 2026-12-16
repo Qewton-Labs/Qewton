@@ -87,6 +87,8 @@ class DerivativeOrders:
             differentiated along.
         by_coordinate (dict): The highest order along each coordinate
             differentiated along, e.g. {x: 2, t: 1} for the heat equation.
+        order (int): The highest order of an occurrence along all coordinates
+            together, e.g. 3 for ∂_t Δu.
     """
 
     paths: frozenset[Path]
@@ -147,6 +149,10 @@ class DerivativeOrders:
     @property
     def by_coordinate(self) -> dict[Variable, int]:
         return {c: self.along(c) for c in sorted(self.coordinates, key=str)}
+
+    @property
+    def order(self) -> int:
+        return self._highest(lambda step: step.order)
 
     def merged(self, other: DerivativeOrders) -> DerivativeOrders:
         """The orders of the occurrences of both.

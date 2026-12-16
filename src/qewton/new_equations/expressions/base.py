@@ -52,6 +52,9 @@ class Expr(ABC):  # pylint: disable=too-many-public-methods
             is linear in its first child combines the values of different points:
             a scalar factor that varies with none of them can leave it, as nu
             leaves grad(nu * u, x). Empty for a node that acts pointwise.
+        couples_along (frozenset of Variable): The coordinates along which the node
+            couples values at distant points, as an integral or a shift does;
+            empty for a local node, such as a derivative or a trace.
         precedence (Precedence): How tightly the expression binds as an operand.
         signed (bool): Whether its text starts with a minus sign, as -u and -2 do.
 
@@ -68,7 +71,8 @@ class Expr(ABC):  # pylint: disable=too-many-public-methods
         `unsigned_text` if their text needs it. A node that combines its children
         linearly is a sum (`summands`) or linear in its first child, the other
         children being parameters such as the offset of a shift; it overrides
-        `acts_along` and `of_constant` where it does not act pointwise.
+        `acts_along` and `of_constant` where it does not act pointwise, and
+        `couples_along` where it is not local.
     """
 
     def __post_init__(self):
@@ -184,6 +188,10 @@ class Expr(ABC):  # pylint: disable=too-many-public-methods
     def acts_along(self) -> frozenset[Variable]:
         return frozenset()
 
+    @property
+    def couples_along(self) -> frozenset[Variable]:
+        return frozenset()
+
     def of_constant(self) -> Expr | float:
         """What this node, linear in its first child, gives for the constant 1 as
         that child.
@@ -217,6 +225,25 @@ class Expr(ABC):  # pylint: disable=too-many-public-methods
         """
         parts = [child.linearity(functions) for child in self.children()]
         return self.combines.of_result(parts)
+
+    def nonlocal_coordinates(
+        self, functions: Collection[FunctionSymbol]
+    ) -> frozenset[Variable]:
+        """The coordinates along which this expression couples values of `functions`
+        at distant points (see `couples_along`).
+
+        Args:
+            functions: The functions, e.g. the unknowns.
+
+        Returns:
+            frozenset of Variable: The coordinates; empty if it is local in them.
+        """
+        found = frozenset().union(
+            *(child.nonlocal_coordinates(functions) for child in self.children())
+        )
+        if self.couples_along and any(s in functions for s in self.symbols()):
+            found |= self.couples_along
+        return found
 
     # endregion
 

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from qewton.config.axes import BatchAxes
 from qewton.new_equations.data import Data, Instances, Layout
 from qewton.new_equations.expressions import FunctionSymbol
 from qewton.new_equations.problem.problem import Problem
+
+if TYPE_CHECKING:
+    from qewton.new_equations.analysis import Report
 
 
 @dataclass(frozen=True, eq=False)
@@ -22,7 +25,9 @@ class Task:
     evaluates a solution, such as an exact solution or values computed otherwise.
     Checking the data binds the sizes of arrays to the task's own copies of their
     batch axes (see `Instances`), so data on one BatchAxes must have as many
-    instances.
+    instances. The task then runs the analyses that check it (`Report.check`), so
+    the observations and the reference of an unknown vary along exactly its batch
+    axes (see `BatchingAnalysis`).
 
     Args:
         problem: The problem.
@@ -43,13 +48,15 @@ class Task:
         layouts (dict): Each array data with its bound `Layout`.
         missing (tuple of FunctionSymbol): The given functions whose data comes
             later.
+        report (Report): The analyses of the task, each computed on first access.
 
     Raises:
         TypeError: For a problem, function or data of the wrong kind.
         ValueError: For a function of the problem that is not listed, one listed
             twice or not in the problem, observations or a reference of a function
             that is not unknown, data computed from an unknown or in a cycle, array
-            data used twice, or data that does not fit its function.
+            data used twice, data that does not fit its function, or observations
+            or a reference that do not vary along the batch axes of their unknown.
         DataConfigMismatchError: For data on one BatchAxes with different numbers
             of instances.
     """
@@ -61,6 +68,7 @@ class Task:
     reference: Mapping[FunctionSymbol, Any] = field(default_factory=dict)
     instances: Instances = field(init=False)
     layouts: dict[Data, Layout] = field(init=False)
+    report: Report = field(init=False, repr=False)
 
     def __post_init__(self):
         if not isinstance(self.problem, Problem):
@@ -76,6 +84,7 @@ class Task:
         self._check_roles()
         self._check_dependencies()
         self._bind()
+        self._analyse()
 
     def _check_roles(self) -> None:
         # Every function of the problem is listed once; observations and references
@@ -127,6 +136,14 @@ class Task:
             layouts[data] = layout
         object.__setattr__(self, "instances", instances)
         object.__setattr__(self, "layouts", layouts)
+
+    def _analyse(self) -> None:
+        # The report of the task, with the analyses that check it run.
+        # pylint: disable-next=import-outside-toplevel
+        from qewton.new_equations.analysis import Report
+
+        object.__setattr__(self, "report", Report(self))
+        self.report.check()
 
     def _data(self) -> Iterator[tuple[FunctionSymbol, Data]]:
         # Every function with data: given, observed, then reference data.
