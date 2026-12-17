@@ -168,6 +168,15 @@ class TestReport:
                 "  u: equation 1; depends on nu, f, u0",
                 "batching",
                 "  no batch axes",
+                "coverage",
+                "  complete",
+                "determination",
+                "  u: by its equations",
+                "task kind",
+                "  forward: the equations determine every unknown",
+                "  single: no input of the unknowns varies",
+                "pde types",
+                "  1. parabolic, linear, symmetric",
             ]
         )
 
@@ -308,6 +317,18 @@ class TestDependencies:
         dependencies = report_of(problem, unknowns=(v,))[DependencyAnalysis]
         assert dependencies.open == (v,)
         assert str(dependencies) == "v: equation 1, partly open"
+
+    def test_equations_on_different_sets_each_determine_the_unknown(self):
+        problem = Problem(
+            [Eq(-lap(p, x), 1, on=Omega_1), Eq(-2 * lap(p, x), 1, on=Omega_2)]
+        )
+        dependencies = report_of(problem, unknowns=(p,))[DependencyAnalysis]
+        assert dependencies.determined_by == {p: (0, 1)} and not dependencies.open
+
+    def test_an_unknown_in_no_constraint_depends_on_every_given_function(self):
+        dependencies = report_of(Problem([], functions=[f, u]))[DependencyAnalysis]
+        assert dependencies.depends_on == {u: (f,)}
+        assert str(dependencies) == "u: open; depends on f"
 
     def test_an_unknown_in_no_constraint_is_open(self):
         dependencies = report_of(Problem([], functions=[u]))[DependencyAnalysis]

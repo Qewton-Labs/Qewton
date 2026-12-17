@@ -2,8 +2,9 @@
 
 Every occurrence of a function sits below a path of derivatives, outermost first: in
 d(lap(u, x), t) the occurrence of u has d along t of order 1 and lap along x of order
-2. Each derivative on the path is a `Differentiation`, its order and the coordinates
-it is taken along.
+2. Each derivative on the path is a `Differentiation`: its order, the coordinates it
+is taken along and the scalar directions it acts in, x_1 and x_2 for lap(u, x) and
+x_1 alone for d(u, x[0]).
 
 The order of one occurrence along some coordinates is the sum of the orders of the
 derivatives on its path taken along one of them: ∂²u/∂x∂y is of spatial order 2,
@@ -27,14 +28,20 @@ class Differentiation:
     Args:
         order: The derivative order.
         along: The coordinates it is taken along.
+        directions: The scalar directions it acts in: every component of a
+            coordinate it is taken along as a whole, or the one component it is
+            taken along.
 
     Attributes:
         order (int): The derivative order.
         along (frozenset of Variable): The coordinates it is taken along.
+        directions (frozenset of Variable): The scalar directions it acts in, e.g.
+            x_1 and x_2 for ∇_x, x_1 for ∂_{x_1}.
     """
 
     order: int
     along: frozenset[Variable]
+    directions: frozenset[Variable]
 
     def spatial(self, time: Variable | None) -> int:
         """Its order if it is taken along a coordinate other than `time`.

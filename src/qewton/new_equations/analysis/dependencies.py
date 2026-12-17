@@ -11,9 +11,10 @@ from qewton.new_equations.analysis.normal_forms import NormalizationAnalysis
 from qewton.new_equations.analysis.orders import OrdersAnalysis
 from qewton.new_equations.analysis.report import Analysis, Report, numbers_text
 from qewton.new_equations.expressions import FunctionSymbol
+from qewton.new_equations.geometry import SetNode
 from qewton.new_equations.problem import NormalConstraint
 
-Slot = tuple[FunctionSymbol, int]  # a component of an unknown
+Slot = tuple[FunctionSymbol, int, SetNode]  # a component of an unknown on a set
 Row = tuple[int, int]  # a component of a bulk equation, by the index of the equation
 
 
@@ -22,20 +23,25 @@ class DependencyAnalysis(Analysis):
     on.
 
     The bulk equations are matched to the unknowns they contain, component by
-    component: an equation with n components determines n components of unknowns.
-    Among the unknowns of an equation, the one differentiated to the highest order
-    is preferred, so the heat equation determines u rather than an unknown
-    coefficient of it. An unknown depends on every function of the equations that
-    determine it and of the other constraints it occurs in (conditions, and bulk
-    equations that determine no unknown), and on everything these depend on.
+    component on the set each holds on: an equation with n components determines n
+    components of unknowns there, and equations on different sets, such as the
+    subdomains of a transmission problem, determine an unknown on each. Among the
+    unknowns of an equation, the one differentiated to the highest order is
+    preferred, so the heat equation determines u rather than an unknown coefficient
+    of it. An unknown depends on every function of the equations that determine it
+    and of the other constraints it occurs in (conditions, and bulk equations that
+    determine no unknown), and on everything these depend on. An unknown in no
+    constraint depends on every given function, as when it is learned from data
+    alone.
 
     Attributes:
         functions (tuple of tuple of FunctionSymbol): One per constraint, in order:
             the functions of its normal form.
         determined_by (dict): Each unknown with the indices of the bulk equations
             that determine a component of it.
-        open (tuple of FunctionSymbol): The unknowns with a component no equation
-            determines, such as an unknown coefficient.
+        open (tuple of FunctionSymbol): The unknowns in no bulk equation, or with a
+            component that no equation determines on a set they have bulk equations
+            on, such as an unknown coefficient.
         depends_on (dict): Each unknown with the functions it depends on, unknown
             and given, in the order of the problem.
         blocks (tuple of tuple of FunctionSymbol): The unknowns grouped into those
@@ -49,13 +55,15 @@ class DependencyAnalysis(Analysis):
         unknowns = self.task.unknowns
         forms = report[NormalizationAnalysis].forms
         self.functions = tuple(_functions(form) for form in forms)
-        matched = _match(self._candidates(report), self._rows(report, forms))
+        candidates = self._candidates(report)
+        regions = {i: forms[i].holds_on for i in candidates}
+        matched = _match(candidates, self._rows(report, forms), regions)
         self.determined_by = {
-            u: tuple(sorted({i for (w, _), (i, _) in matched.items() if w is u}))
+            u: tuple(sorted({i for (w, _, _), (i, _) in matched.items() if w is u}))
             for u in unknowns
         }
         self.open = tuple(
-            u for u in unknowns if any((u, k) not in matched for k in range(_size(u)))
+            u for u in unknowns if _is_open(u, candidates, regions, matched)
         )
         reached = _reached(self._direct(matched))
         order = self.task.problem.symbols()
@@ -87,9 +95,13 @@ class DependencyAnalysis(Analysis):
         # The functions each unknown depends on directly.
         direct: dict[FunctionSymbol, set] = {u: set() for u in self.task.unknowns}
         for index, functions in enumerate(self.functions):
-            determined = {u for (u, _), (i, _) in matched.items() if i == index}
+            determined = {u for (u, _, _), (i, _) in matched.items() if i == index}
             for unknown in determined or (f for f in functions if f in direct):
                 direct[unknown].update(functions)
+        constrained = {f for functions in self.functions for f in functions}
+        for unknown, found in direct.items():
+            if unknown not in constrained:
+                found.update(self.task.given)
         return direct
 
     def __str__(self) -> str:
@@ -131,16 +143,36 @@ def _size(unknown: FunctionSymbol) -> int:
     return math.prod(unknown.shape)
 
 
+def _is_open(
+    unknown: FunctionSymbol,
+    candidates: Mapping[int, Sequence[FunctionSymbol]],
+    regions: Mapping[int, SetNode],
+    matched: Mapping[Slot, Row],
+) -> bool:
+    # Whether an unknown is in no bulk equation, or has a component that no
+    # equation determines on a set it has bulk equations on.
+    sets = {regions[i] for i, found in candidates.items() if unknown in found}
+    components = range(_size(unknown))
+    return not sets or any(
+        (unknown, k, r) not in matched for r in sets for k in components
+    )
+
+
 def _match(
-    candidates: Mapping[int, Sequence[FunctionSymbol]], rows: Mapping[int, int]
+    candidates: Mapping[int, Sequence[FunctionSymbol]],
+    rows: Mapping[int, int],
+    regions: Mapping[int, SetNode],
 ) -> dict[Slot, Row]:
     # A matching of as many components of the equations to components of their
-    # unknowns as possible, by augmenting paths; a free component of the first
-    # candidate is taken first.
+    # unknowns on the set of the equation as possible, by augmenting paths; a free
+    # component of the first candidate is taken first.
     taken: dict[Slot, Row] = {}
 
     def slots(row: Row) -> list[Slot]:
-        return [(u, k) for u in candidates[row[0]] for k in range(_size(u))]
+        index = row[0]
+        return [
+            (u, k, regions[index]) for u in candidates[index] for k in range(_size(u))
+        ]
 
     def place(row: Row, seen: set[Slot]) -> bool:
         free = next((slot for slot in slots(row) if slot not in taken), None)

@@ -126,7 +126,8 @@ class Apply(Expr):
     def differentiation(self) -> Differentiation | None:
         if not self.op.differentiates:
             return None
-        return Differentiation(self.op.order, self.along_coordinates)
+        directions = frozenset(self.along.leaves)  # type: ignore[union-attr]
+        return Differentiation(self.op.order, self.along_coordinates, directions)
 
     def expanded(self) -> Expr:
         # pylint: disable-next=assignment-from-no-return

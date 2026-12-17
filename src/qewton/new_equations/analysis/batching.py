@@ -124,6 +124,9 @@ class BatchingAnalysis(Analysis):
             first use.
         varying (dict): Each function that varies with its batch axes, in that
             order.
+        varies_with (dict): Each varying unknown with the functions whose own
+            data makes it vary: the given functions it depends on, and the open
+            unknowns among it and those it depends on.
         placements (dict): Each varying given function with its `Placement`.
 
     Raises:
@@ -143,11 +146,13 @@ class BatchingAnalysis(Analysis):
         own = {u: self._axes(*self._data_of(u)) for u in dependencies.open}
         seeds = {**given, **own}
         varying = {f: axes for f, axes in given.items() if axes}
+        self.varies_with = {}
         for unknown in task.unknowns:
             reached = (*dependencies.depends_on[unknown], unknown)
             axes = self._ordered(a for f in reached for a in seeds.get(f, ()))
             if axes:
                 varying[unknown] = axes
+                self.varies_with[unknown] = tuple(f for f in reached if seeds.get(f))
         self.varying = varying
         splits = report[LinearityAnalysis].splits
         relations = report[KindAnalysis].relations
