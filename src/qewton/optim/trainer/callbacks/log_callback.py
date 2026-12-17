@@ -116,7 +116,11 @@ class CSVLogger(LogCallback):
 
 
 class TensorboardLogger(LogCallback):
-    """Creates a tensorboard logging file."""
+    """Writes the losses as TensorBoard event files, with any backend.
+
+    Needs the `tensorboard` package (`pip install tensorboard`); view the
+    logs with `tensorboard --logdir <save path>`.
+    """
 
     def __init__(
         self,
@@ -127,17 +131,18 @@ class TensorboardLogger(LogCallback):
     ):
         super().__init__(file_name, log_phase, log_interval, priority)
         try:
-            from torch.utils.tensorboard import SummaryWriter
-
-            self.sum_writer_class = SummaryWriter
-        except ImportError as e:
-            raise ImportError("Pytorch required for using the TensorboardLogger.") from e
-        self.tensorboard_writer: SummaryWriter
+            from tensorboard.summary import Writer
+        except ImportError as error:
+            raise ImportError(
+                "The TensorboardLogger needs the tensorboard package: pip install tensorboard"
+            ) from error
+        self.writer_class = Writer
+        self.tensorboard_writer: Writer
 
     def on_training_start(self, state: TrainerState):
         super().on_training_start(state)
         filepath = os.path.join(state.save_path, self.file_name)
-        self.tensorboard_writer = self.sum_writer_class(filepath)
+        self.tensorboard_writer = self.writer_class(filepath)
 
     def on_train_step_end(self, state: TrainerState):
         if state.iteration % self.log_interval == 0:
@@ -153,7 +158,7 @@ class TensorboardLogger(LogCallback):
                 if key == "iteration":
                     continue
 
-                self.tensorboard_writer.add_scalar(key, value, step)
+                self.tensorboard_writer.add_scalar(key, value, step=step)
 
     def on_training_end(self, state: TrainerState):
         super().on_training_end(state)

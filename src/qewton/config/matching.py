@@ -141,6 +141,24 @@ class Matching:
                 expanded.append(item)
         return expanded
 
+    def parameters(self, dim) -> tuple:
+        """The HyperParameters bound to `dim` or to any dim merged with it,
+        in the order they were entered; empty if none is.
+
+        Args:
+            dim: A dim of this matching, e.g. of a resolved configuration.
+
+        Returns:
+            tuple[HyperParameter, ...]: The bound HyperParameters.
+        """
+        group = self.representative(dim)
+        found: list = []
+        for member, parameters in self._parameters.items():
+            if self.representative(member) is group:
+                # By identity: HyperParameters compare to conditions with `==`.
+                found.extend(p for p in parameters if not any(p is f for f in found))
+        return tuple(found)
+
     def origin(self, dim) -> Any:
         """What brought in the size of `dim`, e.g. a port; None if unknown."""
         return self._origin.get(self.representative(dim))

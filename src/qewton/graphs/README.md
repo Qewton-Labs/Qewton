@@ -65,4 +65,26 @@ Order: create nodes → connect (matches the configurations) →
 with; `setup()` belongs to the library. Set the graph up again after
 changing hyperparameters or setting up nodes by hand.
 
+## Running
+
+```python
+from qewton.optim import EvaluationPhase
+
+graph.seed(0)                            # random draws depend on seed, phase and step
+graph.run(EvaluationPhase.VALIDATION)    # the next step of that phase
+graph.run(compiled=True, keep=[port])    # traceable parts compiled; keeps only what is read later and `keep`
+graph.run(constant=True)                 # every value kept without derivative graphs
+```
+
+A run evaluates the graph's plan, one flat list of steps (`graph.plan`);
+runs of the same `step=` repeat one evaluation (same batch, same random
+numbers). After a compiled run, `value_of` raises for a value the run did
+not keep. Nodes declare what they allow in `properties`
+(`NodeProperty`: `TRACEABLE`, `REPLAYABLE`, `STATEFUL`, `RANDOM`, ...); a
+step that is not traceable runs between the compiled parts. Values a run
+changes (e.g. running statistics) are held by `StateNode`s and assigned
+after the run. A `FusedGraphNode` runs as one fused step equal to its inner
+graph; `fused = False` runs the inner graph so its values can be looked
+at.
+
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

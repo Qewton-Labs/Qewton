@@ -5,7 +5,7 @@ from qewton.algorithms.dl_models.deeponet.merge_nodes import DefaultMerger
 from qewton.algorithms.dl_models.fcn import FCN
 from qewton.algorithms.dl_models.convolutions.encoding import ConvolutionalEncoder
 from qewton.algorithms.building_blocks.activation_functions import ReLU
-from qewton.backends import DEFAULT_DL_BACKEND, DeepLearningBackend, TensorType
+from qewton.backends import DeepLearningBackend, TensorType
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.graphs import Graph
 from qewton.config.variables import Variable
@@ -13,6 +13,7 @@ from qewton.config.devices import Device, cpu
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.axes import EllipsisAxes, BatchAxes, AxesDim, GeometryAxes
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 class CNNDeepONet(DeepONet[TensorType]):
@@ -55,10 +56,11 @@ class CNNDeepONet(DeepONet[TensorType]):
         activations: type[Node] | HyperParameter = ReLU,
         branch_shape: tuple[int | HyperParameter, ...] | None = None,
         name="CNNDeepONet",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
         **kwargs,
     ):
         # Data config info:
+        backend = backend_or_in_use(backend)
         self.batch_axes = BatchAxes(AxesDim(None))
         self.trunk_ellipsis_axes = EllipsisAxes()
         self.feature_axes_branch = feature_axes(branch_input)

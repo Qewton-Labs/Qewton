@@ -7,13 +7,14 @@ from qewton.algorithms.building_blocks.channel_mlp import ChannelMLP
 from qewton.algorithms.building_blocks.embeddings import GridEmbeddingND
 from qewton.algorithms.building_blocks.fno_block import FNOBlock
 from qewton.algorithms.building_blocks.skip_connections import SkipType
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import SequentialGraph
 from qewton.graphs.nodes import Node, NodeState
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 class FNO(GraphNode, Generic[TensorType]):
@@ -74,7 +75,7 @@ class FNO(GraphNode, Generic[TensorType]):
             the spectral convolutions. Defaults to "linear".
         name (str, optional): Name of the node. Defaults to "fno".
         backend (type[Backend[TensorType]], optional): The backend used for the
-            computations. Defaults to DEFAULT_DL_BACKEND.
+            computations. Defaults to the backend in use.
 
     Note:
         Differences from the FNO of neuraloperator: for odd spatial sizes in all but the
@@ -109,8 +110,9 @@ class FNO(GraphNode, Generic[TensorType]):
         channel_mlp_skip: SkipType | HyperParameter | None = "soft-gating",
         fno_skip: SkipType | HyperParameter | None = "linear",
         name: str = "fno",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.n_modes = HyperParameter.from_value(n_modes, "FNO modes")
         self.in_channels = HyperParameter.size_from(in_channels, "FNO input channels")
         self.out_channels = HyperParameter.from_value(out_channels, "FNO output channels")

@@ -1,6 +1,7 @@
 """Sampler for the Cartesian product of two samplers."""
 
 from qewton.config.devices import Device
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import OutputPort
 from qewton.backends import TensorType
 from qewton.config.data_configurations import DataConfiguration
@@ -62,6 +63,10 @@ class ProductSampler(PointSampler[TensorType]):
             compute_normals=compute_normals,
             normal_name=normal_name,
             backend=sampler_a.backend,
+        )
+        # random if a factor is
+        self.properties = PointSampler.properties | (
+            (sampler_a.properties | sampler_b.properties) & {NodeProperty.RANDOM}
         )
 
     def _check_normal_sampling_possible(self):

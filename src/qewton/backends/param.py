@@ -1,13 +1,14 @@
 from abc import abstractmethod
+from typing import Any
 
 from qewton.backends.base import Backend, TensorType
 
 
-class ParameterBackend(Backend[TensorType]):
+class ParameterBackend(Backend[TensorType], protocol=True):
     @staticmethod
     @abstractmethod
-    def initialize(shape=None, tensor=None) -> TensorType:
-        pass
+    def initialize(tensor: TensorType) -> TensorType:
+        """`tensor` as a trainable parameter (e.g. with a gradient flag)."""
 
     @staticmethod
     @abstractmethod

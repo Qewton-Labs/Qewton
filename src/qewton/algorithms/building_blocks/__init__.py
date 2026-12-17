@@ -75,7 +75,7 @@ from .array_operations import (
     ReshapeAtDim,
 )
 from .derivatives import (
-    GradientTracking,
+    DifferentialOperator,
     Gradient,
     Laplacian,
     NormalDerivative,

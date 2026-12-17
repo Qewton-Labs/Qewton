@@ -1,8 +1,6 @@
 from qewton.graphs.nodes import GraphAwareNode, Node, NodeState
 from qewton.backends.base import Backend, TensorType
-from qewton.backends import DEFAULT_DL_BACKEND
-
-
+from qewton.backends.selection import backend_or_in_use
 class DataProcessingNode(GraphAwareNode[TensorType]):
     """A node that processes data from a data source node.
     The data source node is typically a *DataNode*, but can be
@@ -17,16 +15,17 @@ class DataProcessingNode(GraphAwareNode[TensorType]):
             have to be the node which is directly connected to this node!
         name (str | None, optional): Defaults to "DataProcessingNode".
         backend (type[Backend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
         self,
         data_source_node: Node,
         name: str | None = "DataProcessingNode",
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.data_source_node = data_source_node
         super().__init__(name, NodeState.UNINITIALIZED, backend, **kwargs)
 

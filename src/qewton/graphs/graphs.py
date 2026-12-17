@@ -3,10 +3,11 @@ them from plain Python functions."""
 
 from __future__ import annotations
 from collections import deque
-from contextlib import contextmanager, ExitStack
-from typing import Any, Callable, TYPE_CHECKING
+from contextlib import contextmanager, ExitStack, nullcontext
+from typing import Any, Callable, Iterable, TYPE_CHECKING
 from warnings import warn
 import inspect
+import zlib
 import numpy as np
 
 from qewton.config.axes import FeatureAxes
@@ -27,6 +28,8 @@ from qewton.graphs.nodes import (
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
+from qewton.backends.selection import backend_of
+from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -79,6 +82,9 @@ class Graph(Serializable):
         self.sorted_nodes: list[Node] = []
         self.graph_was_sorted = False
         self.mode = EvaluationPhase.ALWAYS
+        # The mesh distance of the last run, None if it sampled as usual;
+        # visualize(run=False) reads the configurations in that mode.
+        self._discretization = None
 
         self.incoming_edges: dict[Node, list[Edge]] = {}
         self.outgoing_edges: dict[Node, list[Edge]] = {}
@@ -92,14 +98,23 @@ class Graph(Serializable):
         # The matching of the configurations, with one place per node at a path
         # of GraphNodes, (path, node). The places whose `relate` waits for more
         # structure. Per place of a port, (path, port): its value in the last
-        # run. The evaluation steps in order; None until planned.
+        # run. The plan of the evaluation steps; None until planned.
         self._matching = Matching()
         self._waiting: list[tuple] = []
         self._values: dict[tuple, Any] = {}
-        self._steps: list | None = None
+        self._plan: Plan | None = None
+        # The GraphNodes whose inner steps the plan runs in their place.
+        self._inner_runs: frozenset = frozenset()
+        # The places the last run was asked to keep; None if it kept all.
+        self._kept: frozenset | None = None
+        self._compiled = False
+        # The keys of runs (`seed`): the seed of their first key, None until
+        # drawn; per phase, the step of its next run.
+        self._seed: int | None = None
+        self._runs: dict[EvaluationPhase, int] = {}
 
     #: Rebuilt from the structure when needed, never saved.
-    _TRANSIENT = ("_matching", "_waiting", "_values", "_steps")
+    _TRANSIENT = ("_matching", "_waiting", "_values", "_plan", "_inner_runs", "_kept")
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
         keys = [k for k in self.__dict__ if k not in self._TRANSIENT]
@@ -107,10 +122,83 @@ class Graph(Serializable):
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
-        self._matching, self._waiting, self._values, self._steps = Matching(), [], {}, None
+        self._matching, self._waiting, self._values, self._plan = Matching(), [], {}, None
+        self._inner_runs, self._kept = frozenset(), None
+        # files saved before keys of runs
+        self.__dict__.setdefault("_seed", None)
+        self.__dict__.setdefault("_runs", {})
+
+    def seed(self, seed: int | None) -> None:
+        """Make the random nodes of the following runs draw from keys of
+        `seed`: the run of step n in a phase gives each random node a key
+        from `seed`, the phase, n and the node's place in the graph
+        (`NodeProperty.RANDOM`). Runs of the same step draw the same
+        numbers, as does a replay for a derivative; a node draws the same
+        numbers whatever other random nodes there are. Without a seed, it
+        is drawn from the backend's global generator at the first run
+        (`set_seed` determines it). Seed and steps are saved with the
+        graph; the steps start again at 0. Parameters not drawn yet draw
+        their initial values from `seed` too (`ParameterNode`); seed a graph
+        before setting it up.
+
+        Args:
+            seed: The seed; None draws one at the next run.
+        """
+        self._seed = seed
+        self._runs = {}
+        if self._plan is not None:
+            self._key_initial_values()
+
+    def _step_of(self, mode: EvaluationPhase, step: int | None) -> int:
+        """`step`, or the step after the last run of `mode`; the next run
+        of `mode` follows it."""
+        if step is None:
+            step = self._runs.get(mode, 0)
+        self._runs[mode] = step + 1
+        return step
+
+    def _keys_of(self, plan: Plan, mode: EvaluationPhase, step: int) -> dict:
+        """The key of the run of `step` in `mode` for each backend of a
+        random step of `plan`, by place."""
+        return {run_key_place(backend): self.run_key(backend, mode, step) for backend in plan.random_backends}
+
+    def run_key(self, backend: type, mode: EvaluationPhase, step: Any) -> Any:
+        """The key of the run of `step` in `mode` for the random nodes of
+        `backend` (see :meth:`seed`); `step` may be a number or a value of
+        the backend (e.g. inside a compiled step, see `random.fold_data`)."""
+        random = backend.random
+        return random.fold_in(random.fold_in(random.key(self.run_seed(backend)), mode.value), step)
+
+    def run_seed(self, backend: type) -> int:
+        """The seed of the run keys (:meth:`seed`); without one, drawn from
+        `backend`'s global generator, on the host, so before a compiled
+        step derives keys from it."""
+        if self._seed is None:
+            self._seed = backend.random.seed()
+        return self._seed
+
+    def run_keys(self, plan: Plan, mode: EvaluationPhase, step: int | None = None) -> dict:
+        """The keys a run of `plan` (steps of this graph) draws from as
+        step `step` of `mode` (None: the step after the last run), by
+        place (see :meth:`seed`); the run is counted, so the next one
+        follows it."""
+        return self._keys_of(plan, mode, self._step_of(mode, step))
+
+    @property
+    def values(self) -> dict:
+        """The values of the last run, by place (see :meth:`remember`)."""
+        return self._values
+
+    def remember(self, values: dict) -> None:
+        """Keep `values` (by place) as those of the last run, e.g. of a run
+        whose steps ran elsewhere; :meth:`value_of` gives None for the
+        others and for values of a function being traced
+        (`ComputingBackend.is_traced`), which are not kept."""
+        self._values = {place: value for place, value in values.items() if not _is_traced(value)}
+        self._kept, self._compiled = None, False
 
     def _invalidate(self) -> None:
-        self._steps = None
+        self._plan = None
 
     # region: Places
 
@@ -162,12 +250,21 @@ class Graph(Serializable):
             if path and node is path[-1]:
                 return self._source(path[:-1], port)
             return (path, port)
-        if node in structure.nodes and isinstance(node, GraphNode):
+        if node in structure.nodes and isinstance(node, GraphNode) and self._runs_inner_steps(node):
             return self._source(path + (node,), port)
         for edge in structure.edges_to_outside + structure.skip_connections:
             if edge.to_port is port:
                 return self._source(path, edge.from_port)
         return (path, port)
+
+    def _runs_inner_steps(self, node) -> bool:
+        """Whether the steps of the inner graph of the GraphNode `node` run in
+        its place: as planned (a change, e.g. of `FusedGraphNode.fused`,
+        takes effect when the graph plans anew), as the node says while
+        planning."""
+        if self._plan is None:
+            return node.runs_inner_steps
+        return node in self._inner_runs
 
     def config_of(self, port: Port, within=None) -> DataConfiguration | None:
         """The matched data configuration of `port` in this graph.
@@ -191,8 +288,14 @@ class Graph(Serializable):
             return None
         if not self._matching.has_place((path, port.node)):
             self._ensure_plan()
-            if not self._matching.has_place((path, port.node)):
-                return None
+        return self._matched_config(path, port)
+
+    def _matched_config(self, path: tuple, port: Port) -> DataConfiguration | None:
+        """The configuration of `port` at `path` as matched so far, without
+        planning: None if its node has no place (e.g. inside a GraphNode not
+        set up)."""
+        if not self._matching.has_place((path, port.node)):
+            return None
         return self._config(path, port).resolve()
 
     def value_of(self, port: Port, within=None) -> Any:
@@ -211,12 +314,34 @@ class Graph(Serializable):
 
         Raises:
             ValueError: If the node of `port` is not part of this graph, or
-                occurs at several places and `within` is not given.
+                occurs at several places and `within` is not given; if the
+                last run was compiled and did not keep the value, or ran the
+                node inside a GraphNode whose inner graph runs on its own
+                (e.g. `Vectorized`), whose values only an uncompiled run
+                keeps.
         """
-        place = self._source(self._path_of(port.node, within), port)
-        if place in self._values:
-            return self._values[place]
-        return getattr(place[1], "default", None)
+        place = self.place_of(port, within)
+        for index, node in enumerate(place[0]):
+            if not self._runs_inner_steps(node):
+                # its inner graph ran on its own, inside the step of the node
+                if self._compiled:
+                    raise ValueError(
+                        f"The value of {port.name} of {port.node.name} inside {node.name} is not "
+                        "kept by a compiled run; run without compiling."
+                    )
+                return node.inner_graph.value_of(port, place[0][index + 1:])
+        if place not in self._values and self._kept is not None:
+            if place in self._plan.unkept(self._kept):
+                raise ValueError(
+                    f"The value of {port.name} of {port.node.name} was not kept by the last "
+                    "compiled run; pass the port in `keep` of `run`, or run without compiling."
+                )
+        return value_at(self._values, place)
+
+    def place_of(self, port: Port, within=None) -> tuple:
+        """The place whose value `port` has (see :meth:`value_of`): `(path, port)` of
+        the output that computes it."""
+        return self._source(self._path_of(port.node, within), port)
 
     # endregion
     # region: Matching
@@ -245,13 +370,19 @@ class Graph(Serializable):
 
     def _config(self, path: tuple, port: Port) -> DataConfiguration:
         """The configuration of `port` at `path`; a port of the GraphNode
-        whose inner graph is at `path` is the one of its own place."""
+        whose inner graph is at `path` (also this graph run on its own) is
+        the one of its own place as seen inside (`GraphNode.seen_inside`)."""
+        from qewton.graphs.control_nodes.graph_node import GraphNode
+
         node = port.node
         if path and node is path[-1]:
-            return self._config(path[:-1], port)
+            return node.seen_inside(port, self._config(path[:-1], port))
         if not self._matching.has_place((path, node)):
             self._instantiate(path, node, inside=False)
-        return self._place(path, node, [port])[port]
+        config = self._place(path, node, [port])[port]
+        if not path and isinstance(node, GraphNode) and node not in self.nodes and node.inner_graph is self:
+            return node.seen_inside(port, config)
+        return config
 
     def _place(self, path: tuple, node: Node, ports: list[Port]) -> dict:
         """The configurations of `node` at `path`, with `ports` instantiated
@@ -325,6 +456,42 @@ class Graph(Serializable):
                 default = DataConfiguration.of_value(port.default)
                 if default is not None:
                     configs[port].merge(default)
+
+    @contextmanager
+    def _unchanged_on_mismatch(self):
+        """Leave the nodes, edges and configurations as they were if the
+        body raises a DataConfigMismatchError. Merging can not be undone, so
+        the configurations are matched again from the declarations."""
+        nodes = set(self.nodes)
+        incoming = {node: list(edges) for node, edges in self.incoming_edges.items()}
+        outgoing = {node: list(edges) for node, edges in self.outgoing_edges.items()}
+        from_outside = list(self.edges_from_outside)
+        to_outside = list(self.edges_to_outside)
+        skip_connections = list(self.skip_connections)
+        try:
+            yield
+        except DataConfigMismatchError:
+            self.nodes.clear()
+            self.nodes.update(nodes)
+            self.incoming_edges, self.outgoing_edges = incoming, outgoing
+            self.edges_from_outside = from_outside
+            self.edges_to_outside = to_outside
+            self.skip_connections = skip_connections
+            self._rematch()
+            raise
+
+    def _rematch(self) -> None:
+        """Match again after a part of the graph is gone (an edge or node
+        removed or replaced, a connection that failed). Sizes inferred from
+        the connections may have lost their source, so the inferred
+        HyperParameters of the nodes not built yet are opened and inferred
+        anew from the remaining connections; a built node keeps them, since
+        its weights depend on them."""
+        for node in self.nodes:
+            if node.state == NodeState.UNINITIALIZED:
+                for parameter in node.hyperparameters:
+                    parameter.reopen()
+        self._rebuild(refine=False)
 
     def _rebuild(self, refine: bool) -> None:
         """Match all configurations from the declarations. With `refine`,
@@ -470,14 +637,17 @@ class Graph(Serializable):
 
         Uses Kahn's algorithm. Edges from outside of the graph do not
         count towards a node's in-degree, since their data is already
-        available when the graph starts.
+        available when the graph starts. Independent nodes keep the order
+        in which they were created, so every build of a graph runs (and
+        initializes) its nodes in the same order.
 
         Raises:
             ValueError: If a cycle is detected in the graph.
         """
-        in_degree = {node: 0 for node in self.nodes}
-        outgoing_connections = {node: [] for node in self.nodes}
-        for node in self.nodes:
+        nodes = sorted(self.nodes, key=lambda node: node.node_id)
+        in_degree = {node: 0 for node in nodes}
+        outgoing_connections = {node: [] for node in nodes}
+        for node in nodes:
             for edge in self.incoming_edges[node]:
                 if not edge.connects_to_outside:  # don't count incoming, they are ready
                     in_degree[node] += 1
@@ -525,7 +695,8 @@ class Graph(Serializable):
             ValueError: If the numbers of ports do not match or an input port
                 is already connected.
             DataConfigMismatchError: If the data configurations of the
-                connected ports are incompatible.
+                connected ports are incompatible. The graph is left as it
+                was: no node or edge is added.
         """
         self._check_graph_was_sorted()
         self._invalidate()
@@ -557,17 +728,18 @@ class Graph(Serializable):
         for to_port in to_ports:
             self._check_port_is_free(to_node, to_port)  # type: ignore
 
-        # Nodes must be added to the graph
-        self.add_node(from_node, check_warning=False)
-        self.add_node(to_node, check_warning=False)
+        with self._unchanged_on_mismatch():
+            # Nodes must be added to the graph
+            self.add_node(from_node, check_warning=False)
+            self.add_node(to_node, check_warning=False)
 
-        # Configurations are merged
-        for from_port, to_port in zip(from_ports, to_ports):
-            edge = Edge(from_port, to_port)
-            self._merge_edge((), edge)
-            self.incoming_edges[to_node].append(edge)
-            self.outgoing_edges[from_node].append(edge)
-        self._relate_waiting()
+            # Configurations are merged
+            for from_port, to_port in zip(from_ports, to_ports):
+                edge = Edge(from_port, to_port)
+                self._merge_edge((), edge)
+                self.incoming_edges[to_node].append(edge)
+                self.outgoing_edges[from_node].append(edge)
+            self._relate_waiting()
 
     def remove(self, obj: Node | Edge):
         """Remove a node or edge from the graph.
@@ -612,7 +784,7 @@ class Graph(Serializable):
                         self.outgoing_edges[obj.from_port.node].remove(obj)
         # Merging cannot be undone, so the configurations are matched again
         # from the declarations.
-        self._rebuild(refine=False)
+        self._rematch()
         self._invalidate()
         # A graph is never sorted after a node or edge was removed, since the
         # order might have changed.
@@ -746,11 +918,14 @@ class Graph(Serializable):
         self.nodes.remove(old_node)
 
         # Match the configurations again after replacement
-        self._rebuild(refine=False)
+        self._rematch()
         self._invalidate()
 
-        # Mark the graph as unsorted since the structure has changed
+        # Mark the graph as unsorted since the structure has changed; the old
+        # order still holds the replaced node.
         self.graph_was_sorted = False
+        self.sorted_nodes = []
+        self.sorted_incoming_edges = []
 
     def _remove_node_connections(self, edge_container: list[Edge], node: Node):
         """Remove all edges touching `node` from `edge_container` in place."""
@@ -809,18 +984,20 @@ class Graph(Serializable):
         Raises:
             ValueError: If `to_port` is already connected.
             DataConfigMismatchError: If the data configurations of the ports
-                are incompatible. The edge is not added in this case.
+                are incompatible. The graph is left as it was: no node or
+                edge is added.
         """
         self._check_graph_was_sorted()
         to_node = to_port.node
         self._check_port_is_free(to_node, to_port)
-        self.add_node(to_node, check_warning=False)
+        with self._unchanged_on_mismatch():
+            self.add_node(to_node, check_warning=False)
 
-        edge = Edge(from_port, to_port, connects_to_outside=True)
-        self._merge_edge((), edge)
-        self.edges_from_outside.append(edge)
-        self.incoming_edges[to_node].append(edge)
-        self._relate_waiting()
+            edge = Edge(from_port, to_port, connects_to_outside=True)
+            self._merge_edge((), edge)
+            self.edges_from_outside.append(edge)
+            self.incoming_edges[to_node].append(edge)
+            self._relate_waiting()
 
     def connect_to_outside_of_graph(self, from_port: OutputPort, to_port: Port):
         """Connect an output port inside this graph to a port outside of it.
@@ -835,16 +1012,18 @@ class Graph(Serializable):
 
         Raises:
             DataConfigMismatchError: If the data configurations of the ports
-                are incompatible. The edge is not added in this case.
+                are incompatible. The graph is left as it was: no node or
+                edge is added.
         """
         self._check_graph_was_sorted()
         from_node = from_port.node
-        self.add_node(from_node, check_warning=False)
-        edge = Edge(from_port, to_port, connects_to_outside=True)
-        self._merge_edge((), edge)
-        self.edges_to_outside.append(edge)
-        self.outgoing_edges[from_node].append(edge)
-        self._relate_waiting()
+        with self._unchanged_on_mismatch():
+            self.add_node(from_node, check_warning=False)
+            edge = Edge(from_port, to_port, connects_to_outside=True)
+            self._merge_edge((), edge)
+            self.edges_to_outside.append(edge)
+            self.outgoing_edges[from_node].append(edge)
+            self._relate_waiting()
 
     def add_skip_connection(self, from_port: Port, to_port: Port):
         """Add a skip connection between two ports.
@@ -856,10 +1035,16 @@ class Graph(Serializable):
         Args:
             from_port: The port providing the data.
             to_port: The port receiving the data.
+
+        Raises:
+            DataConfigMismatchError: If the data configurations of the ports
+                are incompatible. The graph is left as it was: no edge is
+                added.
         """
-        edge = Edge(from_port, to_port, connects_to_outside=True)
-        self._merge_edge((), edge)
-        self.skip_connections.append(edge)
+        with self._unchanged_on_mismatch():
+            edge = Edge(from_port, to_port, connects_to_outside=True)
+            self._merge_edge((), edge)
+            self.skip_connections.append(edge)
         self._invalidate()
 
     def validate(self) -> None:
@@ -909,17 +1094,25 @@ class Graph(Serializable):
         # A plan made during the setups (e.g. by run_to) may hold inner graphs
         # that nodes have rebuilt since.
         if plan:
-            self._plan()
+            self._make_plan()
+            self._key_initial_values(draw=True)
         else:
-            self._steps = None
+            self._plan = None
 
     # region: Planning and running
 
     def _ensure_plan(self) -> None:
-        if self._steps is None:
-            self._plan()
+        if self._plan is None:
+            self._make_plan()
 
-    def _plan(self) -> None:
+    @property
+    def plan(self) -> Plan:
+        """The evaluation steps of this graph in order, planned if needed
+        (see :class:`~qewton.graphs.plan.Plan`)."""
+        self._ensure_plan()
+        return self._plan
+
+    def _make_plan(self) -> None:
         """Match all configurations from the declarations and list the
         evaluation steps.
 
@@ -928,48 +1121,97 @@ class Graph(Serializable):
         graph. Inputs read the place of the output that computes their
         value (see :meth:`_source`).
         """
+        self._plan = None  # sources follow the nodes while planning
         self._rebuild(refine=True)
-        self._steps = []
-        self._list_steps(())
+        inner_runs: set = set()
+        steps = self._list_steps((), inner_runs)
+        self._inner_runs = frozenset(inner_runs)
+        self._plan = plan_steps(steps, lambda place: self._matched_config(*place))
+        self._key_initial_values()
 
-    def _list_steps(self, path: tuple) -> None:
+    def _key_initial_values(self, draw: bool = False) -> None:
+        """Give every node, inside GraphNodes too, the key of its initial
+        values (`Node.key_initial_values`): from the path of GraphNode
+        names to it and its own name, the n-th node of the same path
+        numbered n, in the order of the sorted nodes; a GraphNode before the
+        nodes inside it. With `draw`, the nodes draw them now, on the host
+        (a graph set up as a whole), once every node has its key."""
+        from qewton.graphs.control_nodes.graph_node import GraphNode
+
+        def key(graph: Graph, path: tuple[str, ...], draw: bool) -> None:
+            for node in graph.sorted_nodes:
+                name = "/".join(path + (node.name,))
+                if isinstance(node, GraphNode):
+                    name += "/"  # numbered apart from the nodes, as the path of its inside
+                occurrence = occurrences.get(name, 0)
+                occurrences[name] = occurrence + 1
+                number = zlib.crc32(f"{name}#{occurrence}".encode()) & 0x7FFFFFFF
+                node.key_initial_values(self, number, len(path), draw)
+                if isinstance(node, GraphNode):
+                    key(node._graph, path + (node.name,), draw)
+
+        for drawing in (False, True) if draw else (False,):
+            occurrences: dict[str, int] = {}
+            key(self, (), drawing)
+
+    def _list_steps(self, path: tuple, inner_runs: set) -> list[Step]:
+        """The steps of the nodes at `path`; adds the GraphNodes whose inner
+        steps run in their place to `inner_runs`."""
         from qewton.graphs.control_nodes.graph_node import GraphNode
 
         structure = self._structure(path)
         if not structure.graph_was_sorted:
             structure.sort()
         owner = path[0] if path else None
+        steps = []
         for node in structure.sorted_nodes:
-            if isinstance(node, GraphNode):
-                self._list_steps(path + (node,))
+            if isinstance(node, GraphNode) and node.runs_inner_steps:
+                inner_runs.add(node)
+                steps.extend(self._list_steps(path + (node,), inner_runs))
                 continue
             sources = tuple(self._source(path, port) for port in node.input_ports)
             outputs = tuple((path, port) for port in node.output_ports)
-            self._steps.append((node, sources, outputs, owner or node))
+            steps.append(Step(node, sources, outputs, owner or node))
+        return steps
 
-    def _execute(self, mode, owners=None) -> None:
-        """Evaluate the listed steps, only those of `owners` if given."""
-        values = self._values
-        for node, sources, outputs, owner in self._steps:
-            if owners is not None and owner not in owners:
-                continue
-            node.set_mode(mode)
-            result = node(
-                *[
-                    values[s] if s in values else getattr(s[1], "default", None)
-                    for s in sources
-                ]
-            )
-            if len(outputs) == 1:
-                values[outputs[0]] = result
-            elif outputs:
-                values.update(zip(outputs, result))
+    def _execute(
+        self, mode, owners=None, on_node_done=None, discretization=None, compiled=False, keep=None,
+        step=None, given=None, constant=False,
+    ) -> None:
+        """Evaluate the listed steps, only those of `owners` if given; call
+        `on_node_done` with each owning node after its last step. Remember
+        `discretization`, the mesh distance the samplers run with (None when
+        they sample as usual). `compiled`, `keep` and `step` as in
+        :meth:`run`; `given`: values by place besides those of the last
+        run (e.g. at ports outside the graph); `constant` as in :meth:`run`."""
+        self._discretization = discretization
+        plan = self._plan if owners is None else self._plan.of(owners)
+
+        def node_done(owner: Node, values: dict) -> None:
+            self._values = dict(values)  # the owner's values for value_of
+            on_node_done(owner)
+
+        kept = None
+        if compiled and keep is not None and on_node_done is None:
+            kept = frozenset(self.place_of(port) for port in keep)
+        self._kept = None
+        step = self._step_of(mode, step)
+        self._values = plan.evaluate(
+            {**self._values, **self._keys_of(plan, mode, step), **(given or {})}, mode,
+            node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
+        )
+        self._kept = None if owners is not None else kept
+        self._compiled = compiled
+        if constant:
+            self._values = {place: _constant(value) for place, value in self._values.items()}
+        plan.assign_states(self._values)
 
     def evaluate(
         self,
         inputs: dict[Port, Any],
         outputs: list[Port],
         mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        step: int | None = None,
     ) -> list[Any]:
         """Run this graph with the given values at ports outside of it, e.g.
         the input ports of the GraphNode it is the inner graph of.
@@ -979,30 +1221,106 @@ class Graph(Serializable):
                 lead from.
             outputs: Ports whose values to return.
             mode: The evaluation phase every node is set to.
+            step: The step of the run in `mode`, as in :meth:`run`.
 
         Returns:
             list: The value of each of `outputs` after the run.
         """
         self._ensure_plan()
-        for port, value in inputs.items():
-            self._values[((), port)] = value
-        self._execute(mode)
+        self._execute(mode, step=step, given={((), port): value for port, value in inputs.items()})
         return [self._values.get(self._source((), port)) for port in outputs]
 
     # endregion
 
-    def run(self, mode: EvaluationPhase = EvaluationPhase.ALWAYS):
+    def run(
+        self,
+        mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        discretization: "float | dict[Variable, float] | None" = None,
+        on_node_done: "Callable[[Node], None] | None" = None,
+        until: "Node | None" = None,
+        compiled: bool = False,
+        keep: Iterable[Port] | None = None,
+        step: int | None = None,
+        constant: bool = False,
+    ):
         """Run all nodes in execution order.
 
         Each input receives the value of its incoming edge, or its default
         if it has none. The values are kept in this graph, see
         :meth:`value_of`.
 
+        A compiled run evaluates each maximal run of traceable nodes of one
+        backend as one function compiled by the backend (see
+        :class:`~qewton.graphs.plan.Plan`); it pays off for runs repeated
+        often, e.g. training steps. The first compiled run of each
+        evaluation phase compiles. With `keep`, only the given ports and the
+        values later nodes read are kept, so the compiler may fuse the rest
+        away.
+
         Args:
             mode: The evaluation phase every node is set to.
+            discretization: If given, every
+                :class:`~qewton.data.dataloaders.sampler.point_sampler.PointSampler`
+                of the graph is switched to mesh mode for this run (see
+                :func:`~qewton.data.dataloaders.sampler.point_sampler.discretization_mode`):
+                it outputs the vertices of a mesh of its geometry with this
+                maximal vertex distance (one value, or one per geometry
+                Variable) instead of sampled points. The values can then be
+                drawn with ``visualize(port, run=False)``. None (default)
+                samples as usual; ``visualize(port, run=False)`` then draws
+                the sampled points.
+            on_node_done: Called with each node of this graph once it has
+                run, in execution order, e.g. to report progress.
+            until: If given, only this node and the nodes it needs are run
+                (unlike :meth:`run_to`, which leaves the node itself out).
+            compiled: Whether to run compiled. A run reported node by node
+                (`on_node_done`) runs uncompiled.
+            keep: The ports whose values a compiled run keeps for
+                :meth:`value_of`, besides those that later nodes read; None
+                keeps all.
+            step: The step of this run in `mode`; None (default) takes the
+                step after the last run of `mode`. A run depends on the
+                graph's seed (:meth:`seed`), its phase and its step: runs of
+                the same step are repetitions of one evaluation, e.g. the
+                evaluations of an L-BFGS step, with the same random numbers
+                and the same batches. The phases count their steps
+                separately, so a validation run does not shift the training.
+            constant: Whether the values are kept as constants: derivatives
+                do not follow them, and they hold no record of the
+                derivatives they were computed with (e.g. torch's autograd
+                graph of a Laplacian), whose memory is freed after the run.
+                For evaluations, e.g. validation runs; their values stay
+                readable at every port.
         """
         self._ensure_plan()
-        self._execute(mode)
+        owners = self._nodes_needed_for({until}) if until is not None else None
+        if discretization is None:
+            self._execute(
+                mode, owners=owners, on_node_done=on_node_done, compiled=compiled, keep=keep,
+                step=step, constant=constant,
+            )
+            return
+        from qewton.data.dataloaders.sampler.point_sampler import (
+            PointSampler,
+            discretization_mode,
+        )
+
+        samplers = [
+            node
+            for node in self.sorted_nodes
+            if isinstance(node, PointSampler) and (owners is None or node in owners)
+        ]
+        with discretization_mode(samplers, discretization):
+            self._execute(
+                mode,
+                owners=owners,
+                on_node_done=on_node_done,
+                discretization=discretization,
+                compiled=compiled,
+                keep=keep,
+                step=step,
+                constant=constant,
+            )
 
     def _build_path_to_node(self, node: Node) -> set[Node]:
         """Unordered set of all nodes `node` depends on inside this graph,
@@ -1048,11 +1366,21 @@ class Graph(Serializable):
 
     def _nodes_needed_for(self, target_nodes: set[Node]) -> set[Node]:
         """All nodes needed to produce a value for `target_nodes`,
-        including the target nodes themselves."""
-        nodes_to_run = set(target_nodes)
-        for node in target_nodes:
+        including the target nodes themselves. A node inside a GraphNode
+        stands for the outermost GraphNode containing it, which runs whole."""
+        outer = {self._outermost(node) for node in target_nodes}
+        nodes_to_run = set(outer)
+        for node in outer:
             nodes_to_run |= self._build_path_to_node(node)
         return nodes_to_run
+
+    def _outermost(self, node: Node) -> Node:
+        """`node` itself if it is a node of this graph, else the GraphNode of
+        this graph that contains it (at any depth)."""
+        if node in self.nodes:
+            return node
+        path = self._path_of(node, None)
+        return path[0] if path else node
 
     def _samplers_on_path_to(self, ports: tuple[Port, ...]) -> list:
         """All PointSamplers needed to produce a value for any of `ports`,
@@ -1063,14 +1391,15 @@ class Graph(Serializable):
         return [n for n in nodes_to_run if isinstance(n, PointSampler)]
 
     def _run_nodes_needed_for(
-        self, ports: tuple[Port, ...], mode: EvaluationPhase
+        self, ports: tuple[Port, ...], mode: EvaluationPhase, discretization=None
     ) -> None:
         """Run every node needed to produce a value for each of `ports` in
         topological order, including the owning nodes of `ports`. Requires
-        a sorted graph."""
+        a sorted graph. `discretization`: the mesh distance the samplers are
+        switched to by the caller, if any."""
         nodes_to_run = self._nodes_needed_for({p.node for p in ports})
         self._ensure_plan()
-        self._execute(mode, owners=nodes_to_run)
+        self._execute(mode, owners=nodes_to_run, discretization=discretization)
 
     def diagram(self,
                 depth: int = 1,
@@ -1082,8 +1411,9 @@ class Graph(Serializable):
             depth: How many levels of composite nodes (subclasses of
                 :class:`~qewton.graphs.control_nodes.graph_node.GraphNode`) are
                 expanded inline instead of drawn as a single box.
-            show_port_names: Whether nodes with more than one input or output
-                port also get a name label at each port.
+            show_port_names: Whether the ports of nodes with more than one
+                port, and those of expanded composites, are named in their
+                cards.
             show_configs: Whether every edge is labeled with the axes of
                 its matched data configuration; otherwise they are shown on
                 hover.
@@ -1115,6 +1445,7 @@ class Graph(Serializable):
         prediction_config: DataConfiguration | None = None,
         reference_config: DataConfiguration | None = None,
         mode: EvaluationPhase = EvaluationPhase.VALIDATION,
+        run: bool = True,
         **plot_kwargs,
     ) -> "Layout":
         """Evaluate the graph for `port` and build plots of the result.
@@ -1167,7 +1498,8 @@ class Graph(Serializable):
             max_vertex_distance: Maximal vertex distance of the mesh used in
                 mesh mode. A dict sets it per geometry Variable, e.g. per
                 factor of a space-time domain; geometries missing from it use
-                None (the coarsest mesh). Unused with plain reference data.
+                None (the coarsest mesh). Unused with plain reference data,
+                and with ``run=False`` (the last run's distance is used).
             device: If given, every node needed for `port` is moved to this
                 device before running, and mesh-mode points are created there.
             share_scale: With `reference`, whether the reference and prediction
@@ -1199,6 +1531,13 @@ class Graph(Serializable):
                 `reference` in this graph. Required for plain reference data.
             mode: The evaluation phase every run node is set to; selects which
                 split a data loader provides.
+            run: Whether to run the nodes needed for `port` first. False
+                draws the values of the last run instead, in the mode it ran
+                in: on its mesh after ``run(discretization=...)``, or the
+                sampled points after a run that sampled as usual (e.g. a
+                scatter plot of random points). The configurations are read
+                in that mode, so data and configuration agree. Not supported
+                with `reference`.
             **plot_kwargs: Passed to
                 :func:`~qewton.visualization.auto.auto_plot` for every plot.
 
@@ -1222,6 +1561,10 @@ class Graph(Serializable):
         ports = port if isinstance(port, list) else [port]
 
         if reference is not None:
+            if not run:
+                raise ValueError(
+                    "reference needs a run of its own; visualize with run=True."
+                )
             if len(ports) != 1:
                 raise ValueError(
                     "reference is only supported for a single port, not a list."
@@ -1267,10 +1610,21 @@ class Graph(Serializable):
         combined_variable = Variable.compose(variables) if variables else None
         value = self._shared_value(variables)
         plots = AutoPlots(controls)
-        # The configurations are read in mesh mode: the dims bound to the
-        # number of points of a sampler have the number of mesh points.
-        with discretization_mode(samplers, max_vertex_distance, device):
-            self._run_nodes_needed_for(run_ports, mode=mode)
+        # The configurations are read in the mode the values were made in:
+        # in mesh mode the dims bound to the number of points of a sampler
+        # have the number of mesh points. Without running, that is the mode
+        # of the last run, mesh or sampled as usual.
+        distance = max_vertex_distance if run else self._discretization
+        mesh = (
+            discretization_mode(samplers, distance, device)
+            if distance is not None
+            else nullcontext()
+        )
+        with mesh:
+            if run:
+                self._run_nodes_needed_for(
+                    run_ports, mode=mode, discretization=max_vertex_distance
+                )
             mask_values = self._mask_values(mask)
 
             # Move right before plotting, not before running - the sampler(s)
@@ -1281,7 +1635,7 @@ class Graph(Serializable):
 
             for p in ports:
                 data = p.node.backend.to_numpy(self.value_of(p))
-                config = p.get_data_configuration(self)
+                config = self._with_named_features(p.get_data_configuration(self), p)
                 if combined_variable is not None:
                     data, config = self._narrow_to_variable(
                         data, config, combined_variable
@@ -1442,7 +1796,9 @@ class Graph(Serializable):
 
                 samplers = self._samplers_on_path_to((port,))
                 modes.enter_context(discretization_mode(samplers, max_vertex_distance, device))
-                self._run_nodes_needed_for(run_ports, mode=mode)
+                self._run_nodes_needed_for(
+                    run_ports, mode=mode, discretization=max_vertex_distance
+                )
 
                 for sampler in samplers:
                     for sampled_geometry in sampler.sampled_geometries:
@@ -1612,6 +1968,32 @@ class Graph(Serializable):
                 else:
                     plot.title = name
             return layout
+
+    @staticmethod
+    def _with_named_features(config: DataConfiguration, port: Port) -> DataConfiguration:
+        """`config`, with its features named after the node of `port` if they
+        have no named Variable (e.g. the hidden neurons after a layer inside a
+        network), so auto_plot can draw them; else `config` itself."""
+        features = config.feature_axes
+        if features is None or features.is_empty:
+            return config
+        variable = features.variables
+        if variable is not None and not variable.is_empty and variable.name is not None:
+            return config
+        sizes = [getattr(dim, "size", dim) for dim in features.shape]
+        if not all(isinstance(size, int) for size in sizes):
+            return config
+        name = port.node.name or type(port.node).__name__
+        count = int(np.prod(sizes))
+        # Scalars, one per feature: auto_plot draws each and selects among them.
+        named = Variable.compose([Variable(f"{name}_{i + 1}", 1) for i in range(count)])
+        if count == 1:
+            named = Variable(name, 1)
+        new_axes = tuple(
+            FeatureAxes(named) if isinstance(axes, FeatureAxes) else axes
+            for axes in config.axes
+        )
+        return DataConfiguration(*new_axes, dtype=config.dtype)
 
     @staticmethod
     def _narrow_to_variable(data, config: DataConfiguration, variable: Variable):
@@ -1931,121 +2313,144 @@ class TrackingObject:
         as_variable_node = AsVariable(variable)
         return as_variable_node(self)
 
-    def track_gradient(self):
-        """Track enabling gradient computation with respect to this value."""
-        from qewton.algorithms.building_blocks.derivatives import GradientTracking
-
-        track_node = GradientTracking()
-        return track_node(self)
-
-    def gradient(self, with_respect_to):
+    def gradient(self, with_respect_to, differentiation=None):
         """Track the gradient of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Gradient
 
-        grad_node = Gradient()
-        return grad_node(self, with_respect_to)
+        return _differential_operator(Gradient, differentiation)(self, with_respect_to)
 
-    def normal_derivative(self, normals, with_respect_to):
+    def normal_derivative(self, normals, with_respect_to, differentiation=None):
         """Track the normal derivative of this value.
 
         Args:
             normals (TrackingObject): The normal vectors.
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import NormalDerivative
 
-        norm_der_node = NormalDerivative()
-        return norm_der_node(self, normals, with_respect_to)
+        return _differential_operator(NormalDerivative, differentiation)(self, normals, with_respect_to)
 
-    def laplacian(self, with_respect_to):
+    def laplacian(self, with_respect_to, differentiation=None):
         """Track the Laplacian of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Laplacian
 
-        lap_node = Laplacian()
-        return lap_node(self, with_respect_to)
+        return _differential_operator(Laplacian, differentiation)(self, with_respect_to)
 
-    def jac(self, with_respect_to):
+    def jac(self, with_respect_to, differentiation=None):
         """Track the Jacobian of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Jacobian
 
-        jac_node = Jacobian()
-        return jac_node(self, with_respect_to)
+        return _differential_operator(Jacobian, differentiation)(self, with_respect_to)
 
-    def div(self, with_respect_to):
+    def div(self, with_respect_to, differentiation=None):
         """Track the divergence of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Divergence
 
-        div_node = Divergence()
-        return div_node(self, with_respect_to)
+        return _differential_operator(Divergence, differentiation)(self, with_respect_to)
 
-    def hessian(self, with_respect_to):
+    def hessian(self, with_respect_to, differentiation=None):
         """Track the Hessian of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Hessian
 
-        hes_node = Hessian()
-        return hes_node(self, with_respect_to)
+        return _differential_operator(Hessian, differentiation)(self, with_respect_to)
 
-    def sym_grad(self, with_respect_to):
+    def sym_grad(self, with_respect_to, differentiation=None):
         """Track the symmetric gradient of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import SymmetricGradient
 
-        sym_grad_node = SymmetricGradient()
-        return sym_grad_node(self, with_respect_to)
+        return _differential_operator(SymmetricGradient, differentiation)(self, with_respect_to)
 
-    def rot(self, with_respect_to):
+    def rot(self, with_respect_to, differentiation=None):
         """Track the rotation (curl) of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import Rotation
 
-        rot_node = Rotation()
-        return rot_node(self, with_respect_to)
+        return _differential_operator(Rotation, differentiation)(self, with_respect_to)
 
-    def matrix_div(self, with_respect_to):
+    def matrix_div(self, with_respect_to, differentiation=None):
         """Track the row-wise divergence of this value.
 
         Args:
             with_respect_to (TrackingObject): The input to differentiate with
                 respect to.
+            differentiation (DifferentiationMode, optional): How to
+                differentiate; None (default) for the faster mode of the backend.
         """
         from qewton.algorithms.building_blocks.derivatives import MatrixDivergence
 
-        matrix_div_node = MatrixDivergence()
-        return matrix_div_node(self, with_respect_to)
-
+        return _differential_operator(MatrixDivergence, differentiation)(self, with_respect_to)
 
 # endregion
+
+
+def _differential_operator(cls, differentiation):
+    """A differential operator of class `cls` in mode `differentiation`
+    (None: the faster mode of the backend)."""
+    from qewton.backends.grad import DifferentiationMode
+
+    return cls(differentiation=differentiation or DifferentiationMode.AUTO)
+
+
+def _is_traced(value: Any) -> bool:
+    """Whether `value` is a tensor of a function being traced (see
+    `ComputingBackend.is_traced`)."""
+    backend = backend_of(value)
+    return backend is not None and backend.is_traced(value)
+
+
+def _constant(value: Any) -> Any:
+    """`value` as a constant of its backend (see `Graph.run`); values of no
+    backend as they are."""
+    backend = backend_of(value)
+    return value if backend is None else backend.constant(value)

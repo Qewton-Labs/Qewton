@@ -1,7 +1,6 @@
-import inspect
 import pytest
 
-from qewton.backends.base import ComputingBackend, DeepLearningBackend
+from qewton.backends.base import DeepLearningBackend
 from qewton.config.devices import cpu, cuda, cuda_available
 from qewton.config.variables import Variable
 from qewton.data.dataloaders.sampler.grid_sampler import GridSampler
@@ -11,18 +10,11 @@ from qewton.data.dataloaders.sampler.random_sampler import RandomUniformSampler
 from qewton.geometries.continuous.domains_1d.interval import Interval
 from qewton.geometries.continuous.domains_2d.circle import Circle
 from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
+from backend_registry import BACKENDS
 
 
-def all_subclasses(cls):
-    result = []
-    for sub_cls in cls.__subclasses__():
-        if not inspect.isabstract(sub_cls) and hasattr(sub_cls, "math"):
-            result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(ComputingBackend)
 T = Variable("t", 1)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 

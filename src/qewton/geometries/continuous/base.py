@@ -1,10 +1,11 @@
+from abc import abstractmethod
 from types import EllipsisType
 
 from qewton.config.variables import Variable
 from qewton.geometries.base import Geometry, BoundaryGeometry
 from qewton.backends.base import TensorType, ComputingBackend
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.config.devices import cpu, Device
+from qewton.backends.selection import backend_or_in_use
 
 
 class ContinuousGeometry(Geometry[TensorType]):
@@ -21,12 +22,20 @@ class ContinuousGeometry(Geometry[TensorType]):
         self,
         variable: Variable,
         shape: tuple[int | None, ...] | EllipsisType = ...,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(variable, dim=variable.dim, shape=shape, backend=backend)
 
     def create_boundary(self):
         return ContinuousBoundaryGeometry(self)
+
+    # Every continuous geometry is of a concrete kind that knows its inside,
+    # which also makes `ContinuousGeometry` itself abstract.
+    @abstractmethod
+    def _contains(self, points):
+        """Check for every point whether it lies inside the geometry (see
+        :meth:`Geometry.contains`)."""
 
     def __add__(self, other):
         from .domain_operations.union import UnionGeometry
@@ -54,7 +63,7 @@ class ContinuousBoundaryGeometry(BoundaryGeometry[TensorType]):
         super().__init__(geometry)
         self.geometry: ContinuousGeometry = geometry
 
-    def create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
+    def _create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
         return self.geometry.create_mesh(
             max_vertex_distance=max_vertex_distance, device=device
         ).boundary

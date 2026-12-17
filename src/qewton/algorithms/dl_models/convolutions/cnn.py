@@ -1,5 +1,6 @@
 from typing import Annotated, Generic, Literal
 
+from qewton.algorithms.building_blocks.initializers import Initializer, Zeros, weight_init_before
 from qewton.algorithms.building_blocks.conv import (
     Conv,
     DoubleConv,
@@ -18,7 +19,7 @@ from qewton.algorithms.building_blocks.array_operations import (
     Slice,
 )
 from qewton.algorithms.building_blocks.creation import Identity
-from qewton.backends import DEFAULT_DL_BACKEND, DeepLearningBackend, TensorType
+from qewton.backends import DeepLearningBackend, TensorType
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
@@ -26,6 +27,7 @@ from qewton.graphs.graphs import SequentialGraph, Graph
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.backends.selection import backend_or_in_use
 
 
 def _image_config(
@@ -70,9 +72,14 @@ class CNN(GraphNode, Generic[TensorType]):
             Defaults to True.
         activation (type[Node] | HyperParameter, optional): What activation function
             should be used. Defaults to ReLU.
+        weight_init: How the kernels of every layer are drawn; by default
+            those of a hidden layer as the activation declares
+            (`weight_init_before`), those of the last layer Xavier normal
+            with gain 1.
+        bias_init: How the biases are drawn.
         name (str, optional): The name of this node. Defaults to "ccn".
         backend (type[DeepLearningBackend[TensorType]], optional): The computation
-            backend. Defaults to DEFAULT_DL_BACKEND.
+            backend. Defaults to the backend in use.
     """
 
     def __init__(
@@ -84,10 +91,13 @@ class CNN(GraphNode, Generic[TensorType]):
         kernel_size: int | HyperParameter | tuple[int | HyperParameter, ...],
         bias: bool | HyperParameter = True,
         activation: type[Node] | HyperParameter = ReLU,
+        weight_init: Initializer | None = None,
+        bias_init: Initializer = Zeros(),
         name: str = "ccn",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
         # Handle variable as input and output channels
+        backend = backend_or_in_use(backend)
         if isinstance(in_channels, Variable):
             self.input_var = in_channels
             in_channels = in_channels.dim
@@ -109,6 +119,8 @@ class CNN(GraphNode, Generic[TensorType]):
         )
         self.bias = HyperParameter.from_value(bias, "CCN Bias")
         self.activation = HyperParameter.from_value(activation, "CCN Activations")
+        self.weight_init = weight_init
+        self.bias_init = bias_init
         if isinstance(kernel_size, int) or isinstance(kernel_size, HyperParameter):
             kernel_size = (kernel_size,)
         self.kernel_size: list[HyperParameter] = []
@@ -133,10 +145,17 @@ class CNN(GraphNode, Generic[TensorType]):
             self._graph.setup(plan=False)
         self._state = NodeState.UNINITIALIZED
 
+    def load(self, serializer, data_config: dict) -> None:
+        super().load(serializer, data_config)
+        # files saved before initializers
+        self.__dict__.setdefault("weight_init", None)
+        self.__dict__.setdefault("bias_init", Zeros())
+
     def _build_network(self, backend):
         nodes: list[Node] = []
         layers = self.n_hidden_layers.value + 1
         for i in range(layers):
+            by_activation = weight_init_before(self.activation.value if i < layers - 1 else None)
             nodes.append(
                 Conv(
                     in_channels=(
@@ -150,6 +169,8 @@ class CNN(GraphNode, Generic[TensorType]):
                     kernel_size=tuple(self.kernel_size),
                     padding=tuple((k.value - 1) // 2 for k in self.kernel_size),
                     bias=self.bias.value,
+                    weight_init=self.weight_init or by_activation,
+                    bias_init=self.bias_init,
                     name=f"conv_{i}",
                     backend=backend,
                 )
@@ -240,7 +261,7 @@ class UNet(GraphNode, Generic[TensorType]):
             Defaults to ReLU.
         name (str, optional): Defaults to "UNet".
         backend (type[DeepLearningBackend[TensorType]], optional):
-            Defaults to DEFAULT_DL_BACKEND.
+            Defaults to the backend in use.
     """
 
     def __init__(
@@ -255,9 +276,10 @@ class UNet(GraphNode, Generic[TensorType]):
         bias: bool | HyperParameter = True,
         activation: type[Node] | HyperParameter = ReLU,
         name: str = "UNet",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
         # Handle variable as input and output channels
+        backend = backend_or_in_use(backend)
         if isinstance(in_channels, Variable):
             self.input_var = in_channels
             in_channels = in_channels.dim
@@ -358,7 +380,7 @@ class UNet(GraphNode, Generic[TensorType]):
                     backend=backend,
                 )
             )
-            pooling_list.append(self.pooling_node(self.pooling_kernel_size.value))
+            pooling_list.append(self.pooling_node(self.pooling_kernel_size.value, backend=backend))
             graph.connect(conv_block_list_down[i], pooling_list[i])
 
             # Upsampling step:
@@ -421,7 +443,7 @@ class UNet(GraphNode, Generic[TensorType]):
 
         # The output references the input size, for this add an artificial
         # identity node:
-        id_node = Identity()
+        id_node = Identity(backend=backend)
         graph.connect(id_node, conv_block_list_down[0])
 
         graph.connect(id_node, shape_node_list[0])

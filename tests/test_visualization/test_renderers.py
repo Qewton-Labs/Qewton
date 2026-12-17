@@ -39,6 +39,7 @@ HIERARCHY = {
 BLOCKED = {"nothing": [], "plotly": ["plotly"], "plotly and dash": ["plotly", "dash"]}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("missing", list(HIERARCHY))
 def test_the_default_renderer_is_the_first_available(missing):
     pytest.importorskip("plotly")

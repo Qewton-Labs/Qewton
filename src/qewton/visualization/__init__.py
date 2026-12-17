@@ -22,8 +22,12 @@ from .plots.result import (
     ArrowResult,
     ParallelCoordinatesResult,
     ParallelDimension,
+)
+from .plots.graph.result import (
     NodeCategory,
     PortLayout,
+    TextLayout,
+    LabelFrame,
     NodeLayout,
     ClusterBox,
     EdgeLayout,
@@ -40,8 +44,15 @@ from .plots.data import (
     VectorPlot,
 )
 from .plots.geometry import GeometryPlot, HierarchyPlot
-from .plots.graph import GraphPlot
-from .plots.table import TablePlot, TableScatter, TableHeatMap, ParallelCoordinatesPlot
+from .plots.graph import GraphPlot, node_category
+from .plots.table import (
+    TablePlot,
+    TableBar,
+    TableLine,
+    TableScatter,
+    TableHeatMap,
+    ParallelCoordinatesPlot,
+)
 from .layout import Layout, Overlay, Row, Column, auto_layout
 from .auto import AutoPlots, auto_plot
 from .renderers.base import Artist, Renderer

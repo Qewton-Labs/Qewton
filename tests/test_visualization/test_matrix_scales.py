@@ -372,6 +372,10 @@ LOG_TICKS = {
     "three decades": ((1e-4, 0.1), ["0.0001", "0.001", "0.01", "0.1"]),
     "within three decades": ((1.2e-4, 0.07), ["0.0003", "0.001", "0.003", "0.01", "0.03"]),
     "many decades": ((1, 1e10), ["1", "100", "10000", "1e+06", "1e+08", "1e+10"]),
+    # Between two leading digits: one tick in the middle, e.g. a loss
+    # that has barely changed yet.
+    "narrower than a digit": ((2.1, 2.3), ["2.2"]),
+    "a single value": ((0.345, 0.345), ["0.34"]),
 }
 
 

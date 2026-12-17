@@ -56,14 +56,22 @@ outputs and a clientside callback in Dash pass a camera change on to the
 scenes of its group. Embedded states never set a camera or range, and `uirevision`
 keeps the viewer's view when Dash redraws.
 
-## Plotly: graph plots use shapes and a fixed pixel scale (GI4)
+## Plotly: graph plots are shapes only, text as outlines (GI4)
 
-`NodeLinkArtist` draws cards, wires and labels as layout shapes and
-annotations in the axes of its cell, with three invisible hover traces,
-so the trace count does not grow with the graph. Its hidden axes, y
-reversed (the layout grows downward), are its own; the figure's layout
-sizes its cell. Cards are sized in data units but label offsets in
-pixels, by `theme.graph_px_per_unit`.
+`NodeLinkArtist` draws cards, wires and texts as layout shapes in the
+axes of its cell, with three invisible hover traces, so the trace count
+does not grow with the graph. Texts are glyph outlines in the cell's
+units (`text_outlines`), not annotations: an annotation is sized in
+points and overflows its card at another figure size or zoom, an outline
+keeps its size relative to the card. Each text shape is named by its
+text. The artist hides the cell's axes; the figure sizes the cell by
+the plot's pixels per unit (`Plot.pixels_per_unit`), so cards and text
+are as large in every graph. The layout is computed in screen
+coordinates and handed over in a plot's, y growing upward, so no axis is
+reversed.
+A card's 3D body is the area its outline sweeps when moved by the depth
+(the outline, its shifted copy and the parallelogram each edge sweeps),
+as the editor draws it; this also gives the inner walls of the notches.
 
 ## Renderers declare what they embed (R6, F3)
 

@@ -32,7 +32,9 @@ scale in every state).
   DataFrame); text and boolean columns are categorical. Channels take
   column names or Selectors of them; controls reference a column and draw
   the rows of one of its values; log columns are drawn by their log10
-  with ticks labeled by values. Types: `TableScatter`, `TableHeatMap`,
+  with ticks labeled by values. Types: `TableScatter`, `TableLine` (rows
+  joined in the order of x), `TableBar` (a bar per row from a start
+  column or 0, vertical or horizontal), `TableHeatMap`,
   `ParallelCoordinatesPlot`.
 - **`GeometryPlot`** (`geometry/`): a geometry without data: points,
   curves, surfaces with edges, volumes by their boundary.
@@ -43,7 +45,12 @@ scale in every state).
   the level: a slider by default, a FacetAxis for every level side by
   side.
 - **`GraphPlot`** (`graph/`): a computation graph as a node-link diagram,
-  laid out by `GraphLayout`.
+  laid out by `GraphLayout`, whose cards are as wide as their texts
+  (titles, port names, measured with `text_outlines`); `routing` leads an
+  edge around the cards its direct course would cross. A node's colors
+  follow its `NodeCategory`, which `node_category` reads from the node's
+  class (also for a class without any node, e.g. to describe a node
+  type).
 
 ## Results (`result.py`)
 
@@ -51,13 +58,13 @@ scale in every state).
 |---|---|---|
 | `HeatmapResult` | colored cells of a rectilinear grid | `HeatmapPlot`, `TableHeatMap` |
 | `SurfaceResult` | triangles, flat in 2D or a surface in 3D | `HeatmapPlot` (mesh), `SurfacePlot`, `GeometryPlot` |
-| `LineResult` | segments through points | `LinePlot`, `GeometryPlot` |
+| `LineResult` | segments through points | `LinePlot`, `TableLine`, `GeometryPlot` |
 | `MarkerResult` | a marker per point | `ScatterPlot`, `TableScatter`, `GeometryPlot` |
-| `BarResult` | a bar per point | `BarPlot` |
+| `BarResult` | a bar per point, from a start (0 by default), vertical or horizontal | `BarPlot`, `TableBar` |
 | `ArrowResult` | an arrow per point | `VectorPlot` |
 | `ImageResult` | colors on a uniform grid | `ImagePlot` |
 | `ParallelCoordinatesResult` | a line per row through one axis per column | `ParallelCoordinatesPlot` |
-| `GraphLayoutResult` | node cards, ports, edges, clusters | `GraphPlot` |
+| `GraphLayoutResult` (in `graph/result.py`, with its parts) | node cards, ports, edges with their label frames, clusters, placed texts | `GraphPlot` |
 
 Every Result carries its legend entry, the index of its categorical
 color, its color scale and title, and its opacity; `legend_entry` tells

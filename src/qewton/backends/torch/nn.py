@@ -10,9 +10,22 @@ class TorchNNBackend(NNBackend[torch.Tensor]):
     relu = torch.nn.functional.relu
     sigmoid = torch.nn.functional.sigmoid
     tanh = torch.nn.functional.tanh
-    softmax = torch.nn.functional.softmax
+    @staticmethod
+    def softmax(x: torch.Tensor, /, dim: int = -1) -> torch.Tensor:
+        return torch.nn.functional.softmax(x, dim=dim)
     gelu = torch.nn.functional.gelu
     softplus = torch.nn.functional.softplus
+
+    @staticmethod
+    def linear(
+        x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None, /
+    ) -> torch.Tensor:
+        if bias is not None and x.ndim == 2 and weight.ndim == 2 and bias.ndim == 1:
+            # one addmm on the weight as it is (torch's linear takes it as
+            # (out, in) and copies the transposed gradient back)
+            return torch.addmm(bias, x, weight)
+        product = torch.matmul(x, weight)
+        return product if bias is None else product + bias
 
     conv1d = torch.nn.functional.conv1d
     conv2d = torch.nn.functional.conv2d
@@ -26,9 +39,18 @@ class TorchNNBackend(NNBackend[torch.Tensor]):
     avg_pool2d = torch.nn.functional.avg_pool2d
     avg_pool3d = torch.nn.functional.avg_pool3d
 
-    batch_norm1d = torch.nn.functional.batch_norm
-    batch_norm2d = torch.nn.functional.batch_norm
-    batch_norm3d = torch.nn.functional.batch_norm
+    @staticmethod
+    def batch_norm1d(x, running_mean, running_var, weight=None, bias=None, training=False,
+                     momentum=0.1, eps=1e-5):
+        # on copies of the running statistics, which F.batch_norm updates
+        # in training
+        if training and running_mean is not None:
+            running_mean, running_var = running_mean.clone(), running_var.clone()
+        out = torch.nn.functional.batch_norm(x, running_mean, running_var, weight, bias, training, momentum, eps)
+        return out, running_mean, running_var
+
+    batch_norm2d = batch_norm1d
+    batch_norm3d = batch_norm1d
 
     @staticmethod
     def interpolate(
@@ -40,4 +62,6 @@ class TorchNNBackend(NNBackend[torch.Tensor]):
         ] = "nearest",
         align_corners: bool = False,
     ) -> torch.Tensor:
+        if mode in ("nearest", "area", "nearest-exact"):
+            align_corners = None
         return torch.nn.functional.interpolate(x, size, scale_factor, mode, align_corners)

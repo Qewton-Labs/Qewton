@@ -9,37 +9,22 @@ try:
 except ImportError:
     HAS_TORCH = False
 
-try:
-    import tensorflow as tf
-    from qewton.backends.tensorflow.base import TensorflowBackend
-
-    HAS_TF = True
-except ImportError:
-    HAS_TF = False
-
 from qewton.algorithms.dl_models.convolutions.cnn import CNN
 from qewton.algorithms.building_blocks.activation_functions import ReLU, Tanh
 from qewton.backends.base import DeepLearningBackend
 from qewton.config.devices import cpu, cuda, cuda_available
+from backend_registry import DL_BACKENDS
 
 
-def all_subclasses(cls):
-    """Recursively get all subclasses of a class."""
-    result = []
-    for sub_cls in cls.__subclasses__():
-        result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(DeepLearningBackend)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 
 
 class TestCNNInitialization:
     """Test CNN initialization with different configurations."""
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_cnn_1d_initialization(self, backend: type[DeepLearningBackend]):
         """Test basic CNN initialization for 1D convolutions."""
         cnn = CNN(
@@ -54,7 +39,7 @@ class TestCNNInitialization:
         assert cnn.in_channels.value == 3
         assert cnn.out_channels.value == 5
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_cnn_2d_initialization(self, backend: type[DeepLearningBackend]):
         """Test basic CNN initialization for 2D convolutions."""
         cnn = CNN(
@@ -68,7 +53,7 @@ class TestCNNInitialization:
         assert cnn is not None
         assert cnn.hidden_channels.value == 32
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_cnn_3d_initialization(self, backend: type[DeepLearningBackend]):
         """Test basic CNN initialization for 3D convolutions."""
         cnn = CNN(
@@ -82,7 +67,7 @@ class TestCNNInitialization:
         assert cnn is not None
         assert len(cnn.kernel_size) == 3
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_cnn_kernel_size_must_be_odd(self, backend: type[DeepLearningBackend]):
         """Test that even kernel sizes raise an assertion error."""
         with pytest.raises(AssertionError, match="Kernel size must be always odd"):
@@ -95,7 +80,7 @@ class TestCNNInitialization:
                 backend=backend,
             )
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_cnn_multiple_hidden_layers(self, backend: type[DeepLearningBackend]):
         """Test CNN with multiple hidden layers."""
         cnn = CNN(
@@ -112,7 +97,7 @@ class TestCNNInitialization:
 class TestCNNHyperparameters:
     """Test CNN hyperparameter management."""
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_cnn_hyperparameters_property(self, backend: type[DeepLearningBackend]):
         """Test that hyperparameters property returns all hyperparameters."""
         cnn = CNN(
@@ -129,7 +114,7 @@ class TestCNNHyperparameters:
         )  # in_channels, hidden_channels, out_channels, n_hidden_layers, bias, activation
         assert cnn.in_channels in hps
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_cnn_bias_hyperparameter(self, backend: type[DeepLearningBackend]):
         """Test CNN with and without bias."""
         cnn_with_bias = CNN(
@@ -154,7 +139,7 @@ class TestCNNHyperparameters:
         )
         assert cnn_without_bias.bias.value is False
 
-    @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize("backend", DL_BACKENDS)
     def test_cnn_activation_function(self, backend: type[DeepLearningBackend]):
         """Test CNN with different activation functions."""
         cnn_relu = CNN(

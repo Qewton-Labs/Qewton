@@ -1,22 +1,10 @@
-import inspect
 import pytest
 
-from qewton.backends.base import ComputingBackend
 from qewton.geometries.discrete.meshes.mesh import Mesh
 from qewton.config.variables import Variable
 from qewton.config.devices import cpu, cuda, cuda_available
+from backend_registry import BACKENDS
 
-
-def all_subclasses(cls):
-    result = []
-    for sub_cls in cls.__subclasses__():
-        if not inspect.isabstract(sub_cls) and hasattr(sub_cls, "math"):
-            result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
-
-
-BACKENDS = all_subclasses(ComputingBackend)
 T = Variable("t", 1)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 
@@ -227,7 +215,8 @@ def test_edges_of_cells(backend, device):
     assert _edge_list(backend, m.edges) == [(0, 1), (0, 2), (1, 2), (1, 3), (2, 3)]
     assert m.edges.dtype == m.cells.dtype
     assert backend.math.allclose(
-        backend.to(m.edges, cpu), backend.to(backend.move_to_same_device(m.edges, m.cells), cpu)
+        backend.to(m.edges, cpu),
+        backend.to(backend.move_to_same_device(m.edges, m.cells), cpu),
     )
     assert m.edges is m.edges  # computed once
 

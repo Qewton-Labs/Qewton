@@ -1,7 +1,6 @@
 import pytest
 import numpy as np
 
-from qewton.backends.base import DeepLearningBackend
 from qewton.config.devices import cpu, cuda, cuda_available
 from qewton.algorithms.building_blocks.conv import (
     Conv1D,
@@ -19,18 +18,11 @@ from qewton.algorithms.building_blocks.conv import (
     BatchNorm2D,
     BatchNorm3D,
 )
+from backend_registry import DL_BACKENDS
 
 
-def all_subclasses(cls):
-    """Recursively get all subclasses of a class."""
-    result = []
-    for sub_cls in cls.__subclasses__():
-        result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(DeepLearningBackend)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 
 
@@ -39,7 +31,7 @@ devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 # ============================================================================
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_conv1d_initialization(backend):
     """Test Conv1D can be initialized with various parameters."""
     conv = Conv1D(in_channels=3, out_channels=16, kernel_size=3, backend=backend)
@@ -47,7 +39,7 @@ def test_conv1d_initialization(backend):
     assert conv.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_conv1d_forward(backend, device):
     """Test Conv1D forward pass and output shape."""
@@ -77,7 +69,7 @@ def test_conv1d_forward(backend, device):
     ), f"Expected shape {(batch_size, 16, length)}, got {output.shape}"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_conv1d_various_configs(backend, device):
     """Test Conv1D with various configuration options."""
@@ -114,7 +106,7 @@ def test_conv1d_various_configs(backend, device):
     assert output.shape == (batch_size, 16, length)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_conv2d_initialization(backend):
     """Test Conv2D can be initialized with various parameters."""
     conv = Conv2D(in_channels=3, out_channels=16, kernel_size=3, backend=backend)
@@ -122,7 +114,7 @@ def test_conv2d_initialization(backend):
     assert conv.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_conv2d_forward(backend, device):
     """Test Conv2D forward pass and output shape."""
@@ -153,7 +145,7 @@ def test_conv2d_forward(backend, device):
     ), f"Expected shape {(batch_size, 16, height, width)}, got {output.shape}"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_conv2d_various_configs(backend, device):
     """Test Conv2D with various configuration options."""
@@ -191,7 +183,7 @@ def test_conv2d_various_configs(backend, device):
     assert output.shape[3] == expected_w
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_conv3d_initialization(backend):
     """Test Conv3D can be initialized with various parameters."""
     conv = Conv3D(in_channels=3, out_channels=16, kernel_size=3, backend=backend)
@@ -199,7 +191,7 @@ def test_conv3d_initialization(backend):
     assert conv.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_conv3d_forward(backend, device):
     """Test Conv3D forward pass and output shape."""
@@ -231,7 +223,7 @@ def test_conv3d_forward(backend, device):
     ), f"Expected shape {(batch_size, 16, depth, height, width)}, got {output.shape}"
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_conv3d_various_configs(backend, device):
     """Test Conv3D with various configuration options."""
@@ -271,7 +263,7 @@ def test_conv3d_various_configs(backend, device):
     assert output.shape[4] == expected_w
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_doubleconv_initialization(backend):
     """Test DoubleConv can be initialized with various parameters."""
     conv = DoubleConv(in_channels=3, out_channels=16, kernel_size=3, backend=backend)
@@ -279,7 +271,7 @@ def test_doubleconv_initialization(backend):
     assert conv.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_doubleconv_forward_1d(backend, device):
     """Test DoubleConv forward pass for 1D data."""
@@ -305,7 +297,7 @@ def test_doubleconv_forward_1d(backend, device):
     assert output.shape == (batch_size, 16, length)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_doubleconv_forward_2d(backend, device):
     """Test DoubleConv forward pass for 2D data."""
@@ -336,7 +328,7 @@ def test_doubleconv_forward_2d(backend, device):
 # ============================================================================
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_maxpool1d_initialization(backend):
     """Test MaxPool1D can be initialized with various parameters."""
     pool = MaxPool1D(kernel_size=2, backend=backend)
@@ -344,7 +336,7 @@ def test_maxpool1d_initialization(backend):
     assert pool.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_maxpool1d_forward(backend, device):
     """Test MaxPool1D forward pass and output shape."""
@@ -362,7 +354,7 @@ def test_maxpool1d_forward(backend, device):
     assert output.shape == (batch_size, channels, expected_length)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_maxpool1d_various_configs(backend, device):
     """Test MaxPool1D with various configurations."""
@@ -375,7 +367,7 @@ def test_maxpool1d_various_configs(backend, device):
     assert output.shape == (batch_size, channels, length)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_maxpool2d_initialization(backend):
     """Test MaxPool2D can be initialized with various parameters."""
     pool = MaxPool2D(kernel_size=2, backend=backend)
@@ -383,7 +375,7 @@ def test_maxpool2d_initialization(backend):
     assert pool.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_maxpool2d_forward(backend, device):
     """Test MaxPool2D forward pass and output shape."""
@@ -404,7 +396,7 @@ def test_maxpool2d_forward(backend, device):
     assert output.shape == (batch_size, channels, expected_h, expected_w)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_maxpool2d_various_configs(backend, device):
     """Test MaxPool2D with various configurations."""
@@ -421,7 +413,7 @@ def test_maxpool2d_various_configs(backend, device):
     assert output.shape == (batch_size, channels, expected_h, expected_w)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_maxpool3d_initialization(backend):
     """Test MaxPool3D can be initialized with various parameters."""
     pool = MaxPool3D(kernel_size=2, backend=backend)
@@ -429,7 +421,7 @@ def test_maxpool3d_initialization(backend):
     assert pool.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_maxpool3d_forward(backend, device):
     """Test MaxPool3D forward pass and output shape."""
@@ -456,7 +448,7 @@ def test_maxpool3d_forward(backend, device):
 # ============================================================================
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_avgpool1d_initialization(backend):
     """Test AvgPool1D can be initialized with various parameters."""
     pool = AvgPool1D(kernel_size=2, backend=backend)
@@ -464,7 +456,7 @@ def test_avgpool1d_initialization(backend):
     assert pool.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_avgpool1d_forward(backend, device):
     """Test AvgPool1D forward pass and output shape."""
@@ -482,7 +474,7 @@ def test_avgpool1d_forward(backend, device):
     assert output.shape == (batch_size, channels, expected_length)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_avgpool1d_various_configs(backend, device):
     """Test AvgPool1D with various configurations."""
@@ -495,7 +487,7 @@ def test_avgpool1d_various_configs(backend, device):
     assert output.shape == (batch_size, channels, length)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_avgpool2d_initialization(backend):
     """Test AvgPool2D can be initialized with various parameters."""
     pool = AvgPool2D(kernel_size=2, backend=backend)
@@ -503,7 +495,7 @@ def test_avgpool2d_initialization(backend):
     assert pool.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_avgpool2d_forward(backend, device):
     """Test AvgPool2D forward pass and output shape."""
@@ -524,7 +516,7 @@ def test_avgpool2d_forward(backend, device):
     assert output.shape == (batch_size, channels, expected_h, expected_w)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_avgpool3d_initialization(backend):
     """Test AvgPool3D can be initialized with various parameters."""
     pool = AvgPool3D(kernel_size=2, backend=backend)
@@ -532,7 +524,7 @@ def test_avgpool3d_initialization(backend):
     assert pool.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_avgpool3d_forward(backend, device):
     """Test AvgPool3D forward pass and output shape."""
@@ -559,7 +551,7 @@ def test_avgpool3d_forward(backend, device):
 # ============================================================================
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_batchnorm1d_initialization(backend):
     """Test BatchNorm1D can be initialized with various parameters."""
     bn = BatchNorm1D(num_features=16, backend=backend)
@@ -567,7 +559,7 @@ def test_batchnorm1d_initialization(backend):
     assert bn.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_batchnorm1d_forward(backend, device):
     """Test BatchNorm1D forward pass and output shape."""
@@ -587,7 +579,7 @@ def test_batchnorm1d_forward(backend, device):
     assert output.shape == x.shape
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_batchnorm1d_various_configs(backend, device):
     """Test BatchNorm1D with various configurations."""
@@ -609,7 +601,7 @@ def test_batchnorm1d_various_configs(backend, device):
     assert output.shape == x.shape
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_batchnorm2d_initialization(backend):
     """Test BatchNorm2D can be initialized with various parameters."""
     bn = BatchNorm2D(num_features=16, backend=backend)
@@ -617,7 +609,7 @@ def test_batchnorm2d_initialization(backend):
     assert bn.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_batchnorm2d_forward(backend, device):
     """Test BatchNorm2D forward pass and output shape."""
@@ -637,7 +629,7 @@ def test_batchnorm2d_forward(backend, device):
     assert output.shape == x.shape
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_batchnorm2d_various_configs(backend, device):
     """Test BatchNorm2D with various configurations."""
@@ -653,7 +645,7 @@ def test_batchnorm2d_various_configs(backend, device):
     assert output.shape == x.shape
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_batchnorm3d_initialization(backend):
     """Test BatchNorm3D can be initialized with various parameters."""
     bn = BatchNorm3D(num_features=16, backend=backend)
@@ -661,7 +653,7 @@ def test_batchnorm3d_initialization(backend):
     assert bn.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_batchnorm3d_forward(backend, device):
     """Test BatchNorm3D forward pass and output shape."""
@@ -681,7 +673,7 @@ def test_batchnorm3d_forward(backend, device):
     assert output.shape == x.shape
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_batchnorm3d_various_configs(backend, device):
     """Test BatchNorm3D with various configurations."""
@@ -702,7 +694,7 @@ def test_batchnorm3d_various_configs(backend, device):
 # ============================================================================
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_interpolate_initialization(backend):
     """Test Interpolate can be initialized with size or scale factor."""
     interp = Interpolate(size=10, backend=backend)
@@ -714,7 +706,7 @@ def test_interpolate_initialization(backend):
     assert interp_scale.backend == backend
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_interpolate_forward_size_1d(backend, device):
     """Test Interpolate forward pass using a 1D output size."""
@@ -725,7 +717,7 @@ def test_interpolate_forward_size_1d(backend, device):
     assert output.shape == (batch_size, channels, 16)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_interpolate_forward_scale_factor_2d(backend, device):
     """Test Interpolate forward pass using a 2D scale factor."""
@@ -738,7 +730,7 @@ def test_interpolate_forward_scale_factor_2d(backend, device):
     assert output.shape == (batch_size, channels, height * 2, width * 2)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_interpolate_forward_bilinear_align_corners(backend, device):
     """Test Interpolate forward pass with bilinear mode and align_corners."""
@@ -753,7 +745,7 @@ def test_interpolate_forward_bilinear_align_corners(backend, device):
     assert output.shape == (batch_size, channels, 16, 16)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_interpolate_forward_size_3d(backend, device):
     """Test Interpolate forward pass using a 3D output size."""

@@ -24,11 +24,13 @@ from qewton.visualization import (
     ParallelCoordinatesPlot,
     Selector,
     SliderAxis,
+    TableBar,
     TableHeatMap,
     TableScatter,
     TimeAxis,
 )
 from qewton.visualization.plots.result import (
+    BarResult,
     HeatmapResult,
     MarkerResult,
     ParallelCoordinatesResult,
@@ -78,6 +80,7 @@ PLOTS = {
     "scatter": MarkerResult,
     "heatmap": HeatmapResult,
     "parallel": ParallelCoordinatesResult,
+    "bar": BarResult,
 }
 
 #: (plot, column kind or control) -> why the combination raises.
@@ -129,6 +132,8 @@ def build(plot: str, column_kind: str, control: str):
     )
     if plot == "scatter":
         made = TableScatter(_runs(), x=x, y="loss", jitter=0.02, **common)
+    elif plot == "bar":
+        made = TableBar(_runs(), x=x, y="loss", **common)
     elif plot == "heatmap":
         made = TableHeatMap(_runs(), x=x, y="loss", bins_x=3, bins_y=3, **common)
     else:
@@ -237,3 +242,40 @@ def test_a_categorical_color_column_gets_a_band_per_category(renderer_name):
     ]
     assert _colorbar_colors(backend, renderer_name, [0, 1, 2]) == palette
     assert _colorbar_colors(backend, renderer_name, [0.45, 1.45]) == palette[:2]
+
+
+#: Bars of a timeline: (start column, horizontal) -> the range the axis
+#: along the bars is trained to.
+BARS = {
+    (None, False): (0.0, 3.0),
+    ("begin", False): (1.0, 3.0),
+    ("begin", True): (1.0, 3.0),
+}
+
+
+@pytest.mark.parametrize("renderer_name", ["plotly", "matplotlib"])
+@pytest.mark.parametrize("start, horizontal", list(BARS))
+def test_bars_from_a_start(start, horizontal, renderer_name):
+    # Intervals on categorical lanes: each bar from its start to its end,
+    # along x if horizontal.
+    table = {"lane": ["host", "device", "host"], "begin": [1.0, 1.5, 2.0], "end": [2.0, 3.0, 2.5]}
+    place, length = ("y", "x") if horizontal else ("x", "y")
+    plot = TableBar(table, **{place: "lane", length: "end"}, start=start, horizontal=horizontal, color="lane")
+    (result,) = plot.evaluate()
+    assert result.horizontal == horizontal
+    assert result.start is None if start is None else result.start.tolist() == table["begin"]
+    figure = Figure(plot, renderer=RENDERERS[renderer_name]())
+    backend = figure.draw()
+    (cell,) = figure.cells
+    lo, hi = BARS[(start, horizontal)]
+    assert cell.axes[length].scale.range[0] <= lo and cell.axes[length].scale.range[1] >= hi
+    if renderer_name == "plotly":
+        (bar,) = [trace for trace in backend.data if trace.type == "bar"]
+        assert bar.orientation == ("h" if horizontal else "v")
+        spans = (bar.x if horizontal else bar.y).tolist()
+        assert spans == [e - b for e, b in zip(table["end"], table["begin"] if start else [0.0] * 3)]
+
+
+def test_bars_start_at_zero_only_on_a_linear_axis():
+    with pytest.raises(ValueError, match="need a start column"):
+        TableBar({"lane": ["a"], "end": [2.0]}, x="lane", y="end", log_columns=["end"])

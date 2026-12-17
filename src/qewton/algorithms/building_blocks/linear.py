@@ -2,16 +2,29 @@ from typing import Annotated, Generic
 
 from qewton.algorithms.building_blocks.math import MatMul, Add, Multiply
 from qewton.algorithms.building_blocks.creation import Identity
+from qewton.algorithms.building_blocks.initializers import Fans, Initializer, XavierNormal, Zeros
 from qewton.algorithms.building_blocks.parameters import ParameterNode
-from qewton.backends import DEFAULT_DL_BACKEND, DeepLearningBackend, TensorType
+from qewton.backends import DeepLearningBackend, TensorType
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.axes import EllipsisAxes, FeatureAxes, AxesDim
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.graphs import Graph
-from qewton.graphs.control_nodes.graph_node import GraphNode
+from qewton.graphs.control_nodes.graph_node import FusedGraphNode, GraphNode
+from qewton.backends.selection import backend_or_in_use
 
 
-class FunctionalLinear(GraphNode, Generic[TensorType]):
+class FunctionalLinear(FusedGraphNode, Generic[TensorType]):
+    """The affine map `x @ weight + bias` of given weights: a matrix product
+    and a sum as inner graph, run as one operation (`backend.nn.linear`,
+    `addmm` in torch).
+
+    Args:
+        name (str): Name of the node. Defaults to "functional_linear".
+        bias (bool): Whether a bias is added. Defaults to True.
+        backend (type[DeepLearningBackend[TensorType]]): The deep learning
+            backend. Defaults to the backend in use.
+    """
+
     ell_ax = EllipsisAxes()
     dim_1 = AxesDim(None)
     dim_2 = AxesDim(None)
@@ -20,8 +33,9 @@ class FunctionalLinear(GraphNode, Generic[TensorType]):
         self,
         name="functional_linear",
         bias=True,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.matmul_node = MatMul(backend=backend)
         self.add_node = Add(backend=backend)
         graph = Graph()
@@ -53,7 +67,12 @@ class FunctionalLinear(GraphNode, Generic[TensorType]):
         weight: Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(dim_1, dim_2)))],
         bias: Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(dim_2,)))] = None,
     ) -> Annotated[TensorType, DC(ell_ax, FeatureAxes(shape=(dim_2,)))]:
+        if bias is None:
+            return super().forward(x, weight)
         return super().forward(x, weight, bias)
+
+    def fused_forward(self, x, weight, bias=None):
+        return self.backend.nn.linear(x, weight, bias)
 
 
 class Linear(GraphNode, Generic[TensorType]):
@@ -63,27 +82,36 @@ class Linear(GraphNode, Generic[TensorType]):
         in_neurons (int | HyperParameter): The number of input neurons.
         out_neurons (int | HyperParameter): The number of output neurons.
         bias (bool): Whether to include a bias term. Defaults to True.
+        weight_init: How the weights are drawn; for a layer followed by an
+            activation, `weight_init_before(activation)`.
+        bias_init: How the bias is drawn.
         name (str): Name of the node. Defaults to "linear".
         backend (type[DeepLearningBackend[TensorType]]): The deep learning backend
-            to use. Defaults to DEFAULT_DL_BACKEND.
+            to use. Defaults to the backend in use.
     """
+
+    #: The weights have the shape (in, out).
+    FANS = Fans(inputs=0, outputs=1)
 
     def __init__(
         self,
         in_neurons: int | HyperParameter,
         out_neurons: int | HyperParameter,
         bias=True,
+        weight_init: Initializer = XavierNormal(),
+        bias_init: Initializer = Zeros(),
         name="linear",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.ellipsis_axes: (
             EllipsisAxes  # defined in x_data_config to allow usage in multiple graphs
         )
         self.weight = ParameterNode(
-            (in_neurons, out_neurons), name="weight", backend=backend
+            (in_neurons, out_neurons), init=weight_init, fans=self.FANS, name="weight", backend=backend
         )
         if bias:
-            self.bias = ParameterNode((out_neurons,), name="bias", backend=backend)
+            self.bias = ParameterNode((out_neurons,), init=bias_init, name="bias", backend=backend)
         self.functional_linear_node = FunctionalLinear(bias=bias, backend=backend)
 
         graph, input, output = self._build_graph(bias=bias, backend=backend)
@@ -142,16 +170,21 @@ class Quadratic(Linear[TensorType]):
         in_neurons: int | HyperParameter,
         out_neurons: int | HyperParameter,
         bias=True,
+        weight_init: Initializer = XavierNormal(),
+        bias_init: Initializer = Zeros(),
         name="quadratic",
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.weight_2 = ParameterNode(
-            (in_neurons, out_neurons), name="weight", backend=backend
+            (in_neurons, out_neurons), init=weight_init, fans=self.FANS, name="weight_2", backend=backend
         )
         super().__init__(
             in_neurons=in_neurons,
             out_neurons=out_neurons,
             bias=bias,
+            weight_init=weight_init,
+            bias_init=bias_init,
             name=name,
             backend=backend,
         )

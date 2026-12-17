@@ -5,7 +5,7 @@ from qewton.algorithms.dl_models.deeponet.merge_nodes import DefaultMerger
 from qewton.algorithms.dl_models.fcn import FCN
 from qewton.algorithms.building_blocks.array_operations import Flatten
 from qewton.algorithms.building_blocks.activation_functions import ReLU
-from qewton.backends import DEFAULT_DL_BACKEND, ComputingBackend, TensorType
+from qewton.backends import ComputingBackend, TensorType
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import Graph
@@ -14,6 +14,7 @@ from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.config.data_configurations import DataConfiguration, DynamicDataConfiguration
 from qewton.config.axes import AxesDim, EllipsisAxes, BatchAxes
 from qewton.config.dtypes import Number
+from qewton.backends.selection import backend_or_in_use
 
 
 class FCNDeepONet(DeepONet[TensorType]):
@@ -108,12 +109,13 @@ class FCNDeepONet(DeepONet[TensorType]):
         output_strategy: DefaultMerger.MERGE_TYPES = "split",
         activations: type[Node] | HyperParameter = ReLU,
         name="FCNDeepONet",
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         **kwargs,
     ):
         # The points of a branch sample (e.g. sensors) and of a trunk sample
         # (where the output is evaluated) are independent; the output has
         # the points of the trunk.
+        backend = backend_or_in_use(backend)
         self.branch_points = EllipsisAxes()
         self.trunk_points = EllipsisAxes()
         self.batch_axes = BatchAxes(None)

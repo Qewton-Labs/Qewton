@@ -32,14 +32,16 @@ pip install "qewton[torch,gmsh]"
 |---------------|--------------------------------------------|----------------------------------------------------------|
 | *(base)*      | numpy, matplotlib, tqdm, meshio, ipykernel | the core library                                         |
 | `torch`       | torch                                      | the PyTorch backend                                      |
+| `jax`         | jax, optax                                 | the JAX backend                                          |
+| `tensorflow`  | tensorflow                                 | the TensorFlow backend                                   |
 | `gmsh`        | gmsh                                       | meshing CAD files like STEP/STL (`create_mesh_geometry`) |
 | `plotly`      | plotly, kaleido, shapely                   | the Plotly renderer and static image export              |
 | `dash`        | dash, plotly                               | interactive figures as a web app (`DashApplication`)     |
 | `widgets`     | ipywidgets, ipympl                         | interactive figures in Jupyter (`WidgetApplication`)     |
-| `tuning`      | optuna, pandas                             | `OptunaTuner` and `TuningAnalyzer`                       |
+| `tuning`      | optuna, pandas                             | `OptunaTuner` and `qewton.analyzers`                     |
 | `tensorboard` | tensorboard                                | `TensorboardLogger` (together with `torch`)              |
 | `hdf5`        | h5py                                       | `HDF5DataSet`                                            |
-| `all`         | all of the above                           |                                                          |
+| `all`         | all of the above but `jax` and `tensorflow` |                                                          |
 
 The quotes keep shells like zsh from interpreting the brackets. On Linux, the Gmsh package needs a few system libraries such as libGLU (e.g. `apt install libglu1-mesa`). To use a specific PyTorch build (e.g. CPU-only or a certain CUDA version), install PyTorch first following [pytorch.org](https://pytorch.org/get-started/locally/), then install Qewton with the extras you need.
 
