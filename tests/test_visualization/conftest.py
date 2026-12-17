@@ -61,6 +61,26 @@ def cylinder_mesh_geometry():
     return cylinder.create_mesh(max_vertex_distance=0.3)
 
 
+@pytest.fixture
+def pinn_graph():
+    """A sorted PINN-like Graph whose layout needs a detour: sampler ->
+    net -> laplace, and sampler -> laplace past net, whose direct course
+    would cross the net's card."""
+    from qewton.algorithms.building_blocks.derivatives import Laplacian
+    from qewton.data.dataloaders.sampler.grid_sampler import GridSampler
+
+    x, u = Variable("x", 2), Variable("u", 1)
+    sampler = GridSampler(Circle(x, center=[0, 0], radius=1.0), n_points=16, name="sampler")
+    net = FCN(in_neurons=x, hidden_neurons=4, out_neurons=u, n_hidden_layers=1, name="net")
+    laplace = Laplacian(name="laplace")
+    graph = Graph()
+    graph.connect(sampler.output_ports[0], net.input_ports[0])
+    graph.connect(net.output_ports[0], laplace.input_ports[0])
+    graph.connect(sampler.output_ports[0], laplace.input_ports[1])
+    graph.sort()
+    return graph
+
+
 class _LossNode(Node):
     """Minimal leaf Node (pass-through) for building a tiny real Graph in
     tests - Annotated[TensorType, DataConfiguration(EllipsisAxes())] mirrors

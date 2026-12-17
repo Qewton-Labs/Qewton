@@ -1,4 +1,5 @@
 import contextlib
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -147,6 +148,28 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
     @classmethod
     def apply_float32_precision(cls, precision: Float32Precision) -> None:
         tf.config.experimental.enable_tensor_float_32_execution(precision is not Float32Precision.FULL)
+
+    @classmethod
+    def apply_cpu_threads(cls, threads: int) -> None:
+        """The threads within and between operations
+        (`tf.config.threading`), taken before TensorFlow's first
+        computation only."""
+        threading = tf.config.threading
+        if (
+            threading.get_intra_op_parallelism_threads() == threads
+            and threading.get_inter_op_parallelism_threads() == threads
+        ):
+            return
+        try:
+            threading.set_intra_op_parallelism_threads(threads)
+            threading.set_inter_op_parallelism_threads(threads)
+        except RuntimeError:
+            warnings.warn(
+                "The CPU threads were set after TensorFlow started computing; TensorFlow keeps "
+                "its threads until the next process. Call set_cpu_threads before the first "
+                "computation.",
+                stacklevel=3,
+            )
 
     @classmethod
     def apply_determinism(cls, deterministic: bool) -> None:

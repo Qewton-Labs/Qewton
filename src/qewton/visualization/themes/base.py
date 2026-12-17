@@ -10,7 +10,73 @@ from qewton.visualization.themes.palette import (
     QEWTON_INK,
     QEWTON_NODE_COLORS,
     QEWTON_SURFACE_CANVAS,
+    _mix_oklab_hex,
 )
+
+
+@dataclass(frozen=True)
+class CardColors:
+    """The colors of a computation-graph card of one node category.
+
+    Args:
+        face: Fill of the card's front.
+        body: Fill of its 3D body.
+        line: Outlines, creases and the outline of its output dots.
+        port: Fill of its output dots.
+        title: Its title.
+        text: Its other texts: port names and the edge labels lying on it.
+    """
+
+    face: str
+    body: str
+    line: str
+    port: str
+    title: str
+    text: str
+
+
+#: The node categories of a computation-graph plot (the values of
+#: :class:`~qewton.visualization.plots.graph.result.NodeCategory`) and the
+#: palette colors of each.
+_CATEGORY_COLORS = {"datanode": "data", "graphnode": "model", "constraint": "loss"}
+
+
+def _card_colors(dark: bool) -> dict[str, CardColors]:
+    # Light: the category's color with a darker body, drawn in ink. Dark: a
+    # slightly lightened canvas with a canvas body, drawn in the category's
+    # color.
+    canvas, ink = QEWTON_SURFACE_CANVAS["dark" if dark else "light"], QEWTON_INK["dark" if dark else "light"]
+    colors = {}
+    for category, name in _CATEGORY_COLORS.items():
+        tint = QEWTON_NODE_COLORS[name]["fill"]
+        if dark:
+            face = _mix_oklab_hex(canvas, ink, 0.07)
+            colors[category] = CardColors(face, canvas, tint, tint, tint, ink)
+        else:
+            colors[category] = CardColors(tint, _darkened(tint, 0.87), ink, tint, ink, ink)
+    return colors
+
+
+def _frame_colors(dark: bool) -> dict[str, CardColors]:
+    # An unfolded node's frame: drawn like its card in a faint tint of the
+    # category's color, so the cards on it stand out.
+    canvas, ink = QEWTON_SURFACE_CANVAS["dark" if dark else "light"], QEWTON_INK["dark" if dark else "light"]
+    colors = {}
+    for category, name in _CATEGORY_COLORS.items():
+        tint = QEWTON_NODE_COLORS[name]["fill"]
+        if dark:
+            face = _mix_oklab_hex(canvas, tint, 0.08)
+            colors[category] = CardColors(face, canvas, tint, tint, tint, ink)
+        else:
+            face = _mix_oklab_hex(canvas, tint, 0.22)
+            colors[category] = CardColors(face, _mix_oklab_hex(canvas, tint, 0.4), ink, face, ink, ink)
+    return colors
+
+
+def _darkened(hex_color: str, factor: float) -> str:
+    # `hex_color` (#rrggbb) with every channel scaled by `factor`.
+    channels = (int(hex_color[i : i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{min(255, round(c * factor)):02x}" for c in channels)
 
 
 @dataclass(frozen=True)
@@ -68,11 +134,13 @@ class Theme:
         cyclic_cmap: The concrete colormap the role
             :data:`~qewton.visualization.themes.cmaps.cyclic` resolves to
             (same kinds as `sequential_cmap`).
-        node_color_by_type: ``{"fill": ..., "border": ...}`` color pair per
-            node category of a computation-graph plot: ``"datanode"``
-            (data/input), ``"graphnode"`` (model/algorithm, also used for
-            uncategorized nodes) and ``"constraint"`` (loss/residual).
-        node_color_default: Fill color used if no category pair applies.
+        card_colors: The :class:`CardColors` of the cards of a
+            computation-graph plot per node category: ``"datanode"``
+            (data/input), ``"graphnode"`` (model/algorithm, also used for a
+            category without colors of its own) and ``"constraint"``
+            (loss/residual).
+        frame_colors: The :class:`CardColors` of the frame of an unfolded
+            node per category, as `card_colors`.
         card_corner_radius: Corner radius of node cards, in graph-layout
             data units (as are the following card sizes).
         card_port_inner_radius: Radius of the port dot.
@@ -82,11 +150,6 @@ class Theme:
             constraint ports.
         card_depth: Offset of the 3D bevel.
         card_line_width: Card outline width in points.
-        card_title_font_size: Font size of card titles in points.
-        card_title_font_family: Font stack of card titles.
-        card_edge_formula_size: Font size of port labels, in points.
-        graph_px_per_unit: Pixels per graph-layout data unit by which the
-            labels of ports are kept clear of their notches.
 
     See Also:
         :mod:`qewton.visualization.themes.cmaps`
@@ -137,17 +200,10 @@ class Theme:
     diverging_cmap: "cmaps.QewtonColormap | str | list" = cmaps.redblue
     cyclic_cmap: "cmaps.QewtonColormap | str | list" = cmaps.phase
 
-    # Computation-graph plots (GraphPlot / NodeLinkArtist): one fixed
-    # (fill, border) pair per node role, the same in every theme.
-    node_color_by_type: dict[str, dict[str, str]] = field(
-        default_factory=lambda: {
-            "constraint": dict(QEWTON_NODE_COLORS["loss"]),
-            "datanode": dict(QEWTON_NODE_COLORS["data"]),
-            "graphnode": dict(QEWTON_NODE_COLORS["model"]),
-        }
-    )
-    # Fallback fill, paired with line_color as border (see _node_colors).
-    node_color_default: str = QEWTON_FAMILIES["brown"]["B"]
+    # Computation-graph plots (GraphPlot / NodeLinkArtist): the colors of
+    # cards and unfolded frames per node category.
+    card_colors: dict[str, CardColors] = field(default_factory=lambda: _card_colors(dark=False))
+    frame_colors: dict[str, CardColors] = field(default_factory=lambda: _frame_colors(dark=False))
 
     # Card geometry (NodeLinkArtist's card drawing, see
     # renderers/plotly/card_geometry.py), in GraphLayout's data units (see
@@ -159,12 +215,6 @@ class Theme:
     card_port_ring_radius: float = 0.072  # halo (wired output) / loss-ring (constraint) radius
     card_depth: float = 0.04  # 3D bevel offset
     card_line_width: float = 1.0  # Plotly line widths are in points, not data units
-    card_title_font_size: int = 11  # Plotly annotation font sizes are always points
-    # Fonts available in browsers and in kaleido (save_png()/save_svg()).
-    card_title_font_family: str = "Arial, Helvetica, sans-serif"
-    card_edge_formula_size: int = 8  # port-label annotation font size, in points
-    # Card sizes are in data units but label offsets in pixels.
-    graph_px_per_unit: float = 110.0
 
     @classmethod
     def default(cls):
@@ -180,7 +230,8 @@ class Theme:
         """Create the dark theme (``DARK_THEME``).
 
         Returns:
-            Theme: A theme with dark chrome and dark-background colormaps.
+            Theme: A theme with dark chrome, dark-background colormaps and
+                dark cards drawn in their category's color.
         """
         return cls(
             background_color=QEWTON_SURFACE_CANVAS["dark"],
@@ -191,6 +242,8 @@ class Theme:
             vector_color=QEWTON_INK["dark"],
             sequential_cmap=cmaps.dusk,
             diverging_cmap=cmaps.orangeviolet_paper,
+            card_colors=_card_colors(dark=True),
+            frame_colors=_frame_colors(dark=True),
         )
 
     def resolve_cmap(self, cmap=None, steps: int | None = None):

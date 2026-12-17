@@ -53,10 +53,16 @@ on request (JAX switches x64 on).
 qewton.backends.set_float32_precision(qewton.backends.Float32Precision.TF32)  # default: FULL
 qewton.backends.set_deterministic(True)   # default: False (faster algorithms)
 qewton.backends.set_seed(0, portable=True)
+qewton.backends.set_cpu_threads(4)        # default: the library's (one per core)
 ```
 
 Each applies to every backend, also to those imported later.
 Determinism, with a seed, repeats a training bit for bit on one machine.
+CPU threads: few suit trainings on a GPU and shared machines, many large
+computations on the CPU. torch takes the setting at any time, TensorFlow
+only before its first computation; JAX has no setting (limit the
+process's cores, e.g. `taskset`), NumPy's operations use one thread and
+its BLAS the environment's (`OMP_NUM_THREADS`).
 Portable mode draws the same random numbers in every backend (slower;
 binomial, Poisson, gamma and beta numbers are not available in it).
 

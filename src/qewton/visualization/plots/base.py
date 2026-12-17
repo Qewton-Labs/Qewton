@@ -65,19 +65,25 @@ class Plot:
         scaled_channels (tuple of str): Position channels drawn to one
             scale, e.g. the coordinates of a geometry, so it is not
             distorted; empty if none.
+        pixels_per_unit (float or None): For a plot drawn to one scale
+            whose units have a natural size on screen (a graph's cards and
+            their text), the pixels per unit its cell is drawn at; None
+            fits the cell into the theme's plot box.
         color_title (str or None): Name of what is bound to the color
             channel in the current states; None if nothing named is.
 
     Notes:
         Subclasses implement `dim` and :meth:`evaluate`, and may override
         `selectors`, `color_scales`, `active_color_scales`, `scales`,
-        `margin`, `n_copies`, `scaled_channels`, `color_title`, :meth:`color_ticks`,
+        `margin`, `n_copies`, `scaled_channels`,
+        `pixels_per_unit`, `color_title`, :meth:`color_ticks`,
         :meth:`axis_title`,
         :meth:`axis_ticks`, :meth:`channels_of` and :meth:`train_scales`.
     """
 
     point_encoding: PointEncoding | None = None
     margin: float = 0.04
+    pixels_per_unit: float | None = None
 
     def __init__(
         self,

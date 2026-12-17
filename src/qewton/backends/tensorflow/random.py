@@ -9,10 +9,21 @@ from qewton.backends.tensorflow.device import get_tf_device
 from qewton.backends.tensorflow.dtypes import DTYPES, as_tensor
 from qewton.config.devices import Device, cpu
 
-with tf.device("/CPU:0"):
-    #: The generator every draw takes its numbers from, as NumPy and torch
-    #: keep one global generator; `set_seed` starts it anew.
-    GENERATOR = tf.random.Generator.from_seed(0)
+#: The generator every draw takes its numbers from, as NumPy and torch
+#: keep one global generator; `set_seed` starts it anew. Made at the first
+#: draw: a variable starts TensorFlow, which then takes no configuration
+#: (e.g. `set_cpu_threads`) anymore.
+_GENERATOR: tf.random.Generator | None = None
+
+
+def generator() -> tf.random.Generator:
+    """The global generator, made on the CPU (outside any function being
+    traced) at the first call."""
+    global _GENERATOR
+    if _GENERATOR is None:
+        with tf.init_scope(), tf.device("/CPU:0"):
+            _GENERATOR = tf.random.Generator.from_seed(0)
+    return _GENERATOR
 
 
 def _on(device: Device | str, value: tf.Tensor) -> tf.Tensor:
@@ -33,7 +44,7 @@ def _seed() -> tf.Tensor:
     """The seed of one stateless draw: split from the key of the innermost
     `keyed` context, else from the global generator."""
     if not _KEYS:
-        return GENERATOR.make_seeds(1)[:, 0]
+        return generator().make_seeds(1)[:, 0]
     with tf.device(_KEYS[-1].device):
         _KEYS[-1], seed = tf.unstack(tf.random.experimental.stateless_split(_KEYS[-1], 2))
     return seed
@@ -104,7 +115,7 @@ class TensorflowRandomBackend(RandomBackend[tf.Tensor]):
 
     @staticmethod
     def _set_seed(seed: int):
-        GENERATOR.reset_from_seed(seed)
+        generator().reset_from_seed(seed)
 
     @staticmethod
     def _key(seed: int | None = None) -> tf.Tensor:
