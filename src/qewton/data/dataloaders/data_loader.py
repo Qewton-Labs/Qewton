@@ -221,7 +221,9 @@ class DataLoader(DataNode[TensorType]):
             EvaluationPhase.TRAIN: self.permutation[0:train_end],
             EvaluationPhase.VALIDATION: self.permutation[train_end:val_end],
             EvaluationPhase.TEST: test_indices,
-            EvaluationPhase.ALWAYS: self.permutation[0:n_samples],
+            # a copy: reshuffling it must not move samples between the
+            # other splits, which are views of the permutation
+            EvaluationPhase.ALWAYS: self.permutation[0:n_samples].copy(),
         }
         self._phase_data_sets = {
             EvaluationPhase.TRAIN: self.data_set,
@@ -281,18 +283,41 @@ class DataLoader(DataNode[TensorType]):
         # that waits for the device's queue (TensorFlow) then waits only for
         # the steps before this one
         self._next_batches[self.mode] = self._start_batch(self._progress[self.mode])
-        batch = started.transfer.result()
+        batch = self._batch_values(started)
         batch = tuple(batch) if len(batch) > 1 else batch[0]
         if self.step is not None:
             self._last_batches[self.mode] = (self.step, batch)
         return batch
 
     def _batch_start(self, split_indices: np.ndarray) -> int:
-        """Where the next batch of the current split starts; at the end of
-        the split, the split starts again (reshuffled)."""
-        if self._progress.get(self.mode, 0) >= self._end_of(split_indices):
+        """Where the next batch of the current split starts. The first batch
+        of a phase arranges the split (:meth:`_arrange`); at the end of the
+        split, the split starts again (reshuffled)."""
+        if self.mode not in self._progress:
+            self._progress[self.mode] = 0
+            self._arrange(split_indices, self._phase_rng() if self.shuffle_data.value else None)
+            self._placed_splits.pop(self.mode, None)
+        if self._progress[self.mode] >= self._end_of(split_indices):
             self._restart_split(split_indices)
-        return self._progress.get(self.mode, 0)
+        return self._progress[self.mode]
+
+    def _batch_stop(self, split_indices: np.ndarray, start: int) -> int:
+        """Where the batch of the current split from position `start` ends:
+        after `current_batch_size` samples, or at the end of the split. A
+        subclass may end batches earlier (e.g. the `MeshDataLoader` at the
+        end of the samples of a mesh)."""
+        return min(start + self.current_batch_size, len(split_indices))
+
+    def _arrange(self, split_indices: np.ndarray, rng: np.random.Generator | None) -> None:
+        """Reorder the split of the current phase in place: at the start of
+        its first pass and after every reshuffle. `rng` draws the random
+        choices; None without shuffling. Does nothing here; e.g. the
+        `MeshDataLoader` groups the samples by mesh."""
+
+    def _batch_values(self, started: "_StartedBatch") -> list:
+        """The values of a started batch, on the device: the outputs of the
+        loader, in the order of its ports."""
+        return started.transfer.result()
 
     def _batch_done(self, split_indices: np.ndarray, stop: int) -> None:
         """The batch up to `stop` is taken: the position moves there, and at
@@ -333,7 +358,7 @@ class DataLoader(DataNode[TensorType]):
         (varying); advances the position as :meth:`forward` does."""
         split_indices = self._permutation_splits[self.mode]
         start = self._batch_start(split_indices)
-        size = min(self.current_batch_size, len(split_indices) - start)
+        size = self._batch_stop(split_indices, start) - start
         order = self._order_on_device()
         self._batch_done(split_indices, start + size)
         device = self.backend.device_of(order)
@@ -378,19 +403,26 @@ class DataLoader(DataNode[TensorType]):
     def _restart_split(self, split_indices: np.ndarray) -> None:
         self._progress[self.mode] = 0
         if self.shuffle_data.value:
-            if self.mode not in self._phase_rngs:
-                order = np.random.SeedSequence(self._order_seed, spawn_key=(self.mode.value,))
-                self._phase_rngs[self.mode] = np.random.default_rng(order)
-            self._phase_rngs[self.mode].shuffle(split_indices)
-            # splits are views of one permutation: every order changed
-            self._placed_splits = {}
+            rng = self._phase_rng()
+            rng.shuffle(split_indices)
+            self._arrange(split_indices, rng)
+            self._placed_splits.pop(self.mode, None)
+
+    def _phase_rng(self) -> np.random.Generator:
+        """The generator of the reshuffles of the current phase, independent
+        of those of the other phases."""
+        if self.mode not in self._phase_rngs:
+            order = np.random.SeedSequence(self._order_seed, spawn_key=(self.mode.value,))
+            self._phase_rngs[self.mode] = np.random.default_rng(order)
+        return self._phase_rngs[self.mode]
 
     def _start_batch(self, start: int) -> "_StartedBatch":
         """The batch of the current split from position `start`: the one
         the phase started before if it has the same data set and indices,
         else a new one."""
-        stop = start + self.current_batch_size
-        indices = self._permutation_splits[self.mode][start:stop].copy()
+        split_indices = self._permutation_splits[self.mode]
+        stop = self._batch_stop(split_indices, start)
+        indices = split_indices[start:stop].copy()
         data_set = self._phase_data_sets[self.mode]
         started = self._next_batches.pop(self.mode, None)
         if (

@@ -35,7 +35,9 @@ class TorchTransferBackend(TransferBackend[torch.Tensor]):
         if target.type != "cuda" or any(value.device.type != "cpu" for value in values):
             return CompletedTransfer([value.to(target) for value in values])
         stream = torch.cuda.Stream(target)
-        pinned = [value.pin_memory() for value in values]
+        # a view whose elements share memory (e.g. broadcast with expand)
+        # cannot be pinned; the copy on the device is dense anyway
+        pinned = [value.contiguous().pin_memory() for value in values]
         with torch.cuda.stream(stream):
             moved = [value.to(target, non_blocking=True) for value in pinned]
         copied = torch.cuda.Event()

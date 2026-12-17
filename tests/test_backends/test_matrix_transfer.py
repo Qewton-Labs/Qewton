@@ -43,3 +43,15 @@ def test_transfer(backend, source, target):
         assert backend.device_of(value) == target
         assert backend.dtype_of(value) is dtype
         np.testing.assert_array_equal(backend.to_numpy(value), values)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_torch_transfers_a_broadcast_view_to_a_gpu():
+    """A data set may return a value broadcast without copying (e.g. the same
+    values for every sample of a batch); its elements share memory."""
+    from qewton.backends.torch.base import TorchBackend
+
+    shared = torch.arange(3.0)[None].expand(4, 3)
+    moved = TorchBackend.transfer.start([shared], cuda(0)).result()[0]
+    assert TorchBackend.device_of(moved) == cuda(0)
+    np.testing.assert_array_equal(moved.cpu().numpy(), shared.numpy())
