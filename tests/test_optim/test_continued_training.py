@@ -5,10 +5,6 @@ trainer moved to another backend (`Graph.to_backend`,
 
 Two runs of k steps give the weights of one run of 2k steps: exactly in
 one backend, up to the rounding of the backends' kernels across a move.
-An L-BFGS training of torch or JAX differs from run to run by rounding
-(also two equal runs), so here L-BFGS shows only that it goes on (its
-counts and history); tests/test_backends/test_optimizer_state.py checks
-its state exactly.
 """
 
 import itertools
@@ -41,7 +37,7 @@ CASES = {
     "lbfgs": (LBFGS, {"max_iter": 4, "history_size": 3}, 0.5, False),
     "lbfgs-wolfe": (LBFGS, {"max_iter": 4, "history_size": 3, "line_search_fn": "strong_wolfe"}, 1.0, False),
 }
-EXACT = [case for case in CASES if not case.startswith("lbfgs")]
+EXACT = list(CASES)
 LBFGS_CASES = [case for case in CASES if case.startswith("lbfgs")]
 
 
@@ -150,8 +146,11 @@ def test_training_goes_on_in_another_backend(source, target, case, tmp_path):
     graph.to_backend(target)
     trainer.to_backend(target)
     _run(trainer)
+    # the strong Wolfe line search amplifies the backends' different rounding:
+    # within torch a change of 1e-7 in the weights grows to 4e-5 in 3 steps
+    atol = 1e-3 if case == "lbfgs-wolfe" else 1e-4
     for got, expected in zip(_weights(model), _twice_in_one_run(source, case, tmp_path)):
-        np.testing.assert_allclose(got, expected, rtol=1e-3, atol=1e-4)
+        np.testing.assert_allclose(got, expected, rtol=1e-3, atol=atol)
     assert all(n.backend is target for n in parameter_nodes(model))
 
 

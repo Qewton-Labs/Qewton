@@ -3,6 +3,7 @@
 import warnings
 
 from qewton.backends.optim import Compilation
+from qewton.graphs.ordered_set import OrderedSet
 from qewton.optim.trainer.base_trainer import Trainer
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallback
@@ -66,7 +67,8 @@ class GraphBasedTrainer(Trainer):
 
     Attributes:
         graphs (list of Graph): All graphs of this trainer.
-        all_nodes (set of Node): All nodes of all graphs.
+        all_nodes (OrderedSet of Node): All nodes of all graphs, in the order of the graphs
+            and of their nodes.
         training_objectives (list of Constraint): The optimized constraints.
         training_constraints (set of Constraint): The constraints evaluated in
             the training phase.
@@ -107,7 +109,7 @@ class GraphBasedTrainer(Trainer):
 
         # First find all nodes from all graphs (without duplicates)
         self.graphs = graphs
-        self.all_nodes = set[Node]()
+        self.all_nodes = OrderedSet[Node]()
         for graph in graphs:
             for node in graph.nodes:
                 self.all_nodes.add(node)

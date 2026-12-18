@@ -74,7 +74,7 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
         while isinstance(data, jax.core.Tracer):
             # JVP tracers keep their primal, batching tracers their value
             data = getattr(data, "primal", getattr(data, "val", None))
-        if data is None:
+        if not isinstance(data, jax.Array):  # e.g. a jaxpr variable under `jit`
             return qewton_device(jax.devices()[0])
         (device,) = data.devices()
         return qewton_device(device)

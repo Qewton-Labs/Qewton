@@ -64,6 +64,16 @@ Edges created by `connect_from_outside_of_graph` carry data that already
 exists when the graph starts (e.g. inside a `GraphNode`). They are ignored
 when sorting, so the receiving node can run first.
 
+### Nodes keep the order they were added in
+
+`Graph.nodes` is an `OrderedSet` (and so is the trainer's `all_nodes`), not
+a `set`: a set iterates in the order of the nodes' addresses, which changes
+from run to run. The trainable parameters are gathered in the order of the
+nodes, and an optimizer that sums over all of them (L-BFGS: dot products of
+the flat parameters) rounds differently in another order: two equal
+trainings differed by 1e-5 to 5e-4. The `OrderedSet` is saved with its
+order; files saved before load a `set`, which works the same, in its order.
+
 ## GraphNodes
 
 ### Inner graphs run in place (GN1)

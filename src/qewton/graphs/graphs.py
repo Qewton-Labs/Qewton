@@ -28,6 +28,7 @@ from qewton.graphs.nodes import (
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
+from qewton.graphs.ordered_set import OrderedSet
 from qewton.backends.selection import backend_of
 from qewton.backends.base import Backend
 from qewton.backends.moving import moves, moving
@@ -80,7 +81,7 @@ class Graph(Serializable):
     """
 
     def __init__(self):
-        self.nodes: set[Node] = set[Node]()
+        self.nodes: OrderedSet[Node] = OrderedSet()
         self.sorted_nodes: list[Node] = []
         self.graph_was_sorted = False
         self.mode = EvaluationPhase.ALWAYS
@@ -534,7 +535,7 @@ class Graph(Serializable):
         """Leave the nodes, edges and configurations as they were if the
         body raises a DataConfigMismatchError. Merging can not be undone, so
         the configurations are matched again from the declarations."""
-        nodes = set(self.nodes)
+        nodes = list(self.nodes)
         incoming = {node: list(edges) for node, edges in self.incoming_edges.items()}
         outgoing = {node: list(edges) for node, edges in self.outgoing_edges.items()}
         from_outside = list(self.edges_from_outside)
