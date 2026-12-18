@@ -1,6 +1,7 @@
 """The DataLoader: batches, shuffles and splits a DataSet for the graph."""
 
 from typing import Any, NamedTuple
+import json
 import math
 import numpy as np
 
@@ -9,6 +10,7 @@ from qewton.backends.transfer import CompletedTransfer, Transfer
 from qewton.config.axes import BatchAxes, AxesDim
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.dtypes import Int64
+from qewton.config.saving.loading import Deserializer
 from qewton.data.dataloaders.base import DataNode
 from qewton.data.datasets import DataSet
 from qewton.graphs.nodes import NodeState, OutputPort, InputPort
@@ -196,14 +198,20 @@ class DataLoader(DataNode[TensorType]):
                 self.test_permutation = np.arange(len(self.test_data_set))
 
     def _setup_iteration(self):
-        """Calculates index splits for different evaluation phases
-        (Train, Val, Test).
+        """Draws the order of the samples and splits it for the evaluation
+        phases (Train, Val, Test).
         """
         self._progress = {}
         self._next_batches = {}
         self._last_batches = {}
         self._placed_splits = {}
         self._set_permutation()
+        self._split_permutation()
+
+    def _split_permutation(self):
+        """Splits the order of the samples for the evaluation phases. The
+        splits are views of `permutation`: reshuffling one changes the order
+        of all samples too."""
         n_samples = len(self.permutation)
         r_train, r_val, _ = self.splitting_ratio
 
@@ -429,6 +437,37 @@ class DataLoader(DataNode[TensorType]):
         # placed orders are placed anew
         return {**self.__dict__, **_empty_device_state()}
 
+    def _collect_serializable_attributes(self) -> tuple[list, list]:
+        # As for pickling, what is bound to the device is not saved. The
+        # splits are split from the order again on load: saved, they would
+        # be loaded as copies, no longer views of one order.
+        state = self.__getstate__()
+        del state["_permutation_splits"]
+        # A numpy Generator can not be saved: the states of the bit
+        # generators are, so a loaded loader shuffles on where this one
+        # stopped. They are saved as JSON text, since a dict is only filled
+        # after load() is called.
+        state["_rng"] = json.dumps(self._rng.bit_generator.state)
+        state["_phase_rngs"] = json.dumps(
+            [
+                [phase.value, rng.bit_generator.state]
+                for phase, rng in self._phase_rngs.items()
+            ]
+        )
+        return list(state), list(state.values())
+
+    def load(self, serializer: Deserializer, data_config: dict) -> None:
+        super().load(serializer, data_config)
+        self._rng = _generator(json.loads(self._rng))
+        self._phase_rngs = {
+            EvaluationPhase(phase): _generator(state)
+            for phase, state in json.loads(self._phase_rngs)
+        }
+        self._permutation_splits = {}
+        # a loader that was set up has an order (an array; else an empty list)
+        if len(self.permutation) > 0:
+            self._split_permutation()
+
     def cache(self, n_batches=-1):
         return
 
@@ -453,6 +492,13 @@ def _empty_device_state() -> dict:
     next batches, the batches of the last steps, the placed orders and the
     positions of a batch."""
     return {"_next_batches": {}, "_last_batches": {}, "_placed_splits": {}, "_step_positions": {}}
+
+
+def _generator(state: dict) -> np.random.Generator:
+    """A numpy Generator whose bit generator is in `state`."""
+    rng = np.random.default_rng()
+    rng.bit_generator.state = state
+    return rng
 
 
 class _StartedBatch(NamedTuple):
