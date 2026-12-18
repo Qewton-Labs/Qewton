@@ -1,6 +1,7 @@
 from .base import Backend, TensorType, DeepLearningBackend, ComputingBackend
 from .numpy.base import NumPyBackend
 from .precision import Float32Precision
+from .moving import BackendData
 from .selection import (
     KNOWN_BACKENDS,
     backend_in_use,

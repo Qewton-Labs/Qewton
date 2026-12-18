@@ -3,10 +3,11 @@ from qewton.backends.base import ComputingBackend
 from qewton.config.axes import FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
-from qewton.geometries.base import DiscreteGeometry
+from qewton.geometries.base import DiscreteGeometry, Geometry
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
 from qewton.graphs.nodes import InputPort, Node, OutputPort
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class MeshInterpolationNode(Node[TensorType]):
@@ -33,6 +34,9 @@ class MeshInterpolationNode(Node[TensorType]):
             geometry with discretization_points, of shape
             (*target_geometry.shape, mesh_geometry.variable.dim).
     """
+
+    mesh_geometry: BackendData[MeshGeometry]
+    target_geometry: BackendData[Geometry]
 
     def __init__(
         self,

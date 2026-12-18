@@ -57,3 +57,15 @@ host-bound (7.6 ms native eager, 1.19 ms as one recorded step).
   every backend; where it cannot run, the step runs as `REGIONS` with a
   warning naming the reason. `DataLoader(drop_last=True)` is the default, so training
   batches have one shape and compile once.
+
+## A phase goes on where it stopped
+An `OptimizationPhase` keeps its optimizer between runs: the next
+`Trainer.run` builds the optimizer for the current parameter values and
+loads the state of the previous one (`OptimBackend.state_of`/`load_state`)
+and the steps of its schedule. Building anew and loading every time serves
+the cases alike: parameters that are new tensors (moved to a device or
+another backend), an optimizer of another backend after
+`Trainer.to_backend`. `reset` (`Trainer.reset_optimizers`) starts anew, as
+every run did before; the tuner resets the copy of the trainer each trial
+gets. A state that does not fit (sizes changed) raises instead of being
+dropped silently.

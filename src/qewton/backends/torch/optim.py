@@ -7,7 +7,9 @@ from typing import Any
 import torch
 from torch.profiler import record_function
 
-from qewton.backends.optim import Compilation, OptimBackend, RunInputs, StepFunction
+import numpy as np
+
+from qewton.backends.optim import Compilation, OptimBackend, RunInputs, StepFunction, check_state
 from qewton.backends.profile import Component, Scope
 from qewton.backends.torch.profile import TorchProfileBackend, TorchTrace, replay_scope, template_scope
 from qewton.backends.torch.grad import TorchGradBackend
@@ -72,6 +74,90 @@ class TorchOptimBackend(OptimBackend[torch.Tensor]):
                 return sum(size(v) for v in state)
             return 0
         return size(list(optimizer.state.values()))
+
+    @staticmethod
+    def state_of(optimizer: torch.optim.Optimizer) -> dict:
+        params = _parameters_of(optimizer)
+        if isinstance(optimizer, torch.optim.LBFGS):
+            state = optimizer.state.get(params[0], {})
+            exported = {"kind": "lbfgs", "func_evals": int(state.get("func_evals", 0)),
+                        "n_iter": int(state.get("n_iter", 0))}
+            if state.get("d") is not None:
+                exported.update(
+                    d=_array(state["d"]), t=float(state["t"]),
+                    old_dirs=[_array(x) for x in state["old_dirs"]],
+                    old_stps=[_array(x) for x in state["old_stps"]],
+                    ro=[float(r) for r in state["ro"]], H_diag=float(state["H_diag"]),
+                    prev_flat_grad=_array(state["prev_flat_grad"]), prev_loss=float(state["prev_loss"]))
+            return exported
+        states = [optimizer.state.get(p, {}) for p in params]
+        if isinstance(optimizer, torch.optim.Adam):
+            if not states or "exp_avg" not in states[0]:
+                return {"kind": "adam", "step": 0, "exp_avg": None, "exp_avg_sq": None, "max_exp_avg_sq": None}
+            amsgrad = optimizer.param_groups[0]["amsgrad"]
+            return {
+                "kind": "adam", "step": int(states[0]["step"]),
+                "exp_avg": [_array(s["exp_avg"]) for s in states],
+                "exp_avg_sq": [_array(s["exp_avg_sq"]) for s in states],
+                "max_exp_avg_sq": [_array(s["max_exp_avg_sq"]) for s in states] if amsgrad else None,
+            }
+        if isinstance(optimizer, torch.optim.SGD):
+            buffers = [s.get("momentum_buffer") for s in states]
+            if all(b is None for b in buffers):
+                return {"kind": "sgd", "momentum_buffer": None}
+            return {"kind": "sgd", "momentum_buffer": [None if b is None else _array(b) for b in buffers]}
+        raise TypeError(f"No state of {type(optimizer).__name__} in torch's terms.")
+
+    @staticmethod
+    def load_state(optimizer: torch.optim.Optimizer, state: dict, values: list) -> None:
+        del values  # the optimizer holds the parameters; `load_state_dict` places the state on them
+        params = _parameters_of(optimizer)
+        kind = ("lbfgs" if isinstance(optimizer, torch.optim.LBFGS)
+                else "adam" if isinstance(optimizer, torch.optim.Adam) else "sgd")
+        check_state(state, kind, [tuple(_real(p).shape) for p in params])
+        loaded: dict = {}
+        if kind == "lbfgs":
+            first = params[0]
+            loaded[0] = {"func_evals": state["func_evals"], "n_iter": state["n_iter"]}
+            if state.get("d") is not None:
+                flat = lambda a: torch.as_tensor(np.asarray(a), device=first.device)  # noqa: E731
+                loaded[0].update(
+                    d=flat(state["d"]), t=state["t"],
+                    old_dirs=[flat(x) for x in state["old_dirs"]],
+                    old_stps=[flat(x) for x in state["old_stps"]],
+                    ro=[flat(np.asarray(r, state["d"].dtype)) for r in state["ro"]],
+                    H_diag=flat(np.asarray(state["H_diag"], state["d"].dtype)),
+                    prev_flat_grad=flat(state["prev_flat_grad"]), prev_loss=state["prev_loss"])
+        elif kind == "adam" and state["exp_avg"] is not None:
+            for i, p in enumerate(params):
+                entry = {"step": torch.tensor(float(state["step"]), dtype=torch.float32),
+                         "exp_avg": _like(state["exp_avg"][i], p),
+                         "exp_avg_sq": _like(state["exp_avg_sq"][i], p)}
+                if optimizer.param_groups[0]["amsgrad"]:
+                    maximum = state.get("max_exp_avg_sq")
+                    entry["max_exp_avg_sq"] = (_like(maximum[i], p) if maximum is not None
+                                               else entry["exp_avg_sq"].clone())
+                loaded[i] = entry
+        elif kind == "sgd" and state["momentum_buffer"] is not None:
+            for i, (p, buffer) in enumerate(zip(params, state["momentum_buffer"])):
+                if buffer is not None:
+                    loaded[i] = {"momentum_buffer": _like(buffer, p)}
+        optimizer.load_state_dict({"state": loaded, "param_groups": optimizer.state_dict()["param_groups"]})
+
+    @staticmethod
+    def schedule_steps(scheduler: Any) -> int:
+        return scheduler.last_epoch
+
+    @staticmethod
+    def set_schedule_steps(scheduler: Any, steps: int) -> None:
+        scheduler.last_epoch = steps
+        rates = scheduler._get_closed_form_lr()
+        for group, rate in zip(scheduler.optimizer.param_groups, rates):
+            if isinstance(group["lr"], torch.Tensor):  # a learning rate recorded in a CUDA graph
+                group["lr"].fill_(float(rate))
+            else:
+                group["lr"] = float(rate)
+        scheduler._last_lr = [float(rate) for rate in rates]
 
     @staticmethod
     def cleanup() -> None:
@@ -473,3 +559,26 @@ def _fused_if_possible(parameters: list, options: dict[str, Any]) -> dict[str, A
         p.is_cuda and p.is_floating_point() for p in parameters
     )
     return {**options, "fused": True} if fusable else options
+
+
+def _parameters_of(optimizer: torch.optim.Optimizer) -> list[torch.Tensor]:
+    return [p for group in optimizer.param_groups for p in group["params"]]
+
+
+def _real(value: torch.Tensor) -> torch.Tensor:
+    """A complex tensor as its real view, a real one unchanged."""
+    return torch.view_as_real(value) if value.is_complex() else value
+
+
+def _array(value: torch.Tensor) -> np.ndarray:
+    """A state tensor as NumPy array of its real view (`OptimBackend.state_of`)."""
+    return _real(value.detach()).cpu().numpy().copy()
+
+
+def _like(array: np.ndarray, parameter: torch.Tensor) -> torch.Tensor:
+    """The real view `array` as a state tensor of `parameter`: its dtype
+    (complex again for a complex parameter) and device."""
+    tensor = torch.as_tensor(np.asarray(array), device=parameter.device)
+    if parameter.is_complex():
+        tensor = torch.view_as_complex(tensor.contiguous())
+    return tensor.to(parameter.dtype)

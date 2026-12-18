@@ -107,15 +107,14 @@ class FunctionalConv(Node[TensorType]):
             self.batch_axes,
             self.feature_axes_x,
             self.geo_axes,
-            dtype=self.backend.default_dtype,
         )
 
     def weight_data_config(self):
-        return DC(self.feature_axes_weight, dtype=self.backend.default_dtype)
+        return DC(self.feature_axes_weight)
 
     def bias_data_config(self):
         return DC(
-            FeatureAxes(shape=(self.channel_dim_out,)), dtype=self.backend.default_dtype
+            FeatureAxes(shape=(self.channel_dim_out,))
         )
 
     def out_data_config(self):
@@ -123,7 +122,6 @@ class FunctionalConv(Node[TensorType]):
             self.batch_axes,
             FeatureAxes(shape=(self.channel_dim_out,)),
             self.geo_axes_out,
-            dtype=self.backend.default_dtype,
         )
 
     def forward(
@@ -672,7 +670,6 @@ class PoolingNode(Node[TensorType]):
             self.batch_axes,
             self.feature_axes,
             self.in_geo_axes,
-            dtype=self.backend.default_dtype,
         )
 
     def out_data_config(self):
@@ -680,7 +677,6 @@ class PoolingNode(Node[TensorType]):
             self.batch_axes,
             self.feature_axes,
             self.out_geo_axes,
-            dtype=self.backend.default_dtype,
         )
 
 
@@ -979,7 +975,6 @@ class Interpolate(Node[TensorType]):
             self.batch_axes,
             self.feature_axes,
             self.geo_axes_in,
-            dtype=self.backend.default_dtype,
         )
 
     def out_data_config(self):
@@ -987,7 +982,6 @@ class Interpolate(Node[TensorType]):
             self.batch_axes,
             self.feature_axes,
             self.geo_axes_out,
-            dtype=self.backend.default_dtype,
         )
 
     def forward(
@@ -1079,11 +1073,10 @@ class FunctionalBatchNorm(Node[TensorType]):
             self.batch_axes,
             self.feature_axes,
             self.geo_axes,
-            dtype=self.backend.default_dtype,
         )
 
     def parameter_data_config(self):
-        return DC(self.feature_axes, dtype=self.backend.default_dtype)
+        return DC(self.feature_axes)
 
     def forward(
         self,

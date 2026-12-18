@@ -233,6 +233,31 @@ class Trainer:
         """Set the target device for training."""
         self.device = device
 
+    def to_backend(self, backend) -> None:
+        """Optimize with `backend` from now on: the optimizers and schedules
+        of all phases become those of `backend`. A phase that ran goes on
+        from its state when it runs next, the state carried over to the new
+        backend (see :class:`OptimizationPhase`).
+
+        The graphs move on their own
+        (:meth:`~qewton.graphs.graphs.Graph.to_backend`); a phase whose
+        parameters are of another backend than its optimizer raises when it
+        starts.
+
+        Args:
+            backend: The deep learning backend to optimize with.
+        """
+        for phase in self.optimization_phases:
+            phase.optimizer.backend = backend
+            if phase.lr_scheduler is not None:
+                phase.lr_scheduler.backend = backend
+
+    def reset_optimizers(self) -> None:
+        """Start the optimizers of all phases anew at the next run (see
+        :meth:`OptimizationPhase.reset`), as in the first run."""
+        for phase in self.optimization_phases:
+            phase.reset()
+
     def check_tuning_constraints_exist(self, constraints):
         """Stub for checking tuning constraints compatibility."""
         return False

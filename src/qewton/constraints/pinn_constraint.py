@@ -121,7 +121,6 @@ class PINNConstraint(Constraint, GraphNode):
                         DataConfiguration(
                             EllipsisAxes(),
                             FeatureAxes(var.annotation),
-                            dtype=backend.default_dtype,
                         )
                     )
 

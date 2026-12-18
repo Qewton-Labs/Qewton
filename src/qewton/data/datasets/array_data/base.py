@@ -18,6 +18,7 @@ from qewton.config import DataConfiguration
 
 from qewton.config.saving.loading import Deserializer
 from qewton.data.datasets.base import DataSet
+from qewton.backends.moving import BackendData
 
 
 class ArrayLikeDataSet(DataSet):
@@ -48,6 +49,8 @@ class ArrayLikeDataSet(DataSet):
         ValueError: If no backend is given and none can be inferred from the
             data, or if a variable name appears in several data configs.
     """
+
+    _data: BackendData[list]
 
     def __init__(
         self,

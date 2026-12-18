@@ -29,6 +29,8 @@ from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
 from qewton.backends.selection import backend_of
+from qewton.backends.base import Backend
+from qewton.backends.moving import moves, moving
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
 
 if TYPE_CHECKING:
@@ -112,9 +114,12 @@ class Graph(Serializable):
         # drawn; per phase, the step of its next run.
         self._seed: int | None = None
         self._runs: dict[EvaluationPhase, int] = {}
+        # The number of moves between backends when the matching was made
+        # (see `_follow_moves`).
+        self._moves = moves()
 
     #: Rebuilt from the structure when needed, never saved.
-    _TRANSIENT = ("_matching", "_waiting", "_values", "_plan", "_inner_runs", "_kept")
+    _TRANSIENT = ("_matching", "_waiting", "_values", "_plan", "_inner_runs", "_kept", "_moves")
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
         keys = [k for k in self.__dict__ if k not in self._TRANSIENT]
@@ -124,6 +129,7 @@ class Graph(Serializable):
         super().load(serializer, data_config)
         self._matching, self._waiting, self._values, self._plan = Matching(), [], {}, None
         self._inner_runs, self._kept = frozenset(), None
+        self._moves = moves()
         # files saved before keys of runs
         self.__dict__.setdefault("_seed", None)
         self.__dict__.setdefault("_runs", {})
@@ -199,6 +205,71 @@ class Graph(Serializable):
 
     def _invalidate(self) -> None:
         self._plan = None
+
+    def _follow_moves(self) -> None:
+        """Match again if nodes moved to another backend since the last
+        matching (`Node.to_backend`, counted by `moves`): their ports
+        resolve to the new backend, and what was planned, compiled or
+        computed before belongs to the old one."""
+        if self._moves == moves():
+            return
+        self._plan, self._values, self._kept, self._compiled = None, {}, None, False
+        self._rematch()
+        self._moves = moves()
+
+    def to_backend(
+        self, backend: type, device: Device | str | None = None, from_backend: type | None = None
+    ) -> None:
+        """Move the nodes of this graph, inside GraphNodes too, to `backend`
+        (see :meth:`Node.to_backend`). The graph matches again before its
+        next run; the values of the last run are dropped.
+
+        A graph holding nodes of several backends (e.g. a part computing in
+        NumPy) moves only those of `from_backend`, so no part moves
+        unnoticed.
+
+        Args:
+            backend: The backend to move to.
+            device: The device of the moved tensors; None (default) keeps
+                each on its device.
+            from_backend: The backend whose nodes move; needed only if the
+                graph holds nodes of several backends.
+
+        Raises:
+            ValueError: If the graph holds nodes of several backends and
+                `from_backend` is not given.
+        """
+        if from_backend is None:
+            held = self._backends_held()
+            if len(held) > 1:
+                names = ", ".join(sorted(b.__name__ for b in held))
+                raise ValueError(
+                    f"The graph holds nodes of {names}; give `from_backend` to say whose move."
+                )
+        from qewton.graphs.control_nodes.graph_node import GraphNode
+
+        with moving(backend, device) as move:
+            if not move.begin(self, None):
+                return
+            for node in self.nodes:
+                if node.backend is Backend and isinstance(node, GraphNode):
+                    node.inner_graph.to_backend(backend, device, from_backend)
+                elif from_backend is None or node.backend is from_backend:
+                    node.to_backend(backend, device)
+            self._plan, self._values, self._kept, self._compiled = None, {}, None, False
+
+    def _backends_held(self) -> set:
+        """The concrete backends of the nodes of this graph, inside
+        GraphNodes too."""
+        from qewton.graphs.control_nodes.graph_node import GraphNode
+
+        held = set()
+        for node in self.nodes:
+            if node.backend is not Backend:
+                held.add(node.backend)
+            if isinstance(node, GraphNode):
+                held |= node.inner_graph._backends_held()
+        return held
 
     # region: Places
 
@@ -286,6 +357,7 @@ class Graph(Serializable):
             if "several places" in str(error):
                 raise
             return None
+        self._follow_moves()
         if not self._matching.has_place((path, port.node)):
             self._ensure_plan()
         return self._matched_config(path, port)
@@ -699,6 +771,7 @@ class Graph(Serializable):
                 was: no node or edge is added.
         """
         self._check_graph_was_sorted()
+        self._follow_moves()
         self._invalidate()
 
         def get_ports(
@@ -1102,6 +1175,7 @@ class Graph(Serializable):
     # region: Planning and running
 
     def _ensure_plan(self) -> None:
+        self._follow_moves()
         if self._plan is None:
             self._make_plan()
 

@@ -11,6 +11,7 @@ from qewton.backends.base import TensorType, ComputingBackend
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Bool, Int32
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class MeshGeometry(DiscreteGeometry[TensorType]):
@@ -24,6 +25,12 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional):
             Defaults to the backend in use.
     """
+
+    mesh: BackendData[Mesh]
+    bbox_min: BackendData[TensorType | None]
+    bbox_max: BackendData[TensorType | None]
+    v0: BackendData[TensorType | None]
+    inv_A: BackendData[TensorType | None]
 
     def __init__(
         self,

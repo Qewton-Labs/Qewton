@@ -320,7 +320,7 @@ class FNO(GraphNode, Generic[TensorType]):
         spatial dims."""
         channels = FeatureAxes(shape=(AxesDim(self.in_channels),))
         return DataConfiguration(
-            self.batch_axes, channels, self.space, dtype=self.backend.default_dtype
+            self.batch_axes, channels, self.space
         )
 
     def out_data_config(self) -> DataConfiguration:
@@ -328,7 +328,7 @@ class FNO(GraphNode, Generic[TensorType]):
         spatial dims of the input."""
         channels = FeatureAxes(shape=(AxesDim(self.out_channels),))
         return DataConfiguration(
-            self.batch_axes, channels, self.space, dtype=self.backend.default_dtype
+            self.batch_axes, channels, self.space
         )
 
     def forward(

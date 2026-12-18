@@ -234,7 +234,7 @@ class ConvolutionalEncoder(GraphNode, Generic[TensorType]):
         )
         space = GeometryAxes(shape=tuple(AxesDim(size) for size in self.input_shape))
         return DataConfiguration(
-            self.batch_axes, channels, space, dtype=self.backend.default_dtype
+            self.batch_axes, channels, space
         )
 
     def out_data_config(self) -> DataConfiguration:
@@ -244,7 +244,7 @@ class ConvolutionalEncoder(GraphNode, Generic[TensorType]):
             if self.output_var is not None
             else FeatureAxes(shape=(AxesDim(self.out_channels),))
         )
-        return DataConfiguration(self.batch_axes, channels, dtype=self.backend.default_dtype)
+        return DataConfiguration(self.batch_axes, channels)
 
     def upgrade(self, version: int) -> None:
         """See :meth:`~qewton.graphs.control_nodes.graph_node.GraphNode.upgrade`;

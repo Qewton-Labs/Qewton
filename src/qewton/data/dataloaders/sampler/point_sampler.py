@@ -27,6 +27,7 @@ from qewton.optim.parameters.number_hyperparameter import (
 from qewton.optim.parameters.categorical_hyperparameter import (
     CategoricalHyperparameter,
 )
+from qewton.backends.moving import BackendData
 
 
 @contextmanager
@@ -133,6 +134,10 @@ class PointSampler(DataNode[TensorType]):
     Notes:
         Subclasses must implement :meth:`sample_points`.
     """
+
+    geometry: BackendData[Geometry]
+    point_cache: BackendData[TensorType | None]
+    normal_cache: BackendData[TensorType | None]
 
     def __init__(
         self,
@@ -365,7 +370,6 @@ class PointSampler(DataNode[TensorType]):
             OutputPort(
                 DataConfiguration(
                     *axes,
-                    dtype=self.backend.default_dtype if self.backend else None,
                 ),
                 node=self,
                 name=variable.name,

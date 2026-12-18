@@ -11,6 +11,7 @@ from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Bool
 from qewton.geometries.discrete.product_mesh_geometry import product_of
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 def _grid_cells(shape: tuple[int, ...]) -> np.ndarray:
@@ -76,6 +77,8 @@ class GridGeometry(DiscreteGeometry[TensorType]):
             of ``Variable("x", 3)``); None otherwise. The factors carry no
             point filter.
     """
+
+    point_filter: BackendData[TensorType]
 
     def __init__(
         self,

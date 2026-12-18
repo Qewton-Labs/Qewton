@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from qewton.backends import resolve_backend
+from qewton.backends import backend_of, resolve_backend
 from qewton.backends.profile import Component, Scope
 from qewton.constraints.base import ConstraintObjective
 from qewton.optim.base import EvaluationPhase
@@ -174,6 +174,13 @@ class OptimizationPhase:
     OptimizationPhase manages optimizer setup, per-step execution, cleanup, and
     hyperparameter extraction for a single training stage.
 
+    The optimizer goes on where it stopped when the phase runs again (a
+    second `Trainer.run`): its state (moments, L-BFGS history) and the
+    steps of its schedule carry over, also to an optimizer of another
+    backend after `Trainer.to_backend` (see
+    :meth:`~qewton.backends.optim.OptimBackend.state_of`). :meth:`reset`
+    starts it anew.
+
     Args:
         optimizer (Optimizer): Optimizer wrapper defining the backend and params.
         lr (float | HyperParameter): Learning rate value or hyperparameter.
@@ -206,6 +213,18 @@ class OptimizationPhase:
         #: The parameters it optimizes, set when the phase starts.
         self.parameters: _TrainableParameterBase | None = None
         self.state_nodes: list = []
+        self.optimizer_obj = None
+        self.lr_scheduler_obj = None
+        # the backend that made `optimizer_obj` and its schedule
+        self._made_by = None
+
+    def reset(self) -> None:
+        """Start the optimizer anew when the phase runs next: without its
+        state (moments, L-BFGS history) and with its schedule at the start,
+        as in the first run."""
+        self.optimizer_obj = None
+        self.lr_scheduler_obj = None
+        self._made_by = None
 
     def get_hyperparameter(self) -> set[HyperParameter]:
         """Return the set of HyperParameter instances referenced by this phase.
@@ -239,16 +258,44 @@ class OptimizationPhase:
         function of the backend from it and the trainer's training step
         (see :meth:`~qewton.backends.optim.OptimBackend.step_function`).
 
+        The optimizer goes on from the state of the previous run, unless
+        the phase was reset (see the class).
+
         Args:
             trainer (Trainer): Trainer instance used to configure the optimizer.
+
+        Raises:
+            ValueError: If the parameters are tensors of another backend than
+                the optimizer's (move the trainer, `Trainer.to_backend`), or
+                the state of the previous run does not fit the parameters
+                (e.g. their sizes changed; `reset` the phase).
         """
         self.parameters = trainer.trainable_parameters
         self.state_nodes = trainer.state_nodes
-        self.optimizer_obj = self.optimizer(
-            self.parameters.values(), self.lr.value, **self.optimizer_args
-        )
+        values = self.parameters.values()
+        backend = self.optimizer.backend
+        for value in values:
+            if backend_of(value) is not backend:
+                name = resolve_backend(value).__name__
+                raise ValueError(
+                    f"The parameters are tensors of {name}, the optimizer of this phase is of "
+                    f"{backend.__name__}; move the trainer as well (trainer.to_backend({name}))."
+                )
+        previous = None
+        if self.optimizer_obj is not None:
+            made_by = self._made_by.optim
+            steps = None if self.lr_scheduler_obj is None else made_by.schedule_steps(self.lr_scheduler_obj)
+            previous = (made_by.state_of(self.optimizer_obj), steps)
+        self.optimizer_obj = self.optimizer(values, self.lr.value, **self.optimizer_args)
+        self.lr_scheduler_obj = None
         if self.lr_scheduler is not None:
             self.lr_scheduler_obj = self.lr_scheduler.build_scheduler(self.optimizer_obj)
+        if previous is not None:
+            state, steps = previous
+            backend.optim.load_state(self.optimizer_obj, state, values)
+            if steps is not None and self.lr_scheduler_obj is not None:
+                backend.optim.set_schedule_steps(self.lr_scheduler_obj, steps)
+        self._made_by = backend
         self._earlier_compilations = 0
         self._make_step_function(trainer.training_step)
 

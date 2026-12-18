@@ -9,6 +9,7 @@ from qewton.config.variables import Variable
 from qewton.backends.base import TensorType, ComputingBackend
 from qewton.config.devices import Device, cpu
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class Circle(ContinuousGeometry[TensorType]):
@@ -22,6 +23,8 @@ class Circle(ContinuousGeometry[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
             should use for computations, etc. Defaults to the backend in use.
     """
+
+    center: BackendData[TensorType]
 
     def __init__(
         self,

@@ -10,6 +10,7 @@ from qewton.backends.base import TensorType, ComputingBackend
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class Sphere(ContinuousGeometry[TensorType]):
@@ -23,6 +24,9 @@ class Sphere(ContinuousGeometry[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
             should use for computations, etc. Defaults to the backend in use.
     """
+
+    center: BackendData[TensorType]
+    radius: BackendData[TensorType]
 
     def __init__(
         self,

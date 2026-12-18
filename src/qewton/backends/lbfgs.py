@@ -83,6 +83,40 @@ class LBFGS:
             r = r + (al[i] - be_i) * old_stps[i]
         return r, old_dirs, old_stps, ro, H_diag, math.sum(flat_grad * r)
 
+    def exported_state(self, to_numpy: Callable[[Any], Any]) -> dict:
+        """The state in torch's terms (`OptimBackend.state_of`), with the
+        vectors of the backend made NumPy arrays by `to_numpy`."""
+        from qewton.backends.optim import lbfgs_history_to_lists
+
+        state = self.state
+        exported = {"kind": "lbfgs", "func_evals": int(state["func_evals"]), "n_iter": int(state["n_iter"])}
+        if state.get("d") is not None:
+            old_dirs, old_stps, ro = lbfgs_history_to_lists(
+                to_numpy(state["old_dirs"]), to_numpy(state["old_stps"]), to_numpy(state["ro"]))
+            exported.update(d=to_numpy(state["d"]), t=float(state["t"]), old_dirs=old_dirs,
+                            old_stps=old_stps, ro=ro, H_diag=float(to_numpy(state["H_diag"])),
+                            prev_flat_grad=to_numpy(state["prev_flat_grad"]),
+                            prev_loss=float(state["prev_loss"]))
+        return exported
+
+    def load_exported_state(self, state: dict, build: Callable[[Any], Any]) -> None:
+        """Take a state in torch's terms (`OptimBackend.load_state`), its
+        arrays made vectors of the backend by `build`."""
+        import numpy as np
+
+        from qewton.backends.optim import lbfgs_history_to_arrays
+
+        self.state = {"func_evals": int(state["func_evals"]), "n_iter": int(state["n_iter"])}
+        if state.get("d") is not None:
+            d = np.asarray(state["d"])
+            old_dirs, old_stps, ro = lbfgs_history_to_arrays(
+                state["old_dirs"], state["old_stps"], state["ro"], self.history_size, d.size, d.dtype)
+            self.state.update(d=build(d), t=float(state["t"]), old_dirs=build(old_dirs),
+                              old_stps=build(old_stps), ro=build(ro),
+                              H_diag=build(np.asarray(state["H_diag"], d.dtype)),
+                              prev_flat_grad=build(np.asarray(state["prev_flat_grad"])),
+                              prev_loss=float(state["prev_loss"]))
+
     def update(self, x: Any, loss_and_grad: Callable[[Any], tuple[float, Any]]) -> Any:
         """One step on the flat parameters `x` (a vector of the backend),
         with `loss_and_grad(x)` giving the loss (a float) and the flat

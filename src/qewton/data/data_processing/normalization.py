@@ -11,6 +11,7 @@ from qewton.graphs.graphs import Graph
 from qewton.config.axes import EllipsisAxes, BatchAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]):
@@ -27,6 +28,9 @@ class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]
         backend (type[ComputingBackend[TensorType]], optional):
             Defaults to the backend in use.
     """
+
+    mean: BackendData[TensorType]
+    std: BackendData[TensorType]
 
     data_axes = EllipsisAxes()
     batch_axes = BatchAxes(None)
@@ -120,6 +124,8 @@ class InverseStdNormalizationNode(GraphNode[TensorType], DataProcessingNode[Tens
             the initial normalization we want to invert.
         name (str, optional): Defaults to "Inverse Std. Norm. Node".
     """
+
+    data_source_node: BackendData[StdNormalizationNode]
 
     data_axes = EllipsisAxes()
     batch_axes = BatchAxes(None)

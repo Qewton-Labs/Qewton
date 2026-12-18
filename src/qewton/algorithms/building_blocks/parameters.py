@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from typing import Any, Annotated
 
 from qewton.backends.base import DeepLearningBackend, TensorType
+from qewton.backends.moving import BackendData
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.parameters.trainable_parameters import TrainableParameters
 from qewton.config.data_configurations import DataConfiguration
@@ -45,6 +46,9 @@ class ParameterNode(Node[TensorType]):
     #: they differ from the keys of runs (`Graph.run_key`).
     INITIAL_VALUES = 0x494E4954
 
+    initial_value: BackendData[TensorType | None]
+    _trainable_parameter: BackendData[TensorType | None]
+
     def __init__(
         self,
         shape: tuple[int | HyperParameter, ...],
@@ -59,7 +63,7 @@ class ParameterNode(Node[TensorType]):
         self.shape = tuple(
             HyperParameter.from_value(s, f"shape_{i}") for i, s in enumerate(shape)
         )
-        self._trainable_parameter: Any | None = None
+        self._trainable_parameter = None
         self.init = init
         self.fans = fans
         self.dtype = dtype
@@ -145,7 +149,6 @@ class ParameterNode(Node[TensorType]):
         return DataConfiguration(
             EllipsisAxes(),
             FeatureAxes(shape=tuple(AxesDim(hp) for hp in self.shape)),
-            dtype=self.backend.default_dtype,  # type: ignore
         )
 
     def run(self) -> None:
@@ -195,6 +198,29 @@ class ParameterNode(Node[TensorType]):
 
     def _parameters_to_save(self):
         return TrainableParameters(self, self._parameter())
+
+    def to_backend(self, backend, device=None) -> None:
+        """Move the values to `backend` (see :meth:`Node.to_backend`), as
+        a parameter of `backend` (fixed if the node is FIXED); values not
+        drawn yet are drawn by `backend`, from the same key.
+
+        Raises:
+            ValueError: If `backend` is no deep learning backend.
+        """
+        if not issubclass(backend, DeepLearningBackend):
+            raise ValueError(
+                f"{self.name} cannot move to {backend.__name__}: parameters need a deep "
+                "learning backend."
+            )
+        moves_now = self.backend is not backend
+        super().to_backend(backend, device)
+        if device is not None:
+            self._device = device
+        if moves_now and self._trainable_parameter is not None:
+            parameter = backend.param.initialize(self._trainable_parameter)
+            if self.state == NodeState.FIXED:
+                parameter = backend.param.requires_grad(parameter, False)
+            self._trainable_parameter = parameter
 
     def to(self, device):
         self._device = device

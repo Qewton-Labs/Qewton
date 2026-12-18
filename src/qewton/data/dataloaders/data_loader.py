@@ -4,7 +4,7 @@ from typing import Any, NamedTuple
 import math
 import numpy as np
 
-from qewton.backends import Backend, TensorType
+from qewton.backends import Backend, BackendData, TensorType
 from qewton.backends.transfer import CompletedTransfer, Transfer
 from qewton.config.axes import BatchAxes, AxesDim
 from qewton.config.data_configurations import DataConfiguration
@@ -81,6 +81,10 @@ class DataLoader(DataNode[TensorType]):
         ValueError: At the first training batch, if `drop_last` and the
             training split has fewer samples than one batch.
     """
+
+    data_set: BackendData[DataSet]
+    test_data_set: BackendData[DataSet | None]
+    _phase_data_sets: BackendData[dict]
 
     def __init__(
         self,
@@ -162,9 +166,7 @@ class DataLoader(DataNode[TensorType]):
                 axes[0].shape[0].size >= largest_batch_size
             ), "Batch can not be larger than dataset size."
             axes[0] = self.batch_axes
-            new_config = DataConfiguration(
-                *axes, dtype=backend.default_dtype if backend else Any
-            )
+            new_config = DataConfiguration(*axes)
             self._output_ports.append(
                 OutputPort(
                     new_config,
@@ -423,6 +425,15 @@ class DataLoader(DataNode[TensorType]):
         if device != self._device:
             self.__dict__.update(_empty_device_state())
         super().to(device)
+
+    def to_backend(self, backend, device=None) -> None:
+        """Move the loader and its data sets to `backend` (see
+        :meth:`Node.to_backend`); as in :meth:`to`, what was started or
+        placed before is dropped and made anew. The order of the batches
+        goes on where it was."""
+        if backend is not self.backend:
+            self.__dict__.update(_empty_device_state())
+        super().to_backend(backend, device)
 
     def __getstate__(self):
         # a started batch is bound to its device stream and is started anew;

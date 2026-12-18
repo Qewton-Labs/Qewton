@@ -10,6 +10,7 @@ from qewton.backends.base import TensorType, ComputingBackend
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32, Int32
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class Triangle(ContinuousGeometry[TensorType]):
@@ -27,6 +28,10 @@ class Triangle(ContinuousGeometry[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
             should use for computations, etc. Defaults to the backend in use.
     """
+
+    origin: BackendData[TensorType]
+    corner_1: BackendData[TensorType]
+    corner_2: BackendData[TensorType]
 
     def __init__(
         self,

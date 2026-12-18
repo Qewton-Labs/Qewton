@@ -159,7 +159,9 @@ values. Saving stays per backend.
 The optimizers are torch's algorithms: TF implements Adam/AMSGrad and SGD
 as torch does (Keras has no L-BFGS, and its Adam decouples the weight
 decay), JAX uses optax (only the learning rate is a hyperparameter of its
-state, set by the schedules). The optimizer's own state lives in variables
+state, set by the schedules), with an own transformation for AMSGrad:
+optax's `amsgrad` takes the maximum of the bias-corrected second moments,
+torch's of the moments themselves, which steps differently. The optimizer's own state lives in variables
 in TF, updated in place (measured with 34M parameters: the same step time
 as variables for everything, +10 % peak memory; moments as tensors too:
 +60 %). Complex parameters are optimized as real and imaginary part, as
@@ -392,3 +394,61 @@ couples the members through one line search.
 | Data-parallel training (R15) | gradients reduced inside `optimization_step`/`step_function` (DDP, `tf.distribute`, JAX sharding); keys per rank by `fold_in` |
 | Mixed precision (R18) | the precision switch extended by a policy |
 | Export of a trained graph (ONNX, StableHLO, SavedModel) | a graph run is one function |
+
+## Moving between backends
+
+### Marked attributes move, nothing else (R4)
+
+`to_backend` changes the node, graph or geometry itself, so the objects a
+user holds stay valid. What moves is declared by the classes:
+`BackendData[T]` (`backends/moving.py`) is `Annotated[T, mark]` on the
+attribute's declaration, inherited by subclasses and read once per class.
+Walking all attributes found the data too, but would also convert data a
+node keeps in another backend on purpose (NumPy arrays on the host) without
+anyone seeing it; names as strings or a registry like torch's buffers
+(`__setattr__` on every assignment) were the alternatives. A marked
+attribute may hold tensors, containers and objects that move themselves:
+those with `to_backend` (nodes, graphs, geometries) and those with marks
+of their own (data sets, meshes), whose `backend` is set too. The defaults
+of input ports move with their node (a fitted mean of a normalization). One
+move converts each object once and each tensor once, so shared data stays
+shared (a mesh's vertices and its geometry's points).
+
+The marks cannot be forgotten silently: after a move, a tensor of the old
+backend left in a moved object (through containers and Qewton's objects,
+not into nodes, graphs or marked objects, which a partial move may leave
+behind) raises, naming the attribute. Tensors move through NumPy;
+DLPack would keep them on the GPU, but shares memory between libraries
+that update in place (torch) and those that assume immutable arrays (JAX),
+so it needs a copy on the device and a GPU to test.
+
+### Graphs follow moves by a counter
+
+A node does not know the graphs it is part of. Every move counts
+(`moves()`); a graph matches again before its next plan, run, `config_of`
+or connection when moves happened since it matched last, and drops what it
+planned, compiled and computed. A comparison of two integers per run;
+after a move every graph matches once again, also those not involved.
+Back references from nodes to graphs would have to be kept through adding,
+removing, copying and loading.
+
+A graph with nodes of several backends needs `from_backend`: a part in
+NumPy next to a torch model is deliberate, and moving it along unnoticed is
+what the marks avoid.
+
+### Optimizer states in torch's terms (R2)
+
+All backends compute torch's algorithms, so their states mean the same:
+`OptimBackend.state_of` gives an optimizer's state as torch names it
+(Adam's moments, SGD's buffers, L-BFGS's history as lists), as NumPy
+arrays of the real views of the parameters, and `load_state` takes it,
+checking the kind of optimizer and the shapes. TF and JAX keep L-BFGS's
+history at a fixed size, oldest first, unused entries zero: a taken entry
+has `ro > 0`, which tells the entries apart. Schedules carry their steps
+(`schedule_steps`); the learning rate follows from the phase and the
+schedule. Each backend translates only between its own state and this
+form, not between each pair.
+
+JAX's AMSGrad keeps optax's state type, but its `nu_max` is torch's
+`max_exp_avg_sq` (see "torch's optimizers in every backend"), so it
+carries over as it is.

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from typing import Annotated, Any
 
 from qewton.backends.base import ComputingBackend, TensorType
+from qewton.backends.moving import BackendData
 from qewton.backends.selection import backend_or_in_use
 from qewton.config.axes import AxesDim, EllipsisAxes, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
@@ -30,6 +31,9 @@ class StateNode(Node[TensorType]):
             in use.
     """
 
+    initial_value: BackendData[TensorType]
+    _value: BackendData[TensorType]
+
     def __init__(
         self,
         initial_value: TensorType,
@@ -52,7 +56,6 @@ class StateNode(Node[TensorType]):
         return DataConfiguration(
             EllipsisAxes(),
             FeatureAxes(shape=tuple(AxesDim(s) for s in shape)),
-            dtype=self.backend.default_dtype,
         )
 
     def forward(self) -> Annotated[TensorType, StateNode.output_config]:

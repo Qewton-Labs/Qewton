@@ -6,7 +6,7 @@ from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import InputPort, Node, NodeState, OutputPort, Port
 from qewton.backends.selection import backend_or_in_use, use_backend
 from qewton.graphs.graphs import Graph
-from qewton.backends import Backend, TensorType
+from qewton.backends import Backend, BackendData, TensorType
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
@@ -46,6 +46,8 @@ class GraphNode(Node[TensorType]):
     Attributes:
         inner_graph (Graph): The encapsulated graph.
     """
+
+    _graph: BackendData[Graph]
 
     def __init__(
         self,

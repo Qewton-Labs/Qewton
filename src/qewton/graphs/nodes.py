@@ -38,6 +38,8 @@ from qewton.config.saving.saving import Serializable, Serializer
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import moving
+from qewton.config.devices import Device
 
 # region: Ports
 
@@ -698,6 +700,48 @@ class Node(ABC, Serializable, Generic[TensorType]):
         Args:
             device (Device or str): The target device, e.g. a CPU or GPU.
         """
+
+    def to_backend(self, backend: type[Backend], device: Device | str | None = None) -> None:
+        """Move this node to `backend`: the data it holds becomes data of
+        `backend`, and it computes with `backend` from now on.
+
+        The node stays the same object. Its attributes marked with
+        :class:`~qewton.backends.moving.BackendData` move (tensors, and
+        nodes, graphs or other objects that move themselves, e.g. the inner
+        graph of a GraphNode or a data set), each once per move. A node with
+        the abstract :class:`~qewton.backends.Backend` (e.g. a GraphNode)
+        keeps it and moves what it holds.
+
+        Every graph the node is part of matches again before its next run:
+        a neighbor still in the old backend raises a
+        `DataConfigMismatchError` there, unless a conversion node is put in
+        between. An optimizer moves with its trainer.
+
+        The defaults of its input ports move as well. Subclasses mark their
+        attributes holding data of the backend; one
+        that holds such data where a mark does not reach extends this
+        method. A tensor of the old backend left in an attribute not marked
+        raises.
+
+        Args:
+            backend: The backend to move to.
+            device: The device of the moved tensors; None (default) keeps
+                each on its device.
+
+        Raises:
+            ValueError: If `backend` cannot compute on the device, or a
+                tensor of the old backend is left in the node.
+        """
+        with moving(backend, device) as move:
+            source = self.backend
+            if not move.begin(self, source):
+                return
+            move.marked(self, source)
+            for port in self.input_ports:
+                if port.node is self:  # defaults are data of the node, e.g. a fitted mean
+                    port.default = move.value(port.default, source)
+            if source is not Backend:
+                self.backend = backend
 
     def set_mode(self, new_mode: EvaluationPhase):
         """Set the current evaluation phase.

@@ -13,6 +13,16 @@ value of every port per place and a `Matching` (see `config`) with the
 configuration of every port per place; ports and nodes hold neither. A node occurs twice in one graph through `node.copy()`,
 which shares its weights.
 
+### Ports hold the tensor of their node's backend, not a library's class
+
+A port declares `TensorType` (or no dtype) for a tensor; the graph resolves
+it by the node's backend when it matches (`Node.get_dtype`). No port
+stores `torch.Tensor` because its node computes with torch, so a node
+moved to another backend (`Node.to_backend`) declares the new one without
+touching its ports. A port declaring a library's class explicitly keeps
+it: that is how a conversion node fixes one side, and how a part moved
+alone fails to match its neighbors.
+
 ### Removing matches again from the declarations (SU1)
 
 Merging cannot be undone. Removing or replacing a node or an edge matches

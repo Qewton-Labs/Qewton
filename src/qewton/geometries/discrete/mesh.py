@@ -7,6 +7,7 @@ from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Int32, Float32
 from qewton.config.saving.saving import Serializable
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class Mesh(Serializable, Generic[TensorType]):
@@ -32,6 +33,18 @@ class Mesh(Serializable, Generic[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional):
             Defaults to the backend in use.
     """
+
+    vertices: BackendData[TensorType]
+    cells: BackendData[TensorType]
+    cell_markers: BackendData[TensorType | None]
+    faces: BackendData[TensorType | None]
+    face_markers: BackendData[TensorType | None]
+    cell_volumes: BackendData[TensorType | None]
+    cell_probability_weights: BackendData[TensorType | None]
+    boundary_normals: BackendData[TensorType]
+    boundary_normals_at_vertex: BackendData[TensorType]
+    boundary_faces: BackendData[TensorType | None]
+    parent_cell_mapping: BackendData[TensorType | None]
 
     def __init__(
         self,

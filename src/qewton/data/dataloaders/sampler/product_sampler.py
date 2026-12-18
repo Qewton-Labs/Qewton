@@ -11,6 +11,7 @@ from qewton.config.variables import Variable
 
 from qewton.data.dataloaders.sampler.point_sampler import PointSampler
 from qewton.geometries.discrete.sampled_geometry import SampledGeometry
+from qewton.backends.moving import BackendData
 
 
 class ProductSampler(PointSampler[TensorType]):
@@ -36,6 +37,9 @@ class ProductSampler(PointSampler[TensorType]):
         Normals are output if one of the factor samplers computes normals; that
         sampler's normals are broadcast over the other factor.
     """
+
+    sampler_a: BackendData[PointSampler]
+    sampler_b: BackendData[PointSampler]
 
     def __init__(
         self,
@@ -95,7 +99,6 @@ class ProductSampler(PointSampler[TensorType]):
             OutputPort(
                 DataConfiguration(
                     *axes,
-                    dtype=self.backend.default_dtype if self.backend else None,
                 ),
                 node=self,
                 name=variable.name,

@@ -11,6 +11,7 @@ from qewton.graphs.graphs import Graph
 from qewton.config.axes import EllipsisAxes, BatchAxes, AxesDim, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class PCANode(DataProcessingNode[TensorType]):
@@ -32,6 +33,10 @@ class PCANode(DataProcessingNode[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional):
             Defaults to the backend in use.
     """
+
+    pca_u: BackendData[TensorType]
+    pca_s: BackendData[TensorType]
+    pca_v: BackendData[TensorType]
 
     def __init__(
         self,
@@ -171,6 +176,8 @@ class InversePCANode(DataProcessingNode[TensorType]):
             that is required for the inverse transformation.
         name (str | None, optional): Defaults to "Inverse PCA Node"
     """
+
+    data_source_node: BackendData[PCANode]
 
     def __init__(
         self,

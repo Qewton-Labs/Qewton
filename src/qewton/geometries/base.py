@@ -15,6 +15,7 @@ from qewton.config.devices import Device, cpu
 from qewton.config.saving.saving import Serializable
 from qewton.backends.base import ComputingBackend, TensorType
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData, moving
 def vertex_distance_for(
     max_vertex_distance: float | dict[Variable, float] | None, variable: Variable
 ) -> float | None:
@@ -83,6 +84,8 @@ class Geometry(Serializable, Generic[TensorType]):
         :meth:`apply_unified`.
     """
 
+    markers: BackendData[dict]
+
     def __init__(
         self,
         variable: Variable | None = None,
@@ -136,6 +139,32 @@ class Geometry(Serializable, Generic[TensorType]):
             Geometry: This geometry.
         """
         self._to(device, set())
+        return self
+
+    def to_backend(self, backend: type[ComputingBackend], device: Device | str | None = None) -> Geometry:
+        """Move this geometry to `backend`: its attributes marked with
+        :class:`~qewton.backends.moving.BackendData` become data of
+        `backend`, and it computes with `backend` from now on (see
+        :meth:`~qewton.graphs.nodes.Node.to_backend`). Related geometries
+        move as well, as with :meth:`to`.
+
+        Args:
+            backend: The backend to move to.
+            device: The device of the moved data; None (default) keeps it
+                on its device.
+
+        Returns:
+            Geometry: This geometry.
+        """
+        with moving(backend, device) as move:
+            if not move.begin(self, self.backend):
+                return self
+            move.marked(self, self.backend)
+            self.backend = backend
+            if device is not None:
+                self._device = device
+            for geometry in self._related_geometries():
+                geometry.to_backend(backend, device)
         return self
 
     def _to(self, device: Device | str, moved: set[int]) -> None:
@@ -632,6 +661,9 @@ class DiscreteGeometry(Geometry[TensorType]):
         overrides `structure`, `topological_dim` and `cells`, and
         :meth:`axis_coordinates` for :attr:`Structure.GRID`.
     """
+
+    discretization_points: BackendData[TensorType | None]
+    cell_volumes: BackendData[TensorType | None]
 
     is_discrete = True
 

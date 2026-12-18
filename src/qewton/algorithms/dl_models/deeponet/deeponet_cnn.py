@@ -14,6 +14,7 @@ from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.axes import EllipsisAxes, BatchAxes, AxesDim, GeometryAxes
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class CNNDeepONet(DeepONet[TensorType]):
@@ -37,6 +38,9 @@ class CNNDeepONet(DeepONet[TensorType]):
             shape of a branch sample (`discretization_shape_branch`); None
             to infer it from the connected data.
     """
+
+    trunk_net: BackendData[Node]
+    branch_net: BackendData[Node]
 
     def __init__(
         self,
@@ -158,7 +162,6 @@ class CNNDeepONet(DeepONet[TensorType]):
             self.batch_axes,
             self.feature_axes_branch,
             space,
-            dtype=self.backend.default_dtype,
         )
 
     def _trunk_config(self):
@@ -166,7 +169,6 @@ class CNNDeepONet(DeepONet[TensorType]):
             self.batch_axes,
             self.trunk_ellipsis_axes,
             self.feature_axes_trunk,
-            dtype=self.backend.default_dtype,
         )
 
     def _output_config(self):
@@ -174,7 +176,6 @@ class CNNDeepONet(DeepONet[TensorType]):
             self.batch_axes,
             self.trunk_ellipsis_axes,
             self.output_axes,
-            dtype=self.backend.default_dtype,
         )
 
     def forward(
