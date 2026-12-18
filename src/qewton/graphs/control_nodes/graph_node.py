@@ -207,8 +207,16 @@ class GraphNode(Node[TensorType]):
     def properties(self) -> frozenset[NodeProperty]:
         """The properties the inner nodes give this node (see
         :meth:`NodeProperty.of_container`)."""
-        inner = [] if self._graph is None else list(self._graph.nodes)
-        return frozenset(prop for prop in NodeProperty if prop.of_container(inner))
+        inner = [] if self._graph is None else self._graph.nodes
+        return frozenset(prop for prop in NodeProperty if prop.of_container(node.properties for node in inner))
+
+    def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
+        """The properties the inner nodes give this node in `mode` (see
+        :meth:`NodeProperty.of_container`)."""
+        inner = [] if self._graph is None else self._graph.nodes
+        return frozenset(
+            prop for prop in NodeProperty if prop.of_container(node.properties_in(mode) for node in inner)
+        )
 
     @property
     def hyperparameters(self) -> list[HyperParameter]:

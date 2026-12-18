@@ -1030,8 +1030,11 @@ class FunctionalBatchNorm(Node[TensorType]):
     #: `STATEFUL`: in training a run gives new running statistics (outputs
     #: 1 and 2, the new values of the StateNodes at `running_mean` and
     #: `running_var`); replayable, since they are explicit inputs.
+    #: `MIXES_BATCH`: in training it normalizes with the statistics of the
+    #: batch. In other modes it normalizes each sample with the running
+    #: statistics and has neither (:meth:`properties_in`).
     properties = frozenset(
-        {NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL}
+        {NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL, NodeProperty.MIXES_BATCH}
     )
 
     def __init__(
@@ -1066,6 +1069,11 @@ class FunctionalBatchNorm(Node[TensorType]):
             self.batch_norm_fn = backend.nn.batch_norm3d
         else:
             raise ValueError(f"BatchNorm is not implemented for dimension {self.dim}.")
+
+    def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
+        if mode == EvaluationPhase.TRAIN:
+            return self.properties
+        return self.properties - {NodeProperty.STATEFUL, NodeProperty.MIXES_BATCH}
 
     def set_mode(self, new_mode: EvaluationPhase):
         if new_mode == EvaluationPhase.TRAIN:

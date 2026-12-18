@@ -76,6 +76,13 @@ thus never meets structure arriving later.
 A dim of size 1 broadcast against N is compatible with it but not the same
 dim; merging them would give the size-1 side size N.
 
+The result keeps the dims of one axes together in one axes, so that no
+axes is split. A dim of size 1 that the other side replaces is not in the
+result and ties its axes to nothing: a per-channel weight
+`FeatureAxes(1, C, 1, 1)` against `(batch, channels, *grid)` gives the
+batch, channel and grid axes of the data, not one feature axes over
+everything, and an element-wise `Multiply` follows the batch through it.
+
 ### Independence follows from the declared position (N4)
 
 Whether a node mixes values along an axis can not be read from the data
@@ -85,9 +92,15 @@ axes. Element-wise loops under ellipses and batch axes, mixing only along
 declared axes, is the convention of NumPy's generalized ufuncs ("loop" and
 "core" dimensions) and of `vmap`. A declaration per node and axis instead
 would burden every node author; with the convention nearly no node
-declares anything. A test splits every library node along its batch and
-ellipsis positions and compares with the whole (2026-12-18: all nodes but
-`Dot` and `BatchNorm` in training hold, see N4).
+declares anything. A test matrix splits the library nodes along their batch and
+ellipsis positions and compares with the whole.
+
+The one exception, mixing along a batch axis, is a `NodeProperty`
+(`MIXES_BATCH`) and refers to the node's declared positions, like the
+rule: the node mixes along every position it declares as `BatchAxes`. A
+node mixing along only one of several declared batch axes is thereby
+taken to mix along all of them; a split along the others is refused,
+never computed wrongly. No library node declares more than one.
 
 ## HyperParameters in configurations
 

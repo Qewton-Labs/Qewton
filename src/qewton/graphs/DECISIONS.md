@@ -101,7 +101,16 @@ itself uses a backend that differentiates values.
 What a node declares about itself is one register, `Node.properties`, a
 set of `NodeProperty`; each property knows how a GraphNode gets it from
 its inner nodes (`TRACEABLE`, `REPLAYABLE`: every inner node; `STATEFUL`,
-`DIFFERENTIATES_INPUTS`, `REVERSE_ONLY`, `RANDOM`: any).
+`DIFFERENTIATES_INPUTS`, `REVERSE_ONLY`, `RANDOM`, `MIXES_BATCH`: any).
+
+`properties` holds in every mode: what a node allows, it allows in every
+mode; what it does, it may do in some mode. `properties_in(mode)` gives
+them in one mode (`properties` unless overridden); a node behaving by its
+mode (batch normalization) overrides it, a GraphNode takes it from its
+inner nodes in that mode. Whoever knows the mode of a run reads
+`properties_in`, whoever does not (building the plan, `Vectorized`) reads
+`properties`, the case of every mode. One register with a mode keeps a
+node's self-description in one place instead of a method per question.
 
 | Property | Meaning | Default |
 |---|---|---|
@@ -111,6 +120,7 @@ its inner nodes (`TRACEABLE`, `REPLAYABLE`: every inner node; `STATEFUL`,
 | `DIFFERENTIATES_INPUTS` | differentiates its outputs with respect to its inputs itself | no |
 | `REVERSE_ONLY` | derivatives through it run in reverse mode only (its own rule) | no |
 | `RANDOM` | draws random numbers | no |
+| `MIXES_BATCH` | mixes values along every position it declares as `BatchAxes`, against the axis convention (config N4) | no |
 
 The plan groups its steps into *regions*: maximal runs of `TRACEABLE`
 steps of one backend run as one function compiled by the backend; other

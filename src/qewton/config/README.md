@@ -86,9 +86,11 @@ contracts) it declares as an explicit `GeometryAxes` or `FeatureAxes`.
 
 A convolution therefore declares its grid as `GeometryAxes`, never under
 an ellipsis; a 1×1 convolution may leave it under the ellipsis. A node
-that mixes along a batch axis depending on its mode (batch normalization
-in training) says so itself. Splitting data across devices, derivatives
-at every point and evaluation in chunks rely on this.
+that mixes along its batch axes in a mode (batch normalization in
+training) has `NodeProperty.MIXES_BATCH` in its properties in that mode
+(`Node.properties_in`); it then mixes along every position it declares as
+`BatchAxes`. Splitting data across devices, derivatives at every point
+and evaluation in chunks rely on this.
 
 ## HyperParameters in configurations
 

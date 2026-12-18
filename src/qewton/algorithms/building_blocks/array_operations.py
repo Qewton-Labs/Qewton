@@ -1,11 +1,11 @@
 import itertools
 from types import EllipsisType
-from typing import Annotated, Any
+from typing import Annotated, Any, get_origin
 
 from qewton.backends import TensorType
 from qewton.backends.base import DeepLearningBackend
 from qewton.config.data_configurations import DataConfiguration, DynamicDataConfiguration
-from qewton.config.axes import EllipsisAxes, FeatureAxes, AxesDim
+from qewton.config.axes import EllipsisAxes, FeatureAxes, AxesDim, ProductDim
 from qewton.config.errors import StructureUnknown
 from qewton.config.variables import Variable
 from qewton.graphs.nodes import NO_DEFAULT, Port, InputPort, OutputPort, Node
@@ -75,13 +75,46 @@ class Slice(Node[TensorType]):
 
     def relate(self, inp: DynamicDataConfiguration) -> DataConfiguration | None:
         """Slicing a Variable keeps every axis but the features, which become
-        the Variable; other slices leave the output open."""
+        the Variable; for other indices see :meth:`_relate_index`."""
         if not isinstance(self.slice_obj, Variable):
-            return None
+            return self._relate_index(inp)
         if not inp.axes or not isinstance(inp.axes[-1], FeatureAxes):
             raise StructureUnknown(f"The features of {inp} are not known yet.")
         self.slice_config = inp.get_variable_slice(self.slice_obj)
         return DataConfiguration(*inp.axes[:-1], FeatureAxes(variable=self.slice_obj))
+
+    def _relate_index(self, inp: DynamicDataConfiguration) -> DataConfiguration | None:
+        """The configuration after indexing with integers, slices, lists of
+        integers and at most one `...`: an integer drops its dim, a full
+        slice keeps it, other slices and lists give a new dim; dims not
+        indexed are kept. Other indices, and Python data (e.g. a shape),
+        leave the output open."""
+        if get_origin(inp.dtype) is not None or getattr(inp.dtype, "__module__", None) == "builtins":
+            return None
+        index = self.slice_obj if isinstance(self.slice_obj, tuple) else (self.slice_obj,)
+        if index.count(Ellipsis) > 1 or not all(
+            item is Ellipsis or isinstance(item, (int, slice, list)) for item in index
+        ):
+            return None
+        cut = index.index(Ellipsis) if Ellipsis in index else len(index)
+        front, back = index[:cut], index[cut + 1 :]
+        # back to front, so that the positions still to come stay valid
+        for position, item in reversed(list(enumerate(front))):
+            inp = self._indexed(inp, position, item)
+        for position, item in zip(range(-len(back), 0), back):
+            inp = self._indexed(inp, position, item)
+        return inp
+
+    @staticmethod
+    def _indexed(inp: DynamicDataConfiguration, position: int, item) -> DynamicDataConfiguration:
+        if isinstance(item, int):
+            return inp.drop(position)
+        if isinstance(item, list):
+            return inp.set_size(position, len(item))
+        if item == slice(None):
+            return inp
+        size = inp.matching.size(inp.dim(position))
+        return inp.set_size(position, AxesDim(len(range(size)[item]) if size is not None else None))
 
     @classmethod
     def _string_to_slice(cls, slice_str: str):
@@ -531,6 +564,10 @@ class Repeat(Node[TensorType]):
         self, inp: Annotated[TensorType, DataConfiguration.empty()]
     ) -> Annotated[TensorType, DataConfiguration.empty()]:
         return self.backend.math.repeat(inp, self.repeats, self.dim)
+
+    def relate(self, inp: DynamicDataConfiguration) -> DataConfiguration:
+        """The dim at `dim` repeated `repeats` times; all others kept."""
+        return inp.set_size(self.dim, ProductDim(inp.dim(self.dim), AxesDim(self.repeats)))
 
 
 class UnflattenLike(Node[TensorType]):

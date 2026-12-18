@@ -318,8 +318,11 @@ class Node(ABC, Serializable, Generic[TensorType]):
         memory_consumption (int): The memory consumption of this node in bytes.
             0 by default.
         properties (frozenset[NodeProperty]): What the node declares about
-            itself (:class:`~qewton.graphs.node_properties.NodeProperty`);
-            `TRACEABLE` and `REPLAYABLE` by default.
+            itself (:class:`~qewton.graphs.node_properties.NodeProperty`),
+            whatever its mode: what it allows (`TRACEABLE`, `REPLAYABLE`) in
+            every mode, what it does (e.g. `STATEFUL`) in any mode;
+            `TRACEABLE` and `REPLAYABLE` by default. :meth:`properties_in`
+            gives them in one mode.
         component (Component): What its evaluation is in a measured run
             (see :class:`~qewton.backends.profile.Scope`); `FORWARD` by
             default.
@@ -328,6 +331,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
         Subclasses must implement :meth:`forward`. They may override
         :meth:`setup` to create their underlying algorithm, the properties
         `trainable_parameters`, `hyperparameters` and `memory_consumption`,
+        :meth:`properties_in` if their properties depend on the mode,
         :meth:`to`, :meth:`reset`, and :meth:`update_data_configs` if their
         ports depend on each other in a non-default way.
     """
@@ -698,6 +702,15 @@ class Node(ABC, Serializable, Generic[TensorType]):
         Args:
             device (Device or str): The target device, e.g. a CPU or GPU.
         """
+
+    def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
+        """What the node declares about itself when it runs in `mode`;
+        `properties` by default.
+
+        Args:
+            mode: The evaluation phase of the run.
+        """
+        return self.properties
 
     def set_mode(self, new_mode: EvaluationPhase):
         """Set the current evaluation phase.

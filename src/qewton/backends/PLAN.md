@@ -133,14 +133,12 @@ and geometry dim split; computed whole and in halves):
   (the declaration below).
 - Splitting a grid raises at every convolution, FFT, pooling,
   interpolation and grid embedding; halves differ there indeed.
-- Conservative raises where matching loses the structure: `Slice` with
-  indices and `Repeat` leave their output open, the per-channel weight of
-  `SoftGating` (`FeatureAxes(1, C, 1, 1)`) does not broadcast against
-  batch, feature and geometry axes, so the product's structure stays open.
-  This blocks data parallelism for an FNO with soft gating and for
-  pi-deeponet (`Slice` of the initial value) until fixed (MW0).
-- The benchmark graphs: fno (without soft gating), cnn, deeponet, pinn,
-  pinn ensemble: independent up to the `Mean` of the loss, which
+- Where matching lost the structure (`Slice` with indices, `Repeat`, the
+  per-channel weight of `SoftGating`) the rule raised conservatively;
+  fixed in MW0b (`relate` of `Slice` and `Repeat`; broadcasting no longer
+  ties axes together by dims of size 1 it replaces, config N3).
+- The benchmark graphs: fno (also with soft gating), cnn, deeponet,
+  pi-deeponet, pinn, pinn ensemble: independent up to the `Mean` of the loss, which
   combines.
 
 No declaration is needed for nearly all nodes: the rules read what nodes
@@ -152,8 +150,10 @@ their places. The declarations that remain:
   each.
 - `FunctionalBatchNorm` couples samples in training only (batch
   statistics and their running averages); in evaluation it normalizes
-  with the running statistics, sample by sample. Its declaration depends
-  on its mode: a method, a few lines. Its parallel version (statistics
+  with the running statistics, sample by sample. It has
+  `NodeProperty.MIXES_BATCH` in `properties_in(TRAIN)` only: it mixes along
+  every position it declares as `BatchAxes`. The check of a run reads
+  `properties_in` of its mode. Its parallel version (statistics
   combined across ranks, MR5) is optional; without it a split batch
   raises in training and runs in evaluation.
 
