@@ -207,10 +207,30 @@ class TestDataLoaderPhaseBatchSizes:
             )
 
 
+def test_a_loaded_data_loader_shuffles_on_where_the_saved_one_stopped(tmp_path):
+    from qewton.config.saving.callables import load, save
+
+    X = Variable("x", 1)
+    data = torch.arange(10.0).reshape(10, 1)
+    config = DataConfiguration(BatchAxes(AxesDim(10)), FeatureAxes(X))
+    loader = DataLoader(
+        data_set=ArrayLikeDataSet(data, config, save_data=True),
+        batch_size=5,
+        shuffle_seed=3,
+    )
+    loader.set_mode(EvaluationPhase.TRAIN)
+    loader.forward()
+    save(loader, tmp_path / "loader")
+    loaded = load(tmp_path / "loader")
+
+    assert isinstance(loaded._rng, np.random.Generator)
+    # Two more batches: the second one starts a new, reshuffled epoch.
+    for _ in range(2):
+        assert torch.equal(loaded.forward(), loader.forward())
+
+
 def test_a_data_node_saves_and_loads_with_its_phase_batch_size(tmp_path):
-    """The batch size of the current phase refers back to its node; a
-    sampler (a DataLoader holds a numpy Generator and can not be saved yet)
-    shows that this round trip works."""
+    """The batch size of the current phase refers back to its node."""
     from qewton.config.saving.callables import load, save
     from qewton.data.dataloaders.sampler.random_sampler import RandomUniformSampler
     from qewton.geometries.continuous.domains_2d.rectangle import Rectangle

@@ -159,9 +159,13 @@ class Serializer:
                     SavingKeys.KEY_VALUES: param_extension,
                 }
 
-            if obj_id not in self.id_dictionary:
-                raise TypeError(f"Object of type {type(obj)} is not serializable. \
-                    This object belongs to {type(parent_obj)}.")
+            # No case above serialized the object: it is still in the
+            # dictionary as itself.
+            if self.id_dictionary[obj_id] is obj:
+                raise TypeError(
+                    f"Object of type {type(obj)} is not serializable. "
+                    f"This object belongs to {type(parent_obj)}."
+                )
 
         return index_mapping
 
@@ -181,12 +185,15 @@ class Serializer:
         for k, v in self.id_dictionary.items():
             saving_dict[self._id_idx_mapping[k]] = v
 
+        # Build the text before opening the file, so a failing dump does not
+        # leave an empty data file behind.
+        data_text = json.dumps(saving_dict, indent=4)
         if self.compress:
             with gzip.open(self.path / SavingKeys.FILE_DATA, "wt", encoding="utf-8") as f:
-                f.write(json.dumps(saving_dict, indent=4))
+                f.write(data_text)
         else:
             with open(self.path / SavingKeys.FILE_DATA, "w", encoding="utf-8") as f:
-                f.write(json.dumps(saving_dict, indent=4))
+                f.write(data_text)
 
         # Save some general configuration data to a separate JSON file in the
         # temporary directory

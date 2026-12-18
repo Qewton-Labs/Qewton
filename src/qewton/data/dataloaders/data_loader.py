@@ -1,12 +1,14 @@
 """The DataLoader: batches, shuffles and splits a DataSet for the graph."""
 
 from typing import Any
+import json
 import math
 import numpy as np
 
 from qewton.backends import Backend, DEFAULT_DL_BACKEND, DeepLearningBackend, TensorType
 from qewton.config.axes import BatchAxes, AxesDim
 from qewton.config.data_configurations import DataConfiguration
+from qewton.config.saving.loading import Deserializer
 from qewton.data.dataloaders.base import DataNode
 from qewton.data.datasets import DataSet
 from qewton.graphs.nodes import NodeState, OutputPort, InputPort
@@ -177,6 +179,22 @@ class DataLoader(DataNode[TensorType]):
             EvaluationPhase.TEST: test_data_set,
             EvaluationPhase.ALWAYS: self.data_set,
         }
+
+    def _collect_serializable_attributes(self) -> tuple[list, list]:
+        self_keys, self_args = super()._collect_serializable_attributes()
+        # A numpy Generator can not be saved: save the state of its bit
+        # generator instead, so a loaded loader shuffles on where this one
+        # stopped. It is saved as JSON text, since a dict is only filled
+        # after load() is called.
+        rng_idx = self_keys.index("_rng")
+        self_args[rng_idx] = json.dumps(self._rng.bit_generator.state)
+        return self_keys, self_args
+
+    def load(self, serializer: Deserializer, data_config: dict) -> None:
+        super().load(serializer, data_config)
+        rng_state = json.loads(self._rng)
+        self._rng = np.random.default_rng()
+        self._rng.bit_generator.state = rng_state
 
     def __len__(self):
         return math.ceil(len(self.data_set) / self.batch_size)
