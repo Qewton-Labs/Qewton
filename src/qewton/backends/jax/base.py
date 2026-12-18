@@ -61,7 +61,7 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
     @classmethod
     def available_devices(cls) -> list[Device]:
         try:
-            gpus = jax.devices("gpu")
+            gpus = jax.local_devices(backend="gpu")
         except RuntimeError:  # no GPU backend
             gpus = []
         return [cpu, *(qewton_device(gpu) for gpu in gpus)]
@@ -75,7 +75,7 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
             # JVP tracers keep their primal, batching tracers their value
             data = getattr(data, "primal", getattr(data, "val", None))
         if data is None:
-            return qewton_device(jax.devices()[0])
+            return qewton_device(jax.local_devices()[0])
         (device,) = data.devices()
         return qewton_device(device)
 

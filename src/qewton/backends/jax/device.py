@@ -6,13 +6,15 @@ from qewton.config.devices import CPU, CUDA, Device, cpu, cuda
 
 
 def get_jax_device(device: Device | str) -> jax.Device:
-    """The JAX device of a Qewton device (or of "cpu", "cuda", "cuda:i")."""
+    """The JAX device of a Qewton device (or of "cpu", "cuda", "cuda:i"):
+    `cuda(i)` is the i-th GPU of this process, also when JAX runs
+    distributed over several processes."""
     if isinstance(device, str):
         device = cpu if device == "cpu" else cuda(int(device.split(":")[1]) if ":" in device else 0)
     if isinstance(device, CPU):
-        return jax.devices("cpu")[0]
+        return jax.local_devices(backend="cpu")[0]
     if isinstance(device, CUDA):
-        return jax.devices("gpu")[device.index]
+        return jax.local_devices(backend="gpu")[device.index]
     raise ValueError(f"JaxBackend does not support the device {device}.")
 
 
@@ -25,9 +27,9 @@ def computing_on(device: Device | str):
 
 
 def qewton_device(device: jax.Device) -> Device:
-    """The Qewton device of a JAX device."""
+    """The Qewton device of a JAX device of this process."""
     if device.platform == "cpu":
         return cpu
     if device.platform == "gpu":
-        return cuda(jax.devices("gpu").index(device))
+        return cuda(jax.local_devices(backend="gpu").index(device))
     raise ValueError(f"JaxBackend does not support the device {device}.")

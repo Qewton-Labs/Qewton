@@ -1,0 +1,310 @@
+# Parallel runs: Plan
+
+Working file: how the requirements of [SPEC.md](SPEC.md) are met. Decided
+points carry a date, open ones are in "Open questions". Spikes:
+scratchpad `dp_spike/` (2026-12-16/17), results below.
+
+## MD1 Execution model: one process per device
+
+Every device is a process, a *rank* of a *world* of N (MP1). Each rank
+runs the same graphs on its local device; tensors are always local
+values of the backend, never wrapped (backends DECISIONS). A rank's
+values are its part of the data; the data configurations say which dims
+are split (MD3).
+
+Why one process per device in every backend (user, 2026-12-17):
+
+- torch has no fast way in one process (DataParallel is deprecated).
+- MPI-based FEM solvers (dolfinx) are one process per rank; coupling
+  (MS6) then needs no second model.
+- Measured on 4 GPUs (MD11): JAX loses nothing against one process (16.4
+  vs. 15.9 ms); TF gains (20.5 vs. 25.6 ms and stable, one process
+  orchestrating all GPUs varied between 33 and 82 ms on 2 GPUs).
+
+### Starting: controller and workers (MR7)
+
+- **From a calling process** (script, notebook, application): the caller
+  is the *controller*. It starts N fresh worker processes (spawn), which
+  are the ranks, and stays in control. It does not become a rank itself:
+  JAX cannot start its distributed runtime in a process that has computed
+  already (`jax.distributed.initialize() must be called before any JAX
+  calls`, checked 2026-12-17), and the caller has usually built and
+  evaluated its model. The workers get the trainer as the Tuner's do
+  today (pickled, `spawn`); the controller receives history and losses
+  while they train and parameters and states at the end, assigns them to
+  its own graph and continues as after a training on one device (MS4).
+- **From a launcher** (`torchrun`, `srun`, `mpirun`): every process runs
+  the script; rank and world come from the environment (`RANK`/`WORLD_SIZE`,
+  `SLURM_PROCID`/`SLURM_NTASKS`, `OMPI_COMM_WORLD_*`, `PMI_*`). Rank 0 is
+  the main process; there is no controller.
+
+In both, the *main process* (rank 0) does what happens once (MR8).
+
+## MD2 Backend part `parallel` (MP5)
+
+A protocol part of `DeepLearningBackend` (later also of FEM backends,
+which need the same ranks; NUMERICAL_METHODS_PLAN reserves a `comm` part
+for exactly this):
+
+| Op | Meaning |
+|---|---|
+| `start(rank, world, coordinator)`, `stop()` | the backend's distributed runtime in this process |
+| `rank()`, `world()` | this process in the world (1 rank without `start`) |
+| `local_device()` | the device of this rank (a Qewton `cuda(i)` of the process) |
+| `all_reduce(x, op)`, `all_gather(x, axis)`, `broadcast(x, root)` | eagerly, on device values |
+| traced variants used inside compiled steps | see MD6 |
+
+| Backend | Runtime | Collectives |
+|---|---|---|
+| torch | `torch.distributed` (NCCL on GPUs, `gloo` on CPUs) | `all_reduce` inside the recorded CUDA graph works (checked); functional collectives inside `torch.compile` |
+| JAX | `jax.distributed` (one local device per process) | `shard_map` over the global mesh, `psum`/`pmean`/`all_gather` |
+| TF | `MultiWorkerMirroredStrategy` (NCCL) created at worker start | `replica_context.all_reduce` between the XLA functions of the step |
+
+The JAX device mapping uses the process's local devices (today
+`jax.devices()`, which in several processes are all devices of the world:
+`cuda(0)` of rank 1 pointed at rank 0's GPU).
+
+## MD3 Splits are said by dims of the data configurations (MP3)
+
+A *split* says: this dim is divided across the ranks along an axis of the
+*mesh* (for data parallelism one mesh axis, `data`, of size N). Each rank
+holds a contiguous part of the dim; the declared size is the size of the
+whole (the global batch, all collocation points).
+
+- **Which dims**: a dim is the same dim wherever matching put it into the
+  same group (merged objects share a representative), bound to a
+  HyperParameter or not. Checked 2026-12-17/18 for fno, deeponet, pinn and
+  an ensemble: the batch dim of a DataLoader, the unbound grid dims
+  (64×64) and the point dim of a sampler are the same objects from the
+  source to the reductions of the losses; the member dim of a `Vectorized`
+  ensemble stays a dim of its own. Splitting by axes kind would not do:
+  members are `BatchAxes` too, PINN points are `GeometryAxes`.
+- **Who says it**: a source knows its sample dim (DataLoader: the dim of
+  its `BatchAxes`; PointSampler: the point dim of its `GeometryAxes`).
+  Data parallelism splits the sample dims of the sources of the graphs
+  over `data`. Later, nodes split other dims themselves (an FEM node the
+  dofs of its partitioned geometry, a parameter its own dims for FSDP).
+- **Where it lives**: not in the declarations (matching never changes
+  them; a split is chosen per training, not when a node is built) but in
+  the graph's *placement* (user, 2026-12-18: a device and a split both say
+  where a graph computes, so one method). `to(placement)` takes a device
+  (one rank, as today) or a placement over several devices: a mesh of
+  devices and which dims are split over which of its axes.
+  `DataParallel([cuda(0), cuda(1)])` is the placement that splits the
+  sample dims of the graph's sources over all its devices; each rank's
+  values are on its local device, which `node.device` gives (device
+  architecture phase C). The trainer's `device=` takes a placement as
+  well. The plan resolves it: for every step, which of its input and
+  output dims are split.
+
+## MD4 What nodes do with split dims (MP4, MP8, MR4, MR5)
+
+A node does not know what it receives (an FCN gets a batch or points
+under its ellipsis), but it knows the positions it declares, and matching
+puts every concrete dim into one position of every node (user,
+2026-12-18). What decides is the position a split dim lands in, not the
+kind of the data. Checked 2026-12-18 (fno, pinn): for every node place the
+stand-ins of its declared axes, expanded and taken to their
+representatives, show the position of the split dim (fno: batch in
+`BatchAxes` of FNO block, spectral and 1×1 convolutions, `ChannelMLP`, in
+`EllipsisAxes` of activations, `Add`, `Flatten`, losses; pinn: points in
+`EllipsisAxes` of FCN, `Linear`, `MatMul`, `Laplacian`, losses).
+
+| Position of the split dim at the node | Rule |
+|---|---|
+| explicit `GeometryAxes` or `FeatureAxes` (convolutions, FFT, pooling, interpolation) | couples: raises at planning |
+| `BatchAxes` | independent, unless the node says it couples samples |
+| `EllipsisAxes`, the dim reappears at an output: same group, or a `BroadcastDim` of it with size 1 or itself | independent |
+| `EllipsisAxes`, the dim is gone at the outputs (reductions, `Slice` or `Concat` along it, `Flatten` merging it) | a reduction that declares how its parts combine is combined across ranks; anything else raises |
+| the output structure is open (matching could not follow it) | raises: the split can not be followed |
+
+The rule is the convention of config N4 (elements under batch axes and
+ellipses computed on their own). Checked 2026-12-18 over the library
+(scratchpad `design/locality.py`: each node in a small graph, every batch
+and geometry dim split; computed whole and in halves):
+
+- Wherever the rule says independent, halves equal the whole (math,
+  activations, `MatMul`, `Norm`, `Inner`, `Transpose`, reductions along
+  other axes, shape operations along other axes, `Linear`, FCN, QRES,
+  HarmonicFCN, PINN residual with Laplacian on split points, `Conv1D/2D`
+  with and without padding, pooling, `Interpolate`, `GridEmbeddingND`,
+  `SpectralConv`, `ChannelMLP`, CNN on a split batch), except `Dot`
+  (computes (N, N), declares (N, 1); a bug) and `BatchNorm` in training
+  (the declaration below).
+- Splitting a grid raises at every convolution, FFT, pooling,
+  interpolation and grid embedding; halves differ there indeed.
+- Conservative raises where matching loses the structure: `Slice` with
+  indices and `Repeat` leave their output open, the per-channel weight of
+  `SoftGating` (`FeatureAxes(1, C, 1, 1)`) does not broadcast against
+  batch, feature and geometry axes, so the product's structure stays open.
+  This blocks data parallelism for an FNO with soft gating and for
+  pi-deeponet (`Slice` of the initial value) until fixed (MW0).
+- The benchmark graphs: fno (without soft gating), cnn, deeponet, pinn,
+  pinn ensemble: independent up to the `Mean` of the loss, which
+  combines.
+
+No declaration is needed for nearly all nodes: the rules read what nodes
+declare already. GraphNodes need none; their inner nodes are checked at
+their places. The declarations that remain:
+
+- `ReductionNode`s say how partial results combine: `Sum`, `Mean` (sum and
+  count), later `Max`, `Min`; `Std` none and raises. One class attribute
+  each.
+- `FunctionalBatchNorm` couples samples in training only (batch
+  statistics and their running averages); in evaluation it normalizes
+  with the running statistics, sample by sample. Its declaration depends
+  on its mode: a method, a few lines. Its parallel version (statistics
+  combined across ranks, MR5) is optional; without it a split batch
+  raises in training and runs in evaluation.
+
+The remaining risk: a node of one's own that couples along a position of
+its ellipsis and keeps its size (a softmax or cumulative sum along an
+`axis` argument) is taken as independent; such a node declares the
+positions it couples. The library has none (checked 2026-12-18).
+
+The same reading serves elsewhere:
+
+- Derivatives with respect to inputs: the derivative of the summed outputs
+  is the derivative at every point only if the point dim is independent at
+  every node between; a node coupling points (a graph network, a
+  normalization over points) can be told apart and raised instead of
+  silently wrong.
+- Caching per sample (NUMERICAL_METHODS_PLAN 8.2, `PER_SAMPLE`) is valid
+  only through nodes not coupling samples.
+- Evaluating a large grid in chunks (plots at high resolution) and padding
+  a last batch with masked samples (Q4) are valid only along independent
+  dims.
+
+The combine is a collective in the run, so every run (training,
+validation, evaluation) gets the values of all data (MP2, MR3). `Mean`
+combines sum and count (correct for unequal parts too). Its derivative is
+local: forward the sum over ranks, backward the cotangent unchanged
+(`grad.custom_vjp`); the step then sums the gradients over ranks (MD6).
+A plain collective's own derivative (torch `all_reduce`, JAX `psum`) sums
+the cotangent again and would count it N times.
+
+## MD5 Sources
+
+- **DataLoader**: every rank draws the same order (key of the run, no
+  rank); rank r takes positions `[r·b, (r+1)·b)` of the global batch
+  (b = batch/N). In the step this is a shift of the positions
+  (`forward_in_step`, as in the spike), on the host a gather of the local
+  part only. Validation and test splits the same way.
+- **Samplers**: `n_points`/N points per rank, drawn from the run key with
+  the rank folded in (`random.fold_in`); parameters' initial values do not
+  fold the rank (equal on every rank by their path keys, W15).
+- Sizes not divisible by N raise at planning (MR6). The last smaller
+  validation batch: its size divisible by N, or Q4.
+- Every rank holds the whole data set today (Datasets are in memory, data
+  DECISIONS); MR13 changes that later.
+
+## MD6 Training step
+
+`OptimBackend.step_function` gets the world; the step sums the gradients
+over ranks after the gradient and before the update, inside the compiled
+step:
+
+| Backend | Where |
+|---|---|
+| torch | before `optimizer.step` in the recorded CUDA graph (`TorchGraphStep._update`, which `STEP` and `REGIONS` share); eagerly the same |
+| JAX | the step is a `shard_map` over the mesh, `psum` of the gradients before the optax update |
+| TF | `MultiWorkerMirroredStrategy.run`: the XLA gradient, `all_reduce`, the XLA update (as spiked) |
+
+Gradients are reduced as one flat buffer in a fixed parameter order (MR9).
+Losses are global already (MD4). L-BFGS's host loop sees equal losses and
+gradients on every rank, so its line search decides equally. Optimizer
+state is replicated (ZeRO-1 later: each rank updates its part, then
+all-gather, inside `step_function` only).
+
+## MD7 Trainer, callbacks, values
+
+- `GraphBasedTrainer(..., device=DataParallel([cuda(0), cuda(1)]))`:
+  `device=` takes a placement (MD3); the trainer places its graphs and
+  starts the workers (MD1). One device stays the default.
+- Callbacks run on every rank, in the same order at the same steps: what
+  they compute communicates (a validation run combines its reductions,
+  gathering values for a plot gathers from every rank), and a collective
+  that one rank leaves out waits forever. Host decisions taken from their
+  results (early stopping) are then equal everywhere.
+- What acts outside the process happens once, and the objects acting
+  outside know it (user, 2026-12-18): loggers, writers, savers, the
+  progress display and plot output act in the main process only and do
+  nothing elsewhere. Callback authors need no rule of their own; a
+  callback that computes and logs (validation) is correct on every rank.
+- Decisions on the host (early stopping, training controllers) read
+  values that are equal on every rank (combined losses and metrics).
+- `Graph.value_of` of a split port gathers the whole value in the main
+  process (plots, a frontend showing activations, W17l's
+  `run(constant=True)`).
+
+## MD8 Analyzers
+
+Measurements per rank, merged in the main process with a lane per rank;
+collectives as their own component. TF's `ProfileBackend.wait`
+(`sync_devices`) is not allowed under `MultiWorkerMirroredStrategy`:
+wait by reading a value instead (spike).
+
+## MD9 Saving and checkpoints
+
+The main process saves; parameters are equal on every rank (data
+parallelism). Checkpoint and resume (MR12) is its own work item, needed on
+one device as well; under FSDP later every rank saves its part.
+
+## MD10 Later stages, entry points (MR14)
+
+| Stage | Split | Enters at |
+|---|---|---|
+| ZeRO-1 | optimizer state | `step_function` only |
+| FSDP | dims of parameters (`ParameterNode` configurations) | gathered before use, as a redistribution; `step_function` reduce-scatters gradients |
+| Tensor parallelism | weight dims of single nodes | nodes declaring parallel versions (MD4) |
+| Spatial parallelism, FEM coupling | geometry dims (grids, dofs of a partitioned `DofGeometry`) | FEM nodes get their partition and the backend's communicator (MD2); explicit redistribution nodes where a sample split meets a domain split; distributed FFT for FNO over split grids |
+| Pipeline | steps of the plan on different ranks | deferred |
+
+The FEM backends on `numerical-methods-plan` have no communicator
+parameter yet (FEniCSx creates meshes on `MPI.COMM_WORLD` with the full
+cell arrays on every rank); NUMERICAL_METHODS_PLAN defers `comm` and
+partitioned dof geometries to this work.
+
+## MD11 Spike results
+
+FNO 64×64, 32 hidden channels, 4 layers; 4× GTX 1080 Ti (no Triton:
+torch `STEP` runs as recorded regions); ms per step, global batch 128:
+
+| Backend, mechanism | 1 | 2 | 4 GPUs |
+|---|---|---|---|
+| torch, process per GPU, NCCL in the recorded step | 68.9 | 36.2 | 19.7 |
+| JAX, process per GPU, `shard_map` + `pmean` | 52.0 | 28.5 | 16.4 |
+| JAX, one process, `shard_map` | 52.0 | 28.3 | 15.9 |
+| JAX, one process, GSPMD (sharding annotations) | 52.0 | 84.7 | – |
+| TF, process per GPU, `MultiWorkerMirroredStrategy` + NCCL | 49.5 | 30.8 | 20.5 |
+| TF, one process, XLA per GPU, NCCL `all_sum` | 49.3 | 32.8–82 | 25.6 |
+
+Parameters after 30 Adam steps equal those of one device within 1e-6 in
+every variant (also pi-deeponet, derivatives through the inputs). GSPMD
+gathers the whole batch before every FFT (`fft(all-gather)` on
+`c64[128,…]`), so every device computes nearly everything: splits are
+stated explicitly (`shard_map`), not left to the compiler.
+
+## MD12 Findings to fix
+
+| Finding | Fix |
+|---|---|
+| The trainer's parameter order differs between processes (`all_nodes` and graphs' nodes are sets; groups collected in set order). Ranks mix different parameters; JAX ranks compile different programs. | deterministic order where the trainer collects (plan order or node paths); the training step holds the same collection |
+| JAX maps `cuda(i)` to `jax.devices()[i]`, all devices of the world | local devices |
+| TF `ProfileBackend.wait` fails under `MultiWorkerMirroredStrategy` | MD8 |
+| torch: `destroy_process_group` hangs while CUDA graphs with NCCL work are alive | release steps and recordings before `stop()` |
+| `JaxBackend.device_of` fails on values on several devices | only with one process for several devices; not needed with MD1 |
+| Pre-existing: torch `REGIONS` crashes on GPUs too old for Triton: `GPUTooOldForTriton` is not caught in the compile fallback (`backends/torch/base.py`) | catch it as a compiler failure |
+
+## Open questions
+
+| ID | Question | Proposal |
+|---|---|---|
+| Q1 | Is a placement over several devices saved with the graph? | No: it belongs to the environment of a run; saving keeps devices as today. |
+| Q2 | Names of the placement types and of the general placement (mesh and splits) for later stages. | `DataParallel(devices)` now; `Mesh` and "split" as JAX and torch use them; the general type when the first stage beyond data parallelism needs it. |
+| Q3 | (decided 2026-12-18, MD7) | — |
+| Q8 | Which dims does `DataParallel` split: the sample dims of all sources (DataLoader batch, sampler points), and how do sources say which dim is theirs? (user: a question of its own) | Each source declares its sample dim; the user may name the dims instead. |
+| Q4 | Validation batches not divisible by N (last batch). | Pad the last batch with masked samples, or require divisible sizes and warn about dropped samples; decide in W3. |
+| Q5 | Can TF and torch run the combine of a reduction (a collective with its own derivative) inside the compiled function? JAX can (`psum` in `shard_map`). | Spike in W2; else combine outside the differentiated function for decomposable reductions (mean, sum) and raise for others in that backend. |
+| Q6 | Pickling the trainer for workers started from a notebook: functions defined in a notebook do not unpickle in spawned processes (the Tuner has the same limit). | `cloudpickle` for the trainer (optional dependency), or document the limit. |
+| Q7 | Data sets passed to N workers by pickling cost time and N copies in host memory. | Shared memory for array data sets in W1; parted reading in MR13. |

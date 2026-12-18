@@ -179,9 +179,20 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
         return data.element_size() * data.numel()
 
 
+def _is_compiler_failure(error: Exception) -> bool:
+    """Whether `error` says that torch.compile cannot compile a function: its
+    backend failed, or the GPU is too old for Triton (raised by Inductor,
+    which is imported only once torch.compile has used it)."""
+    if isinstance(error, torch._dynamo.exc.BackendCompilerFailed):
+        return True
+    inductor = sys.modules.get("torch._inductor.exc")
+    return inductor is not None and isinstance(error, inductor.GPUTooOldForTriton)
+
+
 class _CompiledOrEager:
     """A function run through `torch.compile`, eagerly from the first time
-    the compiler fails on it.
+    the compiler fails on it (also on a GPU too old for Triton, torch's
+    compiler for GPUs).
 
     torch keeps at most `recompile_limit` compiled variants (shapes, closure
     values) per Python function, and the functions compiled here usually
@@ -201,7 +212,9 @@ class _CompiledOrEager:
     def __call__(self, inputs: list) -> list:
         try:
             return self._function(inputs)
-        except torch._dynamo.exc.BackendCompilerFailed as error:
+        except Exception as error:  # pylint: disable=broad-except
+            if not _is_compiler_failure(error):
+                raise
             if self._function is self._eager:
                 raise
             warnings.warn(

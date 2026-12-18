@@ -66,7 +66,9 @@ class GraphBasedTrainer(Trainer):
 
     Attributes:
         graphs (list of Graph): All graphs of this trainer.
-        all_nodes (set of Node): All nodes of all graphs.
+        all_nodes (list of Node): All nodes of all graphs, ordered by
+            `node_id`, so that parameters and states are in the same order
+            in every process holding a copy of the trainer.
         training_objectives (list of Constraint): The optimized constraints.
         training_constraints (set of Constraint): The constraints evaluated in
             the training phase.
@@ -107,10 +109,8 @@ class GraphBasedTrainer(Trainer):
 
         # First find all nodes from all graphs (without duplicates)
         self.graphs = graphs
-        self.all_nodes = set[Node]()
-        for graph in graphs:
-            for node in graph.nodes:
-                self.all_nodes.add(node)
+        found = {node for graph in graphs for node in graph.nodes}
+        self.all_nodes = sorted(found, key=lambda node: node.node_id)
 
         # For all constraints check if they belong to some graph and order them
         self.training_objectives = training_objectives

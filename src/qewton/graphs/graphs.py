@@ -2026,14 +2026,16 @@ class Graph(Serializable):
     def collect_trainable_parameters(self):
         """Collect the trainable parameters of all nodes in this graph.
 
-        Nodes in state ``NodeState.FIXED`` contribute no parameters.
+        Nodes in state ``NodeState.FIXED`` contribute no parameters. The
+        order is the order of the nodes' `node_id`s, so it is the same in
+        every process holding a copy of the graph (e.g. one per device).
 
         Returns:
             TrainableParametersCollection: The trainable parameters of all
                 nodes.
         """
         params_collection = TrainableParametersCollection()
-        for node in self.nodes:
+        for node in sorted(self.nodes, key=lambda node: node.node_id):
             p = node._trainable_parameters  # pylint: disable=W0212
             if not p.empty:
                 params_collection.extend(p)

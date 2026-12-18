@@ -76,6 +76,19 @@ thus never meets structure arriving later.
 A dim of size 1 broadcast against N is compatible with it but not the same
 dim; merging them would give the size-1 side size N.
 
+### Independence follows from the declared position (N4)
+
+Whether a node mixes values along an axis can not be read from the data
+(an FCN gets a batch or points under its ellipsis) or from the axes kind
+of the data, but from where the axis lands among the node's declared
+axes. Element-wise loops under ellipses and batch axes, mixing only along
+declared axes, is the convention of NumPy's generalized ufuncs ("loop" and
+"core" dimensions) and of `vmap`. A declaration per node and axis instead
+would burden every node author; with the convention nearly no node
+declares anything. A test splits every library node along its batch and
+ellipsis positions and compares with the whole (2026-12-18: all nodes but
+`Dot` and `BatchNorm` in training hold, see N4).
+
 ## HyperParameters in configurations
 
 ### Only plain open HyperParameters are inferred (H2)

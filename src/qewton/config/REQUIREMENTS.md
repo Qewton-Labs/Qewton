@@ -61,6 +61,7 @@ Status: done, partial (with the gap named), open.
 | N1 | A node declares the relations between its ports only in its annotations and, if it changes dims by their index, in a pure function `relate` built from the shape operations of the `DynamicDataConfiguration`s it gets. | G3, G5 | done |
 | N2 | Sizes may depend arithmetically on others (sum, product, window, broadcasting); they are resolved in every direction where unique. | G1 | partial: a dim solved backwards from a size bound to a HyperParameter keeps the number it was solved to |
 | N3 | Broadcasting (size 1 against N) makes dims compatible without merging them; element-wise nodes with several inputs relate them by broadcasting. | G1 | done |
+| N4 | A node computes every element of its batch axes and ellipses on its own and declares every axis it mixes values along explicitly (`GeometryAxes`, `FeatureAxes`, or by index in `relate`); a node mixing along a batch axis depending on its mode says so. Matching keeps the structure through every library node, so a dim can be followed from a source to the losses. | G5, S6 | partial: `Dot` contracts over the batch (computes (N, N), declares (N, 1)); `BatchNorm` in training does not say so yet; `Slice` with indices, `Repeat` and the per-channel parameters of `SoftGating` leave the output structure open |
 
 ## HyperParameters in configurations (`AxesDim(hp)`, `HyperParameter`)
 

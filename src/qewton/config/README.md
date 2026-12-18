@@ -70,6 +70,26 @@ They reuse the input's objects and compute sizes with operation dims
 `BroadcastDim`, …), which solve for an operand where the answer is unique.
 `broadcast` makes size 1 and N compatible without merging them.
 
+## What a node computes along its axes
+
+Declarations also say along which axes a node mixes values. A node
+computes every element of its batch axes and of its ellipses on its own:
+the output there depends only on the input at the same position. Every
+axis along which it mixes values (convolves, transforms, normalizes,
+contracts) it declares as an explicit `GeometryAxes` or `FeatureAxes`.
+
+| Declared position | The node |
+|---|---|
+| `BatchAxes`, `EllipsisAxes` | computes each element on its own |
+| `GeometryAxes`, `FeatureAxes` | may mix values along it |
+| an axis it addresses by index (`axis` argument) | relates it in `relate`: dropped, merged or new there |
+
+A convolution therefore declares its grid as `GeometryAxes`, never under
+an ellipsis; a 1×1 convolution may leave it under the ellipsis. A node
+that mixes along a batch axis depending on its mode (batch normalization
+in training) says so itself. Splitting data across devices, derivatives
+at every point and evaluation in chunks rely on this.
+
 ## HyperParameters in configurations
 
 A size that fixes how a node is built is a `HyperParameter`; the dims of
