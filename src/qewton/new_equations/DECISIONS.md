@@ -122,9 +122,11 @@ analysis is a new class, and a subclass replaces the analysis it extends.
 Counting equations and unknowns cannot tell which unknown is open. A matching per
 component, highest derivative order first, finds it: `div v = 0` leaves `v` partly
 open, and Stokes is one block of `v` and `p`. Equations on different sets of one
-unknown, such as on two subdomains, each match on their own set. An unknown in no
-constraint depends on every given function: learning it from data alone is
-operator learning over all inputs.
+unknown, such as on two subdomains, each match on their own set. An unknown that
+no equation determines, such as an unknown coefficient or initial value, depends on
+nothing through the constraints: it is found from observations, and shared by all
+instances unless its own data varies. An unknown in no constraint depends on every
+given function: learning it from data alone is operator learning over all inputs.
 
 ### Batching follows the dependencies
 A given function varies along the batch axes of its data; an unknown varies along

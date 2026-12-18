@@ -1,7 +1,7 @@
 """Data layer: what a task is given for its functions.
 
 - `samples.py`: `Samples`, where the values of array data come from, read for their
-  shapes only;
+  shapes, and one sample at a time on request;
 - `layout.py`: `Layout`, which axis of array data holds what, bound to its sizes;
 - `instances.py`: `Instances`, the batch axes of a task and their numbers of
   instances;

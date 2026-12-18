@@ -312,6 +312,12 @@ class TestDependencies:
         dependencies = report_of(problem, unknowns=(u, T))[DependencyAnalysis]
         assert dependencies.blocks == ((u, T),)
 
+    def test_an_open_unknown_in_a_condition_depends_on_nothing(self):
+        dependencies = report_of(heat, unknowns=(u, u0))[DependencyAnalysis]
+        assert dependencies.open == (u0,)
+        assert dependencies.depends_on == {u: (nu, f, u0), u0: ()}
+        assert dependencies.blocks == ((u0,), (u,))
+
     def test_a_vector_unknown_with_too_few_equations_is_partly_open(self):
         problem = Problem([Eq(div(v, x), 0, on=Omega)])
         dependencies = report_of(problem, unknowns=(v,))[DependencyAnalysis]

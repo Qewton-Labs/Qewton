@@ -30,9 +30,10 @@ class DependencyAnalysis(Analysis):
     preferred, so the heat equation determines u rather than an unknown coefficient
     of it. An unknown depends on every function of the equations that determine it
     and of the other constraints it occurs in (conditions, and bulk equations that
-    determine no unknown), and on everything these depend on. An unknown in no
-    constraint depends on every given function, as when it is learned from data
-    alone.
+    determine no unknown), and on everything these depend on. An unknown that no
+    equation determines depends on none of them: it is found from observations, as
+    an unknown coefficient or initial value. An unknown in no constraint depends on
+    every given function, as when it is learned from data alone.
 
     Attributes:
         functions (tuple of tuple of FunctionSymbol): One per constraint, in order:
@@ -92,11 +93,15 @@ class DependencyAnalysis(Analysis):
         }
 
     def _direct(self, matched: Mapping[Slot, Row]) -> dict[FunctionSymbol, set]:
-        # The functions each unknown depends on directly.
+        # The functions each unknown depends on directly: an unknown that an equation
+        # determines on the functions of that equation and of every other constraint
+        # it is in that determines no unknown.
         direct: dict[FunctionSymbol, set] = {u: set() for u in self.task.unknowns}
         for index, functions in enumerate(self.functions):
             determined = {u for (u, _, _), (i, _) in matched.items() if i == index}
-            for unknown in determined or (f for f in functions if f in direct):
+            for unknown in determined or (
+                f for f in functions if self.determined_by.get(f)
+            ):
                 direct[unknown].update(functions)
         constrained = {f for functions in self.functions for f in functions}
         for unknown, found in direct.items():

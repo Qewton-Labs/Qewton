@@ -8,24 +8,7 @@ from qewton.new_equations import (
     PdeTypeAnalysis,
     TaskKindAnalysis,
 )
-from qewton.new_equations.tests.catalog import CASES, Case
-
-
-def cases(aspect: str) -> list:
-    """The catalog as test parameters; a case with a known defect in `aspect` is
-    expected to fail, for its reason."""
-    return [
-        pytest.param(
-            case,
-            id=case.name,
-            marks=(
-                [pytest.mark.xfail(strict=True, reason=case.defects[aspect])]
-                if aspect in case.defects
-                else []
-            ),
-        )
-        for case in CASES
-    ]
+from qewton.new_equations.tests.catalog import CASES, Case, cases
 
 
 @pytest.mark.parametrize("case", cases("report"))

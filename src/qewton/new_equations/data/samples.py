@@ -1,4 +1,5 @@
-"""`Samples`: where the values of array data come from, read for their shapes only.
+"""`Samples`: where the values of array data come from, read for their shapes, and
+one sample at a time on request (`sample`).
 
 `Samples.of(values)` makes the kind that fits:
 
@@ -44,13 +45,15 @@ class Samples(ABC):
             shape of a sample.
         complete (bool): Whether `shapes` covers every sample, not only those
             probed.
+        in_memory (bool): Whether the values are held, not read on access.
 
     Notes:
-        Subclasses implement `shapes` and `__str__`. `per_sample` says whether the
-        source holds one array per sample.
+        Subclasses implement `shapes`, `sample` and `__str__`. `per_sample` says
+        whether the source holds one array per sample.
     """
 
     per_sample: ClassVar[bool] = False
+    in_memory: ClassVar[bool] = True
 
     @property
     @abstractmethod
@@ -59,6 +62,18 @@ class Samples(ABC):
     @property
     def complete(self) -> bool:
         return True
+
+    @abstractmethod
+    def sample(self, index: tuple) -> Any:
+        """The values at `index`, read from the source.
+
+        Args:
+            index: A position or slice per stored axis, from the first; a position
+                first for a source of one array per sample.
+
+        Returns:
+            The values, an array of the source's kind.
+        """
 
     @abstractmethod
     def __str__(self) -> str:
@@ -153,6 +168,9 @@ class StackedSamples(Samples):
             shape = nested_numbers(self.source)[1]
         return frozenset({shape})
 
+    def sample(self, index: tuple) -> Any:
+        return _indexed(self.source, index)
+
     def __str__(self) -> str:
         (shape,) = self.shapes
         return f"an array of shape {shape}"
@@ -165,8 +183,8 @@ class SequenceSamples(Samples):
         count (int): The number of samples.
 
     Notes:
-        Subclasses implement `count`, `sample_shapes` and `noun`, the word for one
-        entry in text.
+        Subclasses implement `count`, `entry`, `sample_shapes` and `noun`, the word
+        for one entry in text.
     """
 
     per_sample: ClassVar[bool] = True
@@ -175,6 +193,21 @@ class SequenceSamples(Samples):
     @property
     @abstractmethod
     def count(self) -> int: ...
+
+    @abstractmethod
+    def entry(self, index: int) -> Any:
+        """Sample `index`, read from the source.
+
+        Args:
+            index: The index of the sample.
+
+        Returns:
+            The array of the sample.
+        """
+
+    def sample(self, index: tuple) -> Any:
+        first, *rest = index
+        return _indexed(self.entry(first), tuple(rest))
 
     @abstractmethod
     def sample_shapes(self) -> frozenset[Shape]:
@@ -252,6 +285,9 @@ class ListSamples(SequenceSamples):
     def count(self) -> int:
         return len(self.source)
 
+    def entry(self, index: int) -> Any:
+        return self.source[index]
+
     def sample_shapes(self) -> frozenset[Shape]:
         return frozenset(_sample_shape(entry, i) for i, entry in enumerate(self.source))
 
@@ -271,6 +307,8 @@ class LazySamples(SequenceSamples):
         ValueError: For an empty sequence.
     """
 
+    in_memory: ClassVar[bool] = False
+
     source: Any
 
     def __post_init__(self):
@@ -282,14 +320,6 @@ class LazySamples(SequenceSamples):
         return len(self.source)
 
     def entry(self, index: int) -> Any:
-        """Sample `index`, read from the source.
-
-        Args:
-            index: The index of the sample.
-
-        Returns:
-            The array of the sample.
-        """
         return self.source[index]
 
     @cached_property
@@ -329,6 +359,17 @@ class FileSamples(LazySamples):
 
     def entry(self, index: int) -> Any:
         return self.load(self.source[index])
+
+
+def _indexed(value: Any, index: tuple) -> Any:
+    # The entries of an array, or of numbers in nested lists, at a position or slice
+    # per axis.
+    if _shape_of(value) is not None or not index:
+        return value[index] if index else value
+    first, *rest = index
+    if isinstance(first, slice):
+        return [_indexed(part, tuple(rest)) for part in value[first]]
+    return _indexed(value[first], tuple(rest))
 
 
 def _shape_of(value: object) -> Shape | None:
