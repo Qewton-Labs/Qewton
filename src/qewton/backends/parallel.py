@@ -1,0 +1,268 @@
+"""Processes of a parallel run: one process per device, each a *rank* of a
+*world*. The backends communicate with their own libraries; this module
+starts the processes the same way for all of them."""
+
+from __future__ import annotations
+
+import multiprocessing as mp
+import os
+import pickle
+import queue
+import socket
+import time
+import traceback
+from abc import abstractmethod
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
+
+from qewton.backends.base import Backend, TensorType
+from qewton.config.devices import CPU, Device
+
+if TYPE_CHECKING:
+    from qewton.backends.base import ComputingBackend
+
+#: How `ParallelBackend.all_reduce` combines the values of the ranks.
+ReduceOp = Literal["sum", "max", "min"]
+
+
+class ParallelBackend(Backend[TensorType], protocol=True):
+    """The ranks of a parallel run, as the backend's library runs them.
+
+    Without `start`, the process is the only rank of a world of 1: `rank` is
+    0, `world` is 1 and the collectives return their input. A process
+    computes only on its own device; `start` is called before it computes
+    anything (JAX and TensorFlow set up their runtime then).
+    """
+
+    @staticmethod
+    @abstractmethod
+    def start(rank: int, world: int, coordinator: str) -> None:
+        """Starts the library's runtime of a parallel run in this process.
+
+        Args:
+            rank: This process's number in the world, from 0.
+            world: The number of processes.
+            coordinator: `host:port` where rank 0 waits for the others.
+        """
+
+    @staticmethod
+    @abstractmethod
+    def stop() -> None:
+        """Ends the runtime `start` started; nothing without it."""
+
+    @staticmethod
+    @abstractmethod
+    def rank() -> int:
+        """This process's number in the world (0 without `start`)."""
+
+    @staticmethod
+    @abstractmethod
+    def world() -> int:
+        """The number of processes (1 without `start`)."""
+
+    @staticmethod
+    @abstractmethod
+    def all_reduce(x: TensorType, op: ReduceOp = "sum") -> TensorType:
+        """`x` of every rank combined element-wise by `op`, on every rank."""
+
+    @staticmethod
+    @abstractmethod
+    def all_gather(x: TensorType, axis: int = 0) -> TensorType:
+        """`x` of every rank concatenated along `axis` in the order of the
+        ranks, on every rank. `x` has the same shape on every rank."""
+
+    @staticmethod
+    @abstractmethod
+    def broadcast(x: TensorType, root: int = 0) -> TensorType:
+        """`x` of rank `root`, on every rank."""
+
+
+# region: started by a launcher
+
+#: Environment variables of launchers: (rank, world, rank on its machine).
+_LAUNCHERS = (
+    ("RANK", "WORLD_SIZE", "LOCAL_RANK"),  # torchrun
+    ("SLURM_PROCID", "SLURM_NTASKS", "SLURM_LOCALID"),
+    ("OMPI_COMM_WORLD_RANK", "OMPI_COMM_WORLD_SIZE", "OMPI_COMM_WORLD_LOCAL_RANK"),
+    ("PMI_RANK", "PMI_SIZE", "MPI_LOCALRANKID"),  # MPICH, Intel MPI
+)
+
+
+def _launched(environment: Mapping[str, str]) -> tuple[int, int, int, str] | None:
+    """(rank, world, rank on its machine, coordinator) of a process started by
+    a launcher, from its `environment`; None without one. The coordinator is
+    `MASTER_ADDR:MASTER_PORT`, by default `127.0.0.1:29500` (one machine)."""
+    for rank, world, local in _LAUNCHERS:
+        if rank in environment and world in environment:
+            coordinator = f"{environment.get('MASTER_ADDR', '127.0.0.1')}:{environment.get('MASTER_PORT', '29500')}"
+            return int(environment[rank]), int(environment[world]), int(environment.get(local, 0)), coordinator
+    return None
+
+
+def _visible_gpu(local_rank: int, visible: str | None) -> str:
+    """`CUDA_VISIBLE_DEVICES` of the rank `local_rank` of its machine, where
+    `visible` lists the GPUs the launcher left visible: the rank's own one
+    of several, or the one the launcher chose."""
+    if visible is None:
+        return str(local_rank)
+    gpus = [gpu for gpu in visible.split(",") if gpu]
+    return visible if len(gpus) <= 1 else gpus[local_rank]
+
+
+def start(backend: type[ComputingBackend]) -> None:
+    """Starts this process as a rank of a world a launcher started
+    (`torchrun`, `srun`, `mpirun`, `mpiexec`): every process runs the same
+    script and calls `start` before it computes anything. The rank keeps
+    only its own GPU of its machine visible, so its device is `cuda(0)`.
+
+    Args:
+        backend: The backend that communicates between the ranks.
+
+    Raises:
+        RuntimeError: Without a launcher's environment.
+    """
+    launched = _launched(os.environ)
+    if launched is None:
+        names = ", ".join(f"{rank}/{world}" for rank, world, _ in _LAUNCHERS)
+        raise RuntimeError(f"No launcher found: none of the environment variables {names} is set.")
+    rank, world, local_rank, coordinator = launched
+    os.environ["CUDA_VISIBLE_DEVICES"] = _visible_gpu(local_rank, os.environ.get("CUDA_VISIBLE_DEVICES"))
+    backend.parallel.start(rank, world, coordinator)
+
+
+# endregion
+
+# region: started by a controller
+
+
+def _dumps(value: Any) -> bytes:
+    """`value` as bytes for a fresh process: with cloudpickle if installed,
+    so that functions defined in a notebook or `__main__` arrive too."""
+    try:
+        import cloudpickle
+    except ImportError:
+        return pickle.dumps(value)
+    return cloudpickle.dumps(value)
+
+
+class _RemoteTraceback(Exception):
+    """The traceback of an error raised in a rank, as the cause of the error
+    the controller raises."""
+
+    def __init__(self, text: str):
+        super().__init__(text)
+
+    def __str__(self) -> str:
+        return self.args[0]
+
+
+def _rank(payload: bytes, rank: int, world: int, coordinator: str, gpu: str, results) -> None:
+    """The process of `rank`: runs the function of `payload` and reports to
+    `results` (rank, error, value)."""
+    os.environ["CUDA_VISIBLE_DEVICES"] = gpu
+    try:
+        backend, function, args = pickle.loads(payload)
+        backend.parallel.start(rank, world, coordinator)
+        results.put((rank, None, _dumps(function(*args))))
+    except BaseException as error:  # reported to the controller, which raises it
+        text = traceback.format_exc()
+        try:
+            pickle.dumps(error)
+        except Exception:
+            error = RuntimeError(f"{type(error).__name__}: {error}")
+        results.put((rank, (error, text), None))
+        return  # the controller ends the ranks; stopping would wait for the others
+    backend.parallel.stop()
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def run_on_ranks(
+    function: Callable[..., Any],
+    devices: Sequence[Device],
+    backend: type[ComputingBackend],
+    args: tuple = (),
+    timeout: float | None = None,
+) -> list[Any]:
+    """Runs `function(*args)` in one fresh process per device, the ranks of
+    a world on this machine; the calling process stays in control and gets
+    what each rank returns.
+
+    Each rank starts the runtime of `backend` (`ParallelBackend.start`),
+    sees only its own GPU (its device is `cuda(0)`; no GPU for `cpu`) and
+    stops the runtime after `function`. `function`, `args` and the results
+    are pickled; functions defined in a notebook reach the ranks only with
+    `cloudpickle` installed.
+
+    Args:
+        function: What every rank runs; it may ask `backend.parallel` for
+            its rank.
+        devices: The device of each rank, rank 0 first.
+        backend: The backend that communicates between the ranks.
+        args: The arguments of `function`, the same on every rank.
+        timeout: Seconds after which the ranks are ended; no limit by
+            default.
+
+    Returns:
+        list: The result of each rank, rank 0 first.
+
+    Raises:
+        Exception: The first error a rank raised (its traceback as cause);
+            the other ranks are ended.
+        RuntimeError: A rank ended without a result (e.g. it crashed).
+        TimeoutError: The ranks took longer than `timeout`.
+    """
+    world = len(devices)
+    gpus = ["" if isinstance(device, CPU) else str(device.index) for device in devices]
+    payload = _dumps((backend, function, args))
+    coordinator = f"127.0.0.1:{_free_port()}"
+    context = mp.get_context("spawn")
+    results = context.Queue()
+    ranks = [
+        context.Process(target=_rank, args=(payload, rank, world, coordinator, gpus[rank], results), daemon=True)
+        for rank in range(world)
+    ]
+    for process in ranks:
+        process.start()
+    deadline = None if timeout is None else time.monotonic() + timeout
+    values: dict[int, Any] = {}
+    try:
+        while len(values) < world:
+            try:
+                rank, error, value = results.get(timeout=0.2)
+            except queue.Empty:
+                for rank, process in enumerate(ranks):
+                    if process.exitcode is not None and rank not in values and results.empty():
+                        raise RuntimeError(f"Rank {rank} ended with exit code {process.exitcode} without a result.")
+                if deadline is not None and time.monotonic() > deadline:
+                    raise TimeoutError(f"The ranks took longer than {timeout} s.")
+                continue
+            if error is not None:
+                raised, text = error
+                raise raised from _RemoteTraceback(f"\n\nRank {rank}:\n{text}")
+            values[rank] = pickle.loads(value)
+    finally:
+        _end(ranks, grace=10.0 if len(values) == world else 0.0)
+    return [values[rank] for rank in range(world)]
+
+
+def _end(ranks: list, grace: float) -> None:
+    """Waits `grace` seconds for the processes of `ranks` to end, then ends
+    them."""
+    deadline = time.monotonic() + grace
+    for process in ranks:
+        process.join(max(0.0, deadline - time.monotonic()))
+    for process in ranks:
+        if process.is_alive():
+            process.terminate()
+            process.join(5.0)
+        if process.is_alive():
+            process.kill()
+            process.join()
+
+
+# endregion

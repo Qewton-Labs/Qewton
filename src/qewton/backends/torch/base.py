@@ -35,6 +35,7 @@ from qewton.backends.torch.math import TorchMathBackend
 from qewton.backends.torch.random import TorchRandomBackend
 from qewton.backends.torch.transfer import TorchTransferBackend
 from qewton.backends.torch.profile import TorchProfileBackend
+from qewton.backends.torch.parallel import TorchParallelBackend
 
 
 class TorchBackend(DeepLearningBackend[torch.Tensor]):
@@ -51,6 +52,7 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
     random = TorchRandomBackend
     transfer = TorchTransferBackend
     profile = TorchProfileBackend
+    parallel = TorchParallelBackend
 
     default_dtype = torch.Tensor
 

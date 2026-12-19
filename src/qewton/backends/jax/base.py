@@ -25,6 +25,7 @@ from qewton.backends.jax.param import JaxParameterBackend  # noqa: E402
 from qewton.backends.jax.random import JaxRandomBackend  # noqa: E402
 from qewton.backends.jax.transfer import JaxTransferBackend  # noqa: E402
 from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram  # noqa: E402
+from qewton.backends.jax.parallel import JaxParallelBackend  # noqa: E402
 from qewton.backends.precision import Float32Precision  # noqa: E402
 from qewton.backends.selection import register_backend  # noqa: E402
 from qewton.config.devices import Device, cpu  # noqa: E402
@@ -49,6 +50,7 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
     random = JaxRandomBackend
     transfer = JaxTransferBackend
     profile = JaxProfileBackend
+    parallel = JaxParallelBackend
 
     default_dtype = jax.Array
 

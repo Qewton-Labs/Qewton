@@ -24,8 +24,9 @@ Why one process per device in every backend (user, 2026-12-17):
 ### Starting: controller and workers (MR7)
 
 - **From a calling process** (script, notebook, application): the caller
-  is the *controller*. It starts N fresh worker processes (spawn), which
-  are the ranks, and stays in control. It does not become a rank itself:
+  is the *controller*. `run_on_ranks(function, devices, backend, args)`
+  starts N fresh worker processes (spawn), which are the ranks, and stays
+  in control. It does not become a rank itself:
   JAX cannot start its distributed runtime in a process that has computed
   already (`jax.distributed.initialize() must be called before any JAX
   calls`, checked 2026-12-17), and the caller has usually built and
@@ -34,11 +35,26 @@ Why one process per device in every backend (user, 2026-12-17):
   while they train and parameters and states at the end, assigns them to
   its own graph and continues as after a training on one device (MS4).
 - **From a launcher** (`torchrun`, `srun`, `mpirun`): every process runs
-  the script; rank and world come from the environment (`RANK`/`WORLD_SIZE`,
-  `SLURM_PROCID`/`SLURM_NTASKS`, `OMPI_COMM_WORLD_*`, `PMI_*`). Rank 0 is
-  the main process; there is no controller.
+  the script and calls `start(backend)` first; rank and world come from
+  the environment (`RANK`/`WORLD_SIZE`, `SLURM_PROCID`/`SLURM_NTASKS`,
+  `OMPI_COMM_WORLD_*`, `PMI_*`), the coordinator from
+  `MASTER_ADDR`/`MASTER_PORT` (default `127.0.0.1:29500`: one machine).
+  Rank 0 is the main process; there is no controller.
 
 In both, the *main process* (rank 0) does what happens once (MR8).
+
+A rank sees only its own GPU (`CUDA_VISIBLE_DEVICES`, set before the
+library starts): its device is `cuda(0)` in every backend, and TF and
+JAX use no other GPU. Under a launcher the rank keeps entry
+`local_rank` of the GPUs the launcher left visible, or the one it chose
+(2026-12-18). Rank and world are not held by Qewton: the backend part
+reads them from its library (one truth, no second state).
+
+A rank reports its result or error to the controller before it stops its
+runtime (stopping waits for the other ranks in JAX). An error, a crash
+(exit without result) or the timeout makes the controller end every rank
+and raise; the error of a rank is raised with its traceback as cause
+(MR10, 2026-12-18).
 
 ## MD2 Backend part `parallel` (MP5)
 
@@ -49,20 +65,27 @@ for exactly this):
 | Op | Meaning |
 |---|---|
 | `start(rank, world, coordinator)`, `stop()` | the backend's distributed runtime in this process |
-| `rank()`, `world()` | this process in the world (1 rank without `start`) |
-| `local_device()` | the device of this rank (a Qewton `cuda(i)` of the process) |
-| `all_reduce(x, op)`, `all_gather(x, axis)`, `broadcast(x, root)` | eagerly, on device values |
+| `rank()`, `world()` | this process in the world, read from the library (0 and 1 without `start`) |
+| `all_reduce(x, op)` (`sum`, `max`, `min`), `all_gather(x, axis)`, `broadcast(x, root)` | eagerly, on device values; a mean is weighted by its caller |
 | traced variants used inside compiled steps | see MD6 |
+
+A part of `ComputingBackend`: NumPy is a world of 1 (`start` with more
+ranks raises), FEM backends get the same part. Code without a backend of
+its own (sources, callbacks) asks the backend that communicates, the one
+of the placement (MD3).
 
 | Backend | Runtime | Collectives |
 |---|---|---|
-| torch | `torch.distributed` (NCCL on GPUs, `gloo` on CPUs) | `all_reduce` inside the recorded CUDA graph works (checked); functional collectives inside `torch.compile` |
-| JAX | `jax.distributed` (one local device per process) | `shard_map` over the global mesh, `psum`/`pmean`/`all_gather` |
-| TF | `MultiWorkerMirroredStrategy` (NCCL) created at worker start | `replica_context.all_reduce` between the XLA functions of the step |
+| torch | `torch.distributed` (a rank on a GPU: `cpu:gloo,cuda:nccl`, so values on the host communicate too; on CPUs `gloo`) | `all_reduce` inside the recorded CUDA graph works (checked); functional collectives inside `torch.compile` |
+| JAX | `jax.distributed` (one local device per process; gloo between CPUs) | eager through the host (`multihost_utils`); in steps `shard_map` over the global mesh, `psum`/`pmean`/`all_gather` |
+| TF | `MultiWorkerMirroredStrategy` (NCCL on GPUs, ring on CPUs) created at `start` with the rank's GPU as its device (the cluster resolver counts no GPU unless told; the replica then ran on the CPU); worker `i` at the coordinator's port + `i` | `replica_context.all_reduce`/`all_gather` (max, min and broadcast by gather) |
 
-The JAX device mapping uses the process's local devices (today
-`jax.devices()`, which in several processes are all devices of the world:
-`cuda(0)` of rank 1 pointed at rank 0's GPU).
+Checked on 2 and 4 GPUs with NCCL (2026-12-19, pinky): all collectives in
+every backend, values on the GPU and on the host of a rank, results on the
+rank's GPU; a rank failing while another waits in NCCL ends all ranks.
+
+Starting a rank on the CPU (2026-12-18, cronus): 7.5 s for NumPy (mostly
+`import qewton`), torch 8–13 s, JAX 9–15 s, TF 16–24 s for 1–4 ranks.
 
 ## MD3 Splits are said by dims of the data configurations (MP3)
 
@@ -306,5 +329,5 @@ stated explicitly (`shard_map`), not left to the compiler.
 | Q8 | Which dims does `DataParallel` split: the sample dims of all sources (DataLoader batch, sampler points), and how do sources say which dim is theirs? (user: a question of its own) | Each source declares its sample dim; the user may name the dims instead. |
 | Q4 | Validation batches not divisible by N (last batch). | Pad the last batch with masked samples, or require divisible sizes and warn about dropped samples; decide in W3. |
 | Q5 | Can TF and torch run the combine of a reduction (a collective with its own derivative) inside the compiled function? JAX can (`psum` in `shard_map`). | Spike in W2; else combine outside the differentiated function for decomposable reductions (mean, sum) and raise for others in that backend. |
-| Q6 | Pickling the trainer for workers started from a notebook: functions defined in a notebook do not unpickle in spawned processes (the Tuner has the same limit). | `cloudpickle` for the trainer (optional dependency), or document the limit. |
-| Q7 | Data sets passed to N workers by pickling cost time and N copies in host memory. | Shared memory for array data sets in W1; parted reading in MR13. |
+| Q6 | (decided 2026-12-18) `run_on_ranks` pickles with `cloudpickle` when installed (extra `parallel`), else with `pickle`: functions defined in a notebook reach the ranks only with it. | — |
+| Q7 | (decided 2026-12-18) Data sets reach the ranks pickled; measured in MW3, shared memory only if it costs there. | — |
