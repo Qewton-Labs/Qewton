@@ -93,3 +93,4 @@ Status: done, partial (with the gap named), open.
 |---|---|---|---|
 | V1 | Static configurations are saved with their dtypes and loaded without importing classes outside `qewton`; matched configurations are rebuilt after loading. | G1 | done |
 | V2 | Models saved in the previous file format (version 1) load and compute as before. | G1 | partial: DeepONets of version 1 are not loaded |
+| V3 | Where and how a run computes and what it leaves behind are not saved; a loaded object is on the CPU and runs on a machine without the devices it was saved on. | G1 | done; a `DataLoader` cannot be saved yet (its random generators are not serialized) |

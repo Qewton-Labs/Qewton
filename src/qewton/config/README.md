@@ -123,4 +123,14 @@ member; the more special one is kept.
 Static configurations are saved with their dtypes; matched configurations
 are rebuilt when the loaded graph is matched.
 
+Devices, caches and the state of a run are not saved. An attribute of
+this kind is declared on its class, and a loaded object reads its
+default; a loaded object is on the CPU:
+
+```python
+class PointSampler(DataNode):
+    point_cache = Transient(None)
+    _mesh_cache = Transient(factory=dict)
+```
+
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

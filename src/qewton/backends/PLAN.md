@@ -200,11 +200,17 @@ The same reading serves elsewhere:
 
 The combine is a collective in the run, so every run (training,
 validation, evaluation) gets the values of all data (MP2, MR3). `Mean`
-combines sum and count (correct for unequal parts too). Its derivative is
-local: forward the sum over ranks, backward the cotangent unchanged
-(`grad.custom_vjp`); the step then sums the gradients over ranks (MD6).
+combines sum and count (correct for unequal parts too). The combine needs
+no rule of its own: `combined = N·local + stop_gradient(all_reduce(local)
+− N·local)` gives forward the value of all ranks; backward the cotangent
+times N to the rank's part only, without a collective. The step then
+averages the gradients over ranks (MD6), as DDP, MWMS and `pmean` do:
+the parts of the data each count once, and loss terms that do not depend
+on split data (a regularizer, a boundary term computed on every rank)
+count once too. Summing with an unscaled local derivative counts those
+terms N times (Q5 spike, 2026-12-19: 2 and 4 ranks, a regularizer term).
 A plain collective's own derivative (torch `all_reduce`, JAX `psum`) sums
-the cotangent again and would count it N times.
+the cotangent again and is not used.
 
 ## MD5 Sources
 
@@ -223,15 +229,15 @@ the cotangent again and would count it N times.
 
 ## MD6 Training step
 
-`OptimBackend.step_function` gets the world; the step sums the gradients
-over ranks after the gradient and before the update, inside the compiled
-step:
+`OptimBackend.step_function` gets the world; the step averages the
+gradients over ranks after the gradient and before the update, inside the
+compiled step (MD4: combines scale their derivative by N):
 
 | Backend | Where |
 |---|---|
 | torch | before `optimizer.step` in the recorded CUDA graph (`TorchGraphStep._update`, which `STEP` and `REGIONS` share); eagerly the same |
 | JAX | the step is a `shard_map` over the mesh, `psum` of the gradients before the optax update |
-| TF | `MultiWorkerMirroredStrategy.run`: the XLA gradient, `all_reduce`, the XLA update (as spiked) |
+| TF | `MultiWorkerMirroredStrategy.run`: the XLA gradient, `all_reduce`, the XLA update (as spiked); collectives inside XLA functions crash on pinky (Q5) |
 
 Gradients are reduced as one flat buffer in a fixed parameter order (MR9).
 Losses are global already (MD4). L-BFGS's host loop sees equal losses and
@@ -323,11 +329,11 @@ stated explicitly (`shard_map`), not left to the compiler.
 
 | ID | Question | Proposal |
 |---|---|---|
-| Q1 | Is a placement over several devices saved with the graph? | No: it belongs to the environment of a run; saving keeps devices as today. |
+| Q1 | Is a placement over several devices saved with the graph? | No: it belongs to the environment of a run, as a single device (config DECISIONS V3, 2026-12-19). |
 | Q2 | Names of the placement types and of the general placement (mesh and splits) for later stages. | `DataParallel(devices)` now; `Mesh` and "split" as JAX and torch use them; the general type when the first stage beyond data parallelism needs it. |
 | Q3 | (decided 2026-12-18, MD7) | — |
 | Q8 | Which dims does `DataParallel` split: the sample dims of all sources (DataLoader batch, sampler points), and how do sources say which dim is theirs? (user: a question of its own) | Each source declares its sample dim; the user may name the dims instead. |
 | Q4 | Validation batches not divisible by N (last batch). | Pad the last batch with masked samples, or require divisible sizes and warn about dropped samples; decide in W3. |
-| Q5 | Can TF and torch run the combine of a reduction (a collective with its own derivative) inside the compiled function? JAX can (`psum` in `shard_map`). | Spike in W2; else combine outside the differentiated function for decomposable reductions (mean, sum) and raise for others in that backend. |
+| Q5 | Can TF and torch run the combine of a reduction inside the compiled, differentiated function? | Spiked 2026-12-19 (2 ranks, CPU and pinky GPUs; loss with a nonlinearity after the mean and a regularizer; gradient equal to one process): torch eager and `torch.compile(func.grad, fullgraph=True)` (functional collectives; traced with `aot_eager`, Inductor on GPUs open: no Triton on pinky), JAX `jit(shard_map)`, TF `tf.function`. TF with XLA: one collective in the tape works, an `all_reduce` of a gradient or two collectives in one XLA function crash rank 0 (SIGSEGV, TF 2.20, NCCL, cc 6.1); open on newer GPUs; else TF regions: XLA parts between the collectives. |
 | Q6 | (decided 2026-12-18) `run_on_ranks` pickles with `cloudpickle` when installed (extra `parallel`), else with `pickle`: functions defined in a notebook reach the ranks only with it. | — |
 | Q7 | (decided 2026-12-18) Data sets reach the ranks pickled; measured in MW3, shared memory only if it costs there. | — |

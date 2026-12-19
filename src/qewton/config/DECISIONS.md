@@ -160,6 +160,21 @@ nodes declare their ports anew from their annotations and add attributes
 their class has since gained. The classes stay the only description of
 their structure; there is no conversion of files.
 
+### What is saved: what an object is, not where it ran (V3)
+
+Saved is what an object is (structure, configurations, values, its
+backend, so it runs right away) and what a training has reached (its
+progress, keys and step, to resume it). Not saved is where and how a run
+computes (devices, placements, compilation) and what a run leaves behind
+(caches, the mode and step of a run, batches on a device, plans). A
+saved model so runs on any machine; a loaded one is on the CPU until it
+is moved with `to()`, as a newly built one.
+
+An attribute says itself that it is not saved: its class declares it
+`Transient(default)`. Saving leaves it out, and a loaded object reads
+its default. A list of attribute names per class, or a method removing
+names, would state the same knowledge as strings in a second place.
+
 ### Matched configurations are not saved (V1)
 
 They depend on the graph and are rebuilt from the static configurations

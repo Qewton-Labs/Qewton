@@ -174,7 +174,7 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
 
     @classmethod
     def load_data(cls, path: str | Path):
-        return torch.load(Path(path).with_suffix(".pt"), weights_only=True)
+        return torch.load(Path(path).with_suffix(".pt"), weights_only=True, map_location="cpu")
 
     @classmethod
     def memory_consumption(cls, data) -> int:

@@ -16,7 +16,7 @@ from qewton.config.matching import Matching
 from qewton.config.devices import Device
 from qewton.config.errors import DataConfigMismatchError, StructureUnknown
 from qewton.config.variables import Variable
-from qewton.config.saving.saving import Serializable
+from qewton.config.saving.saving import Serializable, Transient
 from qewton.graphs.nodes import (
     InputPort,
     Node,
@@ -113,17 +113,19 @@ class Graph(Serializable):
         self._seed: int | None = None
         self._runs: dict[EvaluationPhase, int] = {}
 
-    #: Rebuilt from the structure when needed, never saved.
-    _TRANSIENT = ("_matching", "_waiting", "_values", "_plan", "_inner_runs", "_kept")
-
-    def _collect_serializable_attributes(self) -> tuple[list, list]:
-        keys = [k for k in self.__dict__ if k not in self._TRANSIENT]
-        return keys, [self.__dict__[k] for k in keys]
+    # What a run leaves behind, rebuilt from the structure when needed.
+    mode = Transient(EvaluationPhase.ALWAYS)
+    _discretization = Transient(None)
+    _matching = Transient(factory=Matching)
+    _waiting = Transient(factory=list)
+    _values = Transient(factory=dict)
+    _plan = Transient(None)
+    _inner_runs = Transient(frozenset())
+    _kept = Transient(None)
+    _compiled = Transient(False)
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
-        self._matching, self._waiting, self._values, self._plan = Matching(), [], {}, None
-        self._inner_runs, self._kept = frozenset(), None
         # files saved before keys of runs
         self.__dict__.setdefault("_seed", None)
         self.__dict__.setdefault("_runs", {})

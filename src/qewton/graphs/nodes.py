@@ -34,7 +34,7 @@ from qewton.optim.parameters.trainable_parameters import (
     _TrainableParameterBase,
     TrainableParameters,
 )
-from qewton.config.saving.saving import Serializable, Serializer
+from qewton.config.saving.saving import Serializable, Serializer, Transient
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
 from qewton.backends.selection import backend_or_in_use
@@ -341,7 +341,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
     properties: frozenset[NodeProperty] = DEFAULT_PROPERTIES
     component: Component = Component.FORWARD
-    step: int | None = None
+    mode = Transient(EvaluationPhase.ALWAYS)
+    step = Transient(None)
 
     def __init__(
         self,
@@ -355,7 +356,6 @@ class Node(ABC, Serializable, Generic[TensorType]):
         self._name = name
         self._state = state
         self.backend = backend_or_in_use(backend)
-        self.mode: EvaluationPhase = EvaluationPhase.ALWAYS
 
         self._input_ports, self._output_ports = self._build_ports(self.forward, self)
 

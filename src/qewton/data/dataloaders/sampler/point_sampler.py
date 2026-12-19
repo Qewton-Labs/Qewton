@@ -10,6 +10,7 @@ from typing import Callable
 import numpy as np
 
 from qewton.config.devices import Device
+from qewton.config.saving.saving import Transient
 from qewton.data.dataloaders.base import DataNode
 from qewton.geometries.base import Geometry, BoundaryGeometry, vertex_distance_for
 from qewton.geometries.product import ProductGeometry
@@ -134,6 +135,16 @@ class PointSampler(DataNode[TensorType]):
         Subclasses must implement :meth:`sample_points`.
     """
 
+    # What sampling and plotting leave behind (`cache`, `set_mesh_mode`).
+    point_cache = Transient(None)
+    normal_cache = Transient(None)
+    created_cache = Transient(False)
+    cache_idx = Transient(0)
+    _mesh_cache = Transient(factory=dict)
+    mesh_mode = Transient(False)
+    current_mesh_max_vertex_distance = Transient(None)
+    current_mesh_device = Transient(None)
+
     def __init__(
         self,
         geometry: Geometry,
@@ -163,7 +174,6 @@ class PointSampler(DataNode[TensorType]):
         super().__init__(batch_size=n_points, name=name, state=state, backend=backend)
         self.backend: type[ComputingBackend[TensorType]] = backend
         self.sampled_geometry = SampledGeometry(self.geometry, n_points)
-        self._mesh_cache: dict[tuple, Geometry] = {}
 
         # clear automatically build ports; all outputs share the axes of the
         # sampled points, bound to the number of points:
@@ -177,11 +187,6 @@ class PointSampler(DataNode[TensorType]):
                 self.normal_name = normal_name
             self._build_port(self.normal_name)
 
-        self.point_cache: TensorType | None = None
-        self.normal_cache: TensorType | None = None
-        self.created_cache: bool = False
-        self.cache_idx: int = 0
-
         self.filter_fn = filter_fn
         self.filter_indices: list[tuple[slice, ...]] | list[list[int]] = []
         # build the indices
@@ -193,9 +198,6 @@ class PointSampler(DataNode[TensorType]):
                         self.geometry.variable.get_slice(var.annotation)  # type: ignore
                     )
 
-        self.mesh_mode = False  # used as a mode for plotting
-        self.current_mesh_max_vertex_distance = None
-        self.current_mesh_device: Device | str | None = None
         self._active_discretization: Geometry | None = None
         # The number of points to sample, kept while the sampler provides the
         # points of a mesh or of an active discretization instead.

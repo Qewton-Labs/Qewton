@@ -10,6 +10,7 @@ from qewton.graphs.node_properties import NodeProperty
 from qewton.backends import Backend, TensorType
 from qewton.backends.profile import Component
 from qewton.config.devices import Device, cpu
+from qewton.config.saving.saving import Transient
 
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.helpers import HyperParameterState
@@ -91,6 +92,8 @@ class DataNode(Node[TensorType]):
 
     properties = frozenset({NodeProperty.STATEFUL})
     component = Component.DATA
+    #: The device it provides data on; a loaded node provides it on the CPU.
+    _device = Transient(cpu)
 
     def __init__(
         self,
@@ -122,7 +125,6 @@ class DataNode(Node[TensorType]):
         )
         self._phase_batch_size = PhaseBatchSize(self)
         self._is_cached = False
-        self._device = cpu
         if backend is None:
             backend = Backend
         super().__init__(name, state, backend=backend)
