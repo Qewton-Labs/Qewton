@@ -14,8 +14,21 @@ from qewton.optim.base import EvaluationPhase
 from qewton.graphs import Graph
 from qewton.graphs.nodes import Node, NodeState
 from qewton.constraints.base import Constraint
+from qewton.backends.parallel import run_on_ranks
 from qewton.config.devices import DataParallel, Device, cpu
 from qewton.data.dataloaders.base import DataNode
+
+
+def _trained_on_rank(trainer: "GraphBasedTrainer", show_progress: bool):
+    """Train `trainer` in this rank; what rank 0 reached (see
+    `GraphBasedTrainer._training`), None on the other ranks."""
+    trainer.run(show_progress)
+    return trainer._training() if trainer.train_state.is_main_process else None
+
+
+def _trainable(backend, value):
+    """`value` as a trainable parameter value of `backend`."""
+    return backend.param.initialize(backend.grad.constant(value))
 
 
 class GraphBasedTrainer(Trainer):
@@ -40,9 +53,13 @@ class GraphBasedTrainer(Trainer):
             evaluations.
         device: The device to train on, e.g. ``"cpu"`` or ``"cuda"``; or a
             placement over several devices
-            (:class:`~qewton.config.devices.DataParallel`): the trainer then
-            runs in every rank (`run_on_ranks` or a launcher), each on its
-            part of the samples, the gradients averaged over the ranks.
+            (:class:`~qewton.config.devices.DataParallel`): every rank (a
+            process per device) trains on its part of the samples, the
+            gradients averaged over the ranks. Called in one process,
+            :meth:`run` starts the ranks itself and afterwards holds the
+            trained parameters on the first device and the train state of
+            rank 0, as after a training on one device; under a launcher
+            (every process runs the script) each process is a rank.
         save_path: Directory or file path where training results are stored.
         progress_bar: The progress bar callback. If ``None``, a default
             :class:`~qewton.optim.trainer.callbacks.progressbar_callback.ProgressBarCallback`
@@ -317,17 +334,53 @@ class GraphBasedTrainer(Trainer):
             if changed and node.state != NodeState.FIXED:
                 node.set_state(NodeState.UNINITIALIZED)
 
+    def run(self, show_progress=True):
+        """Train. Placed over several ranks but called in one process, the
+        trainer starts its ranks (:func:`~qewton.backends.parallel.run_on_ranks`),
+        each trains a copy of it, and this trainer then takes the
+        parameters, states and train state of rank 0 (its graphs on the
+        first device of the placement).
+
+        Args:
+            show_progress (bool): Whether the progress bar is shown.
+        """
+        backend = self.train_state.backend
+        if self.device.world > backend.parallel.world():
+            results = run_on_ranks(_trained_on_rank, list(self.device.devices), backend, args=(self, show_progress))
+            self._take_training(*results[0])
+        else:
+            super().run(show_progress)
+
     def on_training_start(self):
         """Prepare the graphs for training.
 
-        Sets up all graphs, moves all nodes to the training device and
-        registers the trainable parameters of all nodes.
+        Sets up all graphs, places them (moves all nodes to the training
+        device) and registers the trainable parameters of all nodes. Placed
+        over several ranks, every rank starts from the parameters of rank 0.
 
         Raises:
             ValueError: If no node has trainable parameters.
         """
-        placement = self.device
-        device = placement.local_device if isinstance(placement, DataParallel) else placement
+        parameters = self._prepared(self.device)
+        if self.device.world > 1:
+            backend = next(iter(parameters)).node.backend
+            parameters.assign([_trainable(backend, backend.parallel.broadcast(value, 0)) for value in parameters.values()])
+        self.training_step = GraphTrainingStep(
+            [graph for graph in self.graphs if graph in self.train_graphs],
+            sorted(self.training_constraints, key=lambda c: c.node_id),
+            parameters,
+            self.state_nodes,
+            backend=next(iter(parameters)).node.backend,
+            device=self.device.local_device,
+            compile=self.compile,
+        )
+
+        return super().on_training_start()
+
+    def _prepared(self, placement):
+        """The trainable parameters of all nodes, after setting up the graphs
+        and placing them on `placement`; also collects the state nodes."""
+        device = placement.local_device
         # move nodes to device before setup (fit DataProcessingNode on device)
         for node in self.all_nodes:
             node.to(device)
@@ -337,9 +390,8 @@ class GraphBasedTrainer(Trainer):
         # move added data
         for node in self.all_nodes:
             node.to(device)
-        if isinstance(placement, DataParallel):
-            for graph in self.graphs:
-                graph.to(placement)
+        for graph in self.graphs:
+            graph.to(placement)
 
         # Now also collect all trainable parameters inside the graph
         parameters = None
@@ -351,25 +403,30 @@ class GraphBasedTrainer(Trainer):
                 parameters = parameters.combine(node_params)
         if parameters is None:
             raise ValueError("Did not find any trainable parameters in this setup!")
-        if isinstance(placement, DataParallel):  # every rank starts from the values of rank 0
-            backend = next(iter(parameters)).node.backend
-            parameters.assign([
-                backend.param.initialize(backend.grad.constant(backend.parallel.broadcast(value, 0)))
-                for value in parameters.values()
-            ])
         self.set_trainable_parameters(parameters=parameters)
         self.collect_state_nodes(self.all_nodes)
-        self.training_step = GraphTrainingStep(
-            [graph for graph in self.graphs if graph in self.train_graphs],
-            sorted(self.training_constraints, key=lambda c: c.node_id),
-            parameters,
-            self.state_nodes,
-            backend=next(iter(parameters)).node.backend,
-            device=device,
-            compile=self.compile,
-        )
+        return parameters
 
-        return super().on_training_start()
+    def _training(self) -> tuple:
+        """What a rank's training has reached: its parameter values and
+        state values (on the CPU) and its train state."""
+        backend = self.train_state.backend
+        on_cpu = lambda values: backend.transfer.start(values, cpu).result()  # noqa: E731
+        state = self.train_state
+        state.losses = state.detach_data(state.losses)
+        return on_cpu(self.trainable_parameters.values()), on_cpu([node.value for node in self.state_nodes]), state
+
+    def _take_training(self, parameters: list, states: list, state) -> None:
+        """Take the training of a rank (see `_training`): the graphs are
+        set up on the first device of the placement and hold its values."""
+        device = self.device.devices[0]
+        backend = self.train_state.backend
+        trainable = self._prepared(device)
+        on_device = lambda values: backend.transfer.start(values, device).result()  # noqa: E731
+        trainable.assign([_trainable(backend, value) for value in on_device(parameters)])
+        for node, value in zip(self.state_nodes, on_device(states), strict=True):
+            node.assign(value)
+        self.train_state = state
 
     def populate_state_dict(self):
         """Register the loss names of all training and validation

@@ -19,7 +19,7 @@ from qewton.optim.trainer.training_controllers import OptimizationPhase, Trainer
 from qewton.optim.trainer.training_step import TrainingStep
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
-from qewton.config.devices import Device, cpu
+from qewton.config.devices import Device, cpu, device_named
 
 
 ###############################
@@ -83,9 +83,10 @@ class Trainer:
         for stage in self.optimization_phases:
             self.hyperparameters |= stage.get_hyperparameter()
 
-        self.device = device
+        self.set_device(device)
         self.train_state = TrainerState(
-            save_path, enable_logging=enable_logging, log_interval=log_interval
+            save_path, enable_logging=enable_logging, log_interval=log_interval,
+            backend=self.optimization_phases[0].optimizer.backend,
         )
         for cb in self.callbacks:
             cb.add_callback_info_to_state(self.train_state)
@@ -230,8 +231,9 @@ class Trainer:
                 param.set_value(param_dict[param.name])
 
     def set_device(self, device):
-        """Set the target device for training."""
-        self.device = device
+        """Set the target device for training: a device, its name (see
+        :func:`~qewton.config.devices.device_named`) or a placement."""
+        self.device = device_named(device) if isinstance(device, str) else device
 
     def check_tuning_constraints_exist(self, constraints):
         """Stub for checking tuning constraints compatibility."""

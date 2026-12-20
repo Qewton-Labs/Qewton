@@ -8,8 +8,8 @@ from qewton.optim.base import EvaluationPhase
 
 
 class LogCallback(Callback):
-    """Parent class for all logging callbacks.
-
+    """Parent class for all logging callbacks. Only the main process writes
+    (see :attr:`TrainerState.is_main_process`).
 
     Args:
         file_name (str, optional): The file where to save the logs to.
@@ -45,7 +45,7 @@ class LogCallback(Callback):
             )
         if self.log_interval <= 0:
             self.log_interval = state.log_interval
-        if self.log_interval < state.log_interval:
+        if self.log_interval < state.log_interval and state.is_main_process:
             print("Note: A smaller log interval in the callback will save duplicate data \
                 points. Increase the log interval of this callback or decrease the interval \
                 of the trainer.")
@@ -94,10 +94,11 @@ class CSVLogger(LogCallback):
         if self.path.suffix != ".csv":
             self.path = self.path.with_suffix(".csv")
 
-        os.makedirs(state.save_path, exist_ok=True)
+        if state.is_main_process:
+            os.makedirs(state.save_path, exist_ok=True)
 
     def on_train_step_end(self, state: TrainerState):
-        if state.iteration % self.log_interval == 0:
+        if state.is_main_process and state.iteration % self.log_interval == 0:
             logs = self.flatten_log_dict(state)
             if len(logs) == 0:  # no logs found yet
                 return
@@ -137,15 +138,16 @@ class TensorboardLogger(LogCallback):
                 "The TensorboardLogger needs the tensorboard package: pip install tensorboard"
             ) from error
         self.writer_class = Writer
-        self.tensorboard_writer: Writer
+        self.tensorboard_writer: Writer | None = None
 
     def on_training_start(self, state: TrainerState):
         super().on_training_start(state)
-        filepath = os.path.join(state.save_path, self.file_name)
-        self.tensorboard_writer = self.writer_class(filepath)
+        if state.is_main_process:
+            filepath = os.path.join(state.save_path, self.file_name)
+            self.tensorboard_writer = self.writer_class(filepath)
 
     def on_train_step_end(self, state: TrainerState):
-        if state.iteration % self.log_interval == 0:
+        if self.tensorboard_writer is not None and state.iteration % self.log_interval == 0:
 
             logs = self.flatten_log_dict(state)
             if len(logs) == 0:  # no logs found yet
@@ -162,4 +164,6 @@ class TensorboardLogger(LogCallback):
 
     def on_training_end(self, state: TrainerState):
         super().on_training_end(state)
-        self.tensorboard_writer.close()
+        if self.tensorboard_writer is not None:
+            self.tensorboard_writer.close()
+            self.tensorboard_writer = None

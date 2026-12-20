@@ -17,4 +17,22 @@ The `optim` module manages the training, optimization, and hyperparameter tuning
 ## Parallelism
 The `Tuner` uses a worker-queue model to distribute training trials across available CPUs or GPUs, ensuring efficient utilization of hardware during hyperparameter searches.
 
+One training runs over several devices with a placement as its device:
+
+```python
+trainer = GraphBasedTrainer(phases, graphs, objectives, device=DataParallel([cuda(0), cuda(1)]), compile=False)
+trainer.run()
+```
+
+Every device is a rank (a process) that trains on its part of the samples;
+the gradients are averaged over the ranks, so the ranks stay equal and
+the result equals a training on one device up to rounding. Called in one
+process (a script, a notebook, an application), `run` starts the ranks
+and afterwards the trainer holds the parameters (on the first device) and
+the train state of rank 0. Under a launcher (`torchrun`, `srun`), every
+process runs the script and is a rank. Callbacks run on every rank; what
+acts outside the process (the save directory, logs, the progress bar)
+happens in the main process only (`TrainerState.is_main_process`).
+Compiled training over several ranks follows (backends TASKS MW3b).
+
 See [DECISIONS.md](DECISIONS.md) for design decisions.

@@ -16,7 +16,7 @@ next one where a decision is open.
 | MW3 | Training: gradient reduction in `step_function` per backend (all `Compilation`s, L-BFGS), trainer `device=` with a placement, outside effects in the main process by the objects acting outside (MD7), equal host decisions, controller receives results; validation parallel (Q4). | MR1, MR8, MD6, MD7 | in MW3a–MW3c |
 | MW3a | Trainer `device=` with a placement: graphs placed, parameters of rank 0 broadcast, gradients averaged in the uncompiled steps of torch, JAX, TF (Adam, L-BFGS); validation placed. N ranks end as one rank. | MR3, MR6, MD6, MD7 | done 2026-12-20 |
 | MW3b | Steps over ranks compiled: torch `REGIONS`/`STEP` with the collective in the recorded CUDA graph and the rank folded into the generator seed of divided random sources; JAX `shard_map` with `psum`; TF collectives in `strategy.run`. Removes the `NotImplementedError`s of compiled placed runs. Inductor with NCCL and TF-XLA collectives need a GPU server with Triton and NCCL. | MR8, MD6, Q5 | open |
-| MW3c | The trainer starts its ranks (controller, MD1) and receives the results; outside effects in the main process by the objects acting outside (MD7); equal host decisions. | MR1, MD7 | open |
+| MW3c | The trainer starts its ranks (controller, MD1) and receives the results; outside effects in the main process by the objects acting outside (MD7); equal host decisions. | MR1, MD7 | done 2026-12-20 |
 | MW4 | `value_of` gathers split values; analyzers per rank with collectives (MD8); multi-GPU benchmark (MT4). | MR2, MR3, MR11 | open |
 | MW5 | Failing ranks and timeouts (MT3). | MR10 | open |
 | MW6 | Docs folded into backends, graphs, optim, data REQUIREMENTS/DECISIONS/README; working files deleted. | — | open |

@@ -82,6 +82,17 @@ def cuda(index: int) -> CUDA:
 cpu = CPU()
 
 
+def device_named(name: str) -> Device:
+    """The device named `name`: ``"cpu"``, ``"cuda"`` (the first GPU) or
+    ``"cuda:i"``."""
+    kind, _, index = name.partition(":")
+    if kind == "cpu" and not index:
+        return cpu
+    if kind == "cuda":
+        return cuda(int(index or 0))
+    raise ValueError(f"No device is named {name!r}; devices are 'cpu', 'cuda' and 'cuda:i'.")
+
+
 class DataParallel:
     """A placement of a run over several devices, one rank (a process) per
     device: the sample dims of its sources (`DataNode.sample_axes`) are

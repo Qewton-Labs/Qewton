@@ -146,8 +146,8 @@ def trained(backend, name: str, optimizer: str, devices: list, save_path: str) -
         trainer.run(show_progress=False)
         values = [np.asarray(backend.to_numpy(value)) for value in trainer.trainable_parameters.values()]
         losses = {
-            (phase.name, key): float(np.asarray(backend.to_numpy(loss)))
-            for phase, recorded in trainer.train_state.losses.items()
+            (phase.name, key): float(loss)
+            for phase, recorded in trainer.train_state.detach_data(trainer.train_state.losses).items()
             for key, loss in recorded.items()
             if loss is not None
         }
@@ -161,3 +161,32 @@ def all_trained(backend, devices: list, save_path: str) -> dict:
         for name in NAMES
         for optimizer in OPTIMIZERS
     }
+
+
+def logged(backend, devices: list, save_path: str) -> dict:
+    """The files a training of fcn-data with a CSV log (every step, 3
+    steps), placed on `devices`, writes under `save_path`: relative path ->
+    number of lines."""
+    import os
+
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.optim import Adam, CSVLogger, GraphBasedTrainer, OptimizationPhase
+
+    backend.random.set_seed(0)
+    with use_backend(backend):
+        graph, loss = _graphs(backend)["fcn-data"]()
+        graph.seed(0)
+        phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=3)
+        placement = devices[0] if len(devices) == 1 else DataParallel(devices)
+        trainer = GraphBasedTrainer(
+            [phase], [graph], [loss.node], callbacks=[CSVLogger()], device=placement,
+            save_path=f"{save_path}/run", log_interval=1, compile=False,
+        )
+        trainer.run(show_progress=False)
+    files = {}
+    for directory, _, names in os.walk(save_path):
+        for name in names:
+            with open(os.path.join(directory, name)) as file:
+                files[os.path.relpath(os.path.join(directory, name), save_path)] = len(file.readlines())
+    return files

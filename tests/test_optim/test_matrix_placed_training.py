@@ -9,12 +9,16 @@ validation losses of a training of its own on one device, up to rounding.
 Each backend starts its ranks once for all graphs and optimizers (a rank
 starts in 8–24 s); torch runs in the normal suite, JAX and TensorFlow with
 `--slow`.
+
+Called in one process, a placed trainer starts its ranks itself and then
+holds the result of rank 0; what acts outside (the save directory, a
+log) happens once, in the main process.
 """
 
 import numpy as np
 import pytest
 from backend_registry import DL_BACKEND_PARAMS
-from parallel_cases import NAMES, OPTIMIZERS, all_trained
+from parallel_cases import NAMES, OPTIMIZERS, all_trained, logged, trained
 
 from qewton.backends.parallel import run_on_ranks
 from qewton.config.devices import cpu
@@ -54,3 +58,26 @@ def test_a_training_over_ranks_ends_as_a_training_on_one_rank(backend, tmp_path)
                 for key, loss in losses.items():
                     np.testing.assert_allclose(seen_losses[key], loss, rtol=1e-4, err_msg=f"{case}, {key}")
 
+
+
+@pytest.mark.parametrize(
+    "backend", [pytest.param(*p.values, marks=_marks(p), id=p.id) for p in DL_BACKEND_PARAMS]
+)
+def test_a_trainer_starts_its_ranks_and_ends_as_on_one_rank(backend, tmp_path):
+    values, losses = trained(backend, "fcn-data", "adam", [cpu], str(tmp_path / "one"))
+    seen_values, seen_losses = trained(backend, "fcn-data", "adam", [cpu, cpu], str(tmp_path / "two"))
+    for value, seen_value in zip(values, seen_values, strict=True):
+        np.testing.assert_allclose(seen_value, value, atol=TOLERANCE["adam"])
+    assert seen_losses.keys() == losses.keys()
+    for key, loss in losses.items():
+        np.testing.assert_allclose(seen_losses[key], loss, rtol=1e-4, err_msg=str(key))
+
+
+def test_the_ranks_write_once_into_one_directory(tmp_path):
+    """The directory taken (`run` exists: `run_1`) is chosen by the main
+    process; the log has a header and a line per step."""
+    from qewton.backends import backend_named
+
+    (tmp_path / "run").mkdir()
+    files = logged(backend_named("torch"), [cpu, cpu], str(tmp_path))
+    assert files == {"run_1/training_logs.csv": 4}

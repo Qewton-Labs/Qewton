@@ -204,13 +204,15 @@ class _RemoteTraceback(Exception):
         return self.args[0]
 
 
-def _rank(payload: bytes, rank: int, world: int, coordinator: str, gpu: str, results) -> None:
-    """The process of `rank`: runs the function of `payload` and reports to
-    `results` (rank, error, value)."""
+def _rank(backend, payload: bytes, rank: int, world: int, coordinator: str, gpu: str, results) -> None:
+    """The process of `rank`: starts the runtime of `backend`, runs the
+    function of `payload` and reports to `results` (rank, error, value).
+    `payload` is unpickled after the start: its values may be values of the
+    backend, and JAX starts its runtime only before its first value."""
     os.environ["CUDA_VISIBLE_DEVICES"] = gpu
     try:
-        backend, function, args = pickle.loads(payload)
         backend.parallel.start(rank, world, coordinator)
+        function, args = pickle.loads(payload)
         results.put((rank, None, _dumps(function(*args))))
     except BaseException as error:  # reported to the controller, which raises it
         text = traceback.format_exc()
@@ -266,12 +268,12 @@ def run_on_ranks(
     """
     world = len(devices)
     gpus = ["" if isinstance(device, CPU) else str(device.index) for device in devices]
-    payload = _dumps((backend, function, args))
+    payload = _dumps((function, args))
     coordinator = f"127.0.0.1:{_free_port()}"
     context = mp.get_context("spawn")
     results = context.Queue()
     ranks = [
-        context.Process(target=_rank, args=(payload, rank, world, coordinator, gpus[rank], results), daemon=True)
+        context.Process(target=_rank, args=(backend, payload, rank, world, coordinator, gpus[rank], results), daemon=True)
         for rank in range(world)
     ]
     for process in ranks:

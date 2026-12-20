@@ -287,6 +287,19 @@ all-gather, inside `step_function` only).
   callback that computes and logs (validation) is correct on every rank.
 - Decisions on the host (early stopping, training controllers) read
   values that are equal on every rank (combined losses and metrics).
+- Built (MW3c, 2026-12-20): `GraphBasedTrainer.run` called in one process
+  starts the ranks (`run_on_ranks`), each trains a copy of the trainer;
+  rank 0 returns its parameter and state values (on the CPU) and its
+  train state (without the running phase, which holds the optimizer built
+  in that process), and the trainer sets up its graphs on the first device
+  and takes them. `TrainerState.is_main_process` (rank 0 of the backend of
+  the optimizers) is what loggers, the progress bar and the save directory
+  ask; the main process chooses the directory, the ranks agree on it. A
+  rank starts the runtime before it unpickles its function and arguments
+  (JAX starts only before its first value).
+- Open: the controller receives the history only at the end (not while
+  the ranks train); results that callbacks keep (analyzers) stay in the
+  ranks (MW4).
 - `Graph.value_of` of a split port gathers the whole value in the main
   process (plots, a frontend showing activations, W17l's
   `run(constant=True)`).
