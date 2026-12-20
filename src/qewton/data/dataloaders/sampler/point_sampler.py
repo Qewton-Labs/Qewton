@@ -204,6 +204,10 @@ class PointSampler(DataNode[TensorType]):
         self._n_points_to_sample: int | None = None
 
     @property
+    def sample_axes(self) -> GeometryAxes:
+        return self.points_axes
+
+    @property
     def active_discretization(self) -> Geometry | None:
         return self._active_discretization
 
@@ -437,10 +441,29 @@ class PointSampler(DataNode[TensorType]):
                 ``(n_points, dim)`` and moved to the sampler's device; mesh
                 mode points are on the device set by `set_mesh_mode`.
 
+        In a run placed over several ranks (`provide_part`), only the
+        rank's part of the points of the batch: random samplers draw only
+        their part, from the key of their rank.
+
         Raises:
             NotImplementedError: If normals are requested together with
                 `active_discretization` or mesh mode.
         """
+        if self._part == (0, 1):
+            return self._batch_of_all_ranks()
+        return self._batch_of_part()
+
+    def _batch_of_part(self) -> TensorType | tuple[TensorType, TensorType | None]:
+        """The rank's part of the points (and normals) of one batch: its part
+        of the batch of all ranks, the same on every rank."""
+        points = self._batch_of_all_ranks()
+        if isinstance(points, tuple):
+            part = self._part_of(self.backend.math.shape(points[0])[0])
+            return tuple(value[part] for value in points)
+        return points[self._part_of(self.backend.math.shape(points)[0])]
+
+    def _batch_of_all_ranks(self) -> TensorType | tuple[TensorType, TensorType | None]:
+        """The points (and normals) of one batch over all ranks."""
         if self._active_discretization is not None:
             if self.compute_normals:
                 raise NotImplementedError(

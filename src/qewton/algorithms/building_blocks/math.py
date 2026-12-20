@@ -3,6 +3,7 @@ from typing import Annotated
 from qewton.backends import TensorType, DeepLearningBackend
 from qewton.backends.base import Backend
 from qewton.graphs.nodes import Node, NodeState
+from qewton.backends.parallel import Combination
 from qewton.config.data_configurations import DataConfiguration as DC, DynamicDataConfiguration
 from qewton.config.errors import StructureUnknown
 from qewton.config.axes import (
@@ -529,6 +530,11 @@ class ReductionNode(Node[TensorType]):
     Supports axis specification and keepdims option.
     """
 
+    #: How its results over the parts of a dim divided across ranks combine
+    #: to its result over the whole dim; None if they do not (see
+    #: :class:`~qewton.graphs.splits.Splits`).
+    combination: Combination | None = None
+
     def __init__(
         self,
         name=None,
@@ -565,6 +571,8 @@ class Mean(ReductionNode[TensorType]):
     Has one input port and one output port.
     """
 
+    combination = Combination.MEAN
+
     def forward(
         self, x: Annotated[TensorType, DC(EllipsisAxes())]
     ) -> Annotated[TensorType, DC(EllipsisAxes())]:
@@ -575,6 +583,8 @@ class Sum(ReductionNode[TensorType]):
     """Sum reduction node that computes the total of input tensor elements along the specified axis.
     Has one input port and one output port.
     """
+
+    combination = Combination.SUM
 
     def forward(
         self, x: Annotated[TensorType, DC(EllipsisAxes())]

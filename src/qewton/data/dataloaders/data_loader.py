@@ -9,6 +9,7 @@ from qewton.backends.transfer import CompletedTransfer, Transfer
 from qewton.config.axes import BatchAxes, AxesDim
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.dtypes import Int64
+from qewton.backends.parallel import agreed
 from qewton.config.saving.saving import Transient
 from qewton.data.dataloaders.base import DataNode
 from qewton.data.datasets import DataSet
@@ -273,7 +274,7 @@ class DataLoader(DataNode[TensorType]):
             return last[1]
         start = self._batch_start(split_indices)
         started = self._start_batch(start)
-        self._batch_done(split_indices, start + len(started.indices))
+        self._batch_done(split_indices, start + self._size_from(split_indices, start))
         # the next batch starts before this one is waited for: a transfer
         # that waits for the device's queue (TensorFlow) then waits only for
         # the steps before this one
@@ -330,13 +331,18 @@ class DataLoader(DataNode[TensorType]):
         (varying); advances the position as :meth:`forward` does."""
         split_indices = self._permutation_splits[self.mode]
         start = self._batch_start(split_indices)
-        size = min(self.current_batch_size, len(split_indices) - start)
+        size = self._size_from(split_indices, start)
+        part = self._part_of(size)
         order = self._order_on_device()
         self._batch_done(split_indices, start + size)
         device = self.backend.device_of(order)
         return tuple(self._phase_data_sets[self.mode].arrays), (
-            order, self._position(start, device), self._positions(size, device)
+            order, self._position(start + part.start, device), self._positions(part.stop - part.start, device)
         )
+
+    def _size_from(self, split_indices: np.ndarray, start: int) -> int:
+        """The size of the batch of the split from `start` over all ranks."""
+        return min(self.current_batch_size, len(split_indices) - start)
 
     def forward_in_step(self, fixed: tuple, varying: tuple):
         """The batch gathered from the data arrays at the positions of the
@@ -388,8 +394,11 @@ class DataLoader(DataNode[TensorType]):
         """The batch of the current split from position `start`: the one
         the phase started before if it has the same data set and indices,
         else a new one."""
-        stop = start + self.current_batch_size
-        indices = self._permutation_splits[self.mode][start:stop].copy()
+        split_indices = self._permutation_splits[self.mode]
+        stop = start + self._size_from(split_indices, start)
+        part = self._part_of(stop - start)
+        stop, start = start + part.stop, start + part.start
+        indices = split_indices[start:stop].copy()
         data_set = self._phase_data_sets[self.mode]
         started = self._on_device.next_batches.pop(self.mode, None)
         if (
@@ -414,6 +423,22 @@ class DataLoader(DataNode[TensorType]):
             order = self._permutation_splits[self.mode]
             placed[self.mode] = data_set.placed_indices(order)
         return placed[self.mode]
+
+    @property
+    def sample_axes(self) -> BatchAxes:
+        return self.batch_axes
+
+    def provide_part(self, rank: int, world: int) -> None:
+        """As :meth:`DataNode.provide_part`; the ranks agree on the orders
+        (those of rank 0), so their parts make up every batch."""
+        super().provide_part(rank, world)
+        seed = agreed(self.backend, self._order_seed)
+        if seed != self._order_seed:
+            self._order_seed = seed
+            self._rng = np.random.default_rng(seed)
+            self._phase_rngs = {}
+            if self.data_set.data_set_loaded:
+                self._setup_iteration()
 
     def to(self, device):
         """Move the loader to `device`: what was started or placed on the

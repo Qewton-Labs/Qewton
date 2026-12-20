@@ -125,9 +125,16 @@ def _gradient_of(losses_of: Callable) -> Callable:
             losses, new_states = losses_of(values, states, inputs)
             total = sum(losses.values())
         gradients = tape.gradient(total, values, unconnected_gradients=tf.UnconnectedGradients.ZERO)
+        gradients = StepFunction.averaged(list(gradients), _tensorflow())
         return total, gradients, losses, [tf.stop_gradient(state) for state in new_states]
 
     return evaluate
+
+
+def _tensorflow() -> type:
+    from qewton.backends.tensorflow.base import TensorflowBackend
+
+    return TensorflowBackend
 
 
 class _XlaOrEager:

@@ -13,7 +13,7 @@ import numpy as np
 from qewton.config.axes import FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.matching import Matching
-from qewton.config.devices import Device
+from qewton.config.devices import DataParallel, Device
 from qewton.config.errors import DataConfigMismatchError, StructureUnknown
 from qewton.config.variables import Variable
 from qewton.config.saving.saving import Serializable, Transient
@@ -30,6 +30,8 @@ from qewton.optim.parameters.trainable_parameters import TrainableParametersColl
 from qewton.graphs.edges import Edge
 from qewton.backends.selection import backend_of
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
+from qewton.graphs.splits import Splits
+from qewton.backends.parallel import agreed
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -123,6 +125,9 @@ class Graph(Serializable):
     _inner_runs = Transient(frozenset())
     _kept = Transient(None)
     _compiled = Transient(False)
+    # Where it runs (`to`): environment of a run.
+    _placement = Transient(None)
+    _splits = Transient(factory=dict)
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
@@ -1124,6 +1129,7 @@ class Graph(Serializable):
         value (see :meth:`_source`).
         """
         self._plan = None  # sources follow the nodes while planning
+        self._splits = {}
         self._rebuild(refine=True)
         inner_runs: set = set()
         steps = self._list_steps((), inner_runs)
@@ -1198,15 +1204,62 @@ class Graph(Serializable):
             kept = frozenset(self.place_of(port) for port in keep)
         self._kept = None
         step = self._step_of(mode, step)
+        splits = self.splits_in(mode)
+        if splits is not None and compiled:
+            raise NotImplementedError("A run placed over several ranks runs uncompiled.")
         self._values = plan.evaluate(
             {**self._values, **self._keys_of(plan, mode, step), **(given or {})}, mode,
             node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
+            splits=splits,
         )
         self._kept = None if owners is not None else kept
         self._compiled = compiled
         if constant:
             self._values = {place: _constant(value) for place, value in self._values.items()}
         plan.assign_states(self._values)
+
+    def to(self, placement: Device | DataParallel) -> None:
+        """Place the nodes of this graph: on one device, or over several ranks.
+
+        Placed over several ranks (:class:`~qewton.config.devices.DataParallel`),
+        every rank computes on its own device; its sources provide the
+        rank's part of their samples, and reductions over them combine
+        across the ranks (:class:`~qewton.graphs.splits.Splits`), so that
+        every rank gets the results over all samples. The graph then runs
+        in every rank, as started by `run_on_ranks` or a launcher. A
+        placement is not saved.
+
+        Raises:
+            ValueError: If the number of ranks running differs from the
+                number of devices of the placement.
+        """
+        from qewton.data.dataloaders.base import DataNode
+
+        for node in self.nodes:
+            node.to(placement.local_device)
+        if placement.world > 1:  # the ranks draw from the keys of rank 0
+            for backend in {step.node.backend for step in self.plan.steps if isinstance(step.node, DataNode)}:
+                self._seed = agreed(backend, self.run_seed(backend))
+        for step in self.plan.steps:
+            if isinstance(step.node, DataNode):
+                parallel = step.node.backend.parallel
+                if parallel.world() != placement.world:
+                    raise ValueError(
+                        f"The graph is placed over {placement.world} devices but runs on "
+                        f"{parallel.world()} ranks; run it on ranks (`run_on_ranks` or a launcher)."
+                    )
+                step.node.provide_part(parallel.rank() if placement.world > 1 else 0, placement.world)
+        self._placement = placement
+        self._splits = {}
+
+    def splits_in(self, mode: EvaluationPhase) -> Splits | None:
+        """What a run in `mode` divides across the ranks (see `to`); None on
+        one rank."""
+        if self._placement is None or self._placement.world == 1:
+            return None
+        if mode not in self._splits:
+            self._splits[mode] = Splits.of(self, mode)
+        return self._splits[mode]
 
     def evaluate(
         self,

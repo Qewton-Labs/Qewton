@@ -118,6 +118,7 @@ class TorchStep(StepFunction):
                 current[:] = [state.detach() for state in new_states]
                 total = sum(last.values())
                 total.backward(inputs=_differentiated(values))
+                _average_gradients(values)
             return total
 
         if not self._lbfgs:
@@ -249,6 +250,7 @@ class TorchGraphStep(StepFunction):
             losses, new_states = self.losses_of(values, states, inputs)
             total = sum(losses.values())
             total.backward(inputs=_differentiated(values))
+            _average_gradients(values)
         return {name: loss.detach() for name, loss in losses.items()}, [s.detach() for s in new_states], total.detach()
 
     def _update(self) -> None:
@@ -381,7 +383,7 @@ class TorchCompiledStep(TorchGraphStep):
                 )
                 return super()._evaluate(values, states, inputs)
             self._compiled_once = True
-            for value, gradient in zip(_differentiated(values), gradients):
+            for value, gradient in zip(_differentiated(values), StepFunction.averaged(list(gradients), _torch())):
                 if value.grad is None:
                     value.grad = gradient.clone()
                 else:
@@ -441,6 +443,22 @@ class _Reset:
                 for k, t in state.items():
                     if isinstance(t, torch.Tensor):
                         t.copy_(saved[k]) if k in saved else t.zero_()
+
+
+def _torch() -> type:
+    from qewton.backends.torch.base import TorchBackend
+
+    return TorchBackend
+
+
+def _average_gradients(values: list) -> None:
+    """The gradients of `values` averaged over the ranks, in place
+    (`StepFunction.averaged`)."""
+    with_gradient = [value for value in _differentiated(values) if value.grad is not None]
+    averaged = StepFunction.averaged([value.grad for value in with_gradient], _torch())
+    for value, gradient in zip(with_gradient, averaged):
+        if gradient is not value.grad:
+            value.grad.copy_(gradient)
 
 
 def _differentiated(values: list) -> list:

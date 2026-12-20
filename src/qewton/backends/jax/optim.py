@@ -58,7 +58,19 @@ def _total_of(losses_of: Callable) -> Callable:
         losses, new_states = losses_of([_like(r, v) for r, v in zip(reals, values)], states, inputs)
         return sum(losses.values()), (losses, jax.lax.stop_gradient(new_states))
 
-    return jax.value_and_grad(total, has_aux=True)
+    value_and_grad = jax.value_and_grad(total, has_aux=True)
+
+    def averaged(*args):
+        result, gradients = value_and_grad(*args)
+        return result, StepFunction.averaged(gradients, _jax())
+
+    return averaged
+
+
+def _jax() -> type:
+    from qewton.backends.jax.base import JaxBackend
+
+    return JaxBackend
 
 
 def _on_device_of(values: list):

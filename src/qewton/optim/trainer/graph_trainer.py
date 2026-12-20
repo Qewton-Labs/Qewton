@@ -14,7 +14,7 @@ from qewton.optim.base import EvaluationPhase
 from qewton.graphs import Graph
 from qewton.graphs.nodes import Node, NodeState
 from qewton.constraints.base import Constraint
-from qewton.config.devices import Device, cpu
+from qewton.config.devices import DataParallel, Device, cpu
 from qewton.data.dataloaders.base import DataNode
 
 
@@ -38,7 +38,11 @@ class GraphBasedTrainer(Trainer):
         callbacks: Additional callbacks.
         validation_interval: The number of iterations between validation
             evaluations.
-        device: The device to train on, e.g. ``"cpu"`` or ``"cuda"``.
+        device: The device to train on, e.g. ``"cpu"`` or ``"cuda"``; or a
+            placement over several devices
+            (:class:`~qewton.config.devices.DataParallel`): the trainer then
+            runs in every rank (`run_on_ranks` or a launcher), each on its
+            part of the samples, the gradients averaged over the ranks.
         save_path: Directory or file path where training results are stored.
         progress_bar: The progress bar callback. If ``None``, a default
             :class:`~qewton.optim.trainer.callbacks.progressbar_callback.ProgressBarCallback`
@@ -87,7 +91,7 @@ class GraphBasedTrainer(Trainer):
         training_objectives: list[Constraint],
         callbacks: Callback | list[Callback] | None = None,
         validation_interval: int = 100,
-        device: str | Device = cpu,
+        device: str | Device | DataParallel = cpu,
         save_path: str = "train_results",
         progress_bar: ProgressBarCallback | None = None,
         enable_logging=True,
@@ -322,15 +326,20 @@ class GraphBasedTrainer(Trainer):
         Raises:
             ValueError: If no node has trainable parameters.
         """
+        placement = self.device
+        device = placement.local_device if isinstance(placement, DataParallel) else placement
         # move nodes to device before setup (fit DataProcessingNode on device)
         for node in self.all_nodes:
-            node.to(self.device)
+            node.to(device)
         # setup all graphs
         for graph in self.graphs:
             graph.setup()
         # move added data
         for node in self.all_nodes:
-            node.to(self.device)
+            node.to(device)
+        if isinstance(placement, DataParallel):
+            for graph in self.graphs:
+                graph.to(placement)
 
         # Now also collect all trainable parameters inside the graph
         parameters = None
@@ -342,6 +351,12 @@ class GraphBasedTrainer(Trainer):
                 parameters = parameters.combine(node_params)
         if parameters is None:
             raise ValueError("Did not find any trainable parameters in this setup!")
+        if isinstance(placement, DataParallel):  # every rank starts from the values of rank 0
+            backend = next(iter(parameters)).node.backend
+            parameters.assign([
+                backend.param.initialize(backend.grad.constant(backend.parallel.broadcast(value, 0)))
+                for value in parameters.values()
+            ])
         self.set_trainable_parameters(parameters=parameters)
         self.collect_state_nodes(self.all_nodes)
         self.training_step = GraphTrainingStep(
@@ -350,7 +365,7 @@ class GraphBasedTrainer(Trainer):
             parameters,
             self.state_nodes,
             backend=next(iter(parameters)).node.backend,
-            device=self.device,
+            device=device,
             compile=self.compile,
         )
 

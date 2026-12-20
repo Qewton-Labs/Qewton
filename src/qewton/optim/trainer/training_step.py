@@ -108,7 +108,7 @@ class _GraphPart:
             self._split()
         train = EvaluationPhase.TRAIN
         host_keys = self.graph.run_keys(self.host, train, iteration)  # counts the run
-        self.host_values = self.host.evaluate(host_keys, train, step=iteration)
+        self.host_values = self.host.evaluate(host_keys, train, step=iteration, splits=self.graph.splits_in(train))
         fixed, varying = [], []
         for step in self.in_step:
             step.node.set_mode(train)
@@ -139,6 +139,7 @@ class _GraphPart:
             given[run_key_place(backend)] = key
         values = self.function.evaluate(
             given, EvaluationPhase.TRAIN, compiled=compiled_regions, keep=self.loss_places,
+            splits=self.graph.splits_in(EvaluationPhase.TRAIN),
         )
         self.function.assign_states(values)
         losses = {}
@@ -188,6 +189,8 @@ class GraphTrainingStep(TrainingStep):
             (node for part in self.parts if (node := part.function.untraceable()) is not None), None
         )
         requested = Compilation.of(compile)
+        if requested is not Compilation.NONE and any(g.splits_in(EvaluationPhase.TRAIN) for g in graphs):
+            raise NotImplementedError("Training placed over several ranks runs uncompiled: pass compile=False.")
         #: How the step is compiled.
         self.compilation = requested
         if requested is Compilation.STEP and blocking is not None:

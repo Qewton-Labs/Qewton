@@ -88,4 +88,17 @@ after the run. A `FusedGraphNode` runs as one fused step equal to its inner
 graph; `fused = False` runs the inner graph so its values can be looked
 at.
 
+A graph placed over several ranks runs in every rank (one process per
+device, started by `run_on_ranks` or a launcher); every rank gets the
+results over all samples:
+
+```python
+graph.to(DataParallel([cuda(0), cuda(1)]))   # graph.to(cuda(0)): one rank
+```
+
+Its sources provide the rank's part of their samples, and reductions over
+them combine across the ranks. Planning raises where a node would need
+all samples (see `Splits`, and the config README, "What a node computes
+along its axes"). Runs over several ranks are uncompiled.
+
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

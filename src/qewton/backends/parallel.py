@@ -12,8 +12,11 @@ import socket
 import time
 import traceback
 from abc import abstractmethod
+from enum import Enum
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
 
 from qewton.backends.base import Backend, TensorType
 from qewton.config.devices import CPU, Device
@@ -75,6 +78,51 @@ class ParallelBackend(Backend[TensorType], protocol=True):
     @abstractmethod
     def broadcast(x: TensorType, root: int = 0) -> TensorType:
         """`x` of rank `root`, on every rank."""
+
+
+class Combination(Enum):
+    """How the results of a reduction over the parts of a divided dim
+    combine to its result over the whole dim; declared by the reduction
+    (`ReductionNode.combination`).
+
+    SUM
+        The sum of the parts' results.
+    MEAN
+        The mean of the parts' results: the mean over the whole dim, as the
+        parts are of equal size.
+    """
+
+    SUM = "sum"
+    MEAN = "mean"
+
+    def combine(self, local: TensorType, backend: type[ComputingBackend]) -> TensorType:
+        """The result over all ranks from this rank's result `local`.
+
+        Its derivative to `local` is the derivative of the whole result to
+        this rank's part times the number of ranks, without communicating:
+        the training step averages the gradients of the ranks, so every part
+        counts once, and terms that every rank computes alike (a
+        regularizer) count once too.
+        """
+        world = backend.parallel.world()
+        if world == 1:
+            return local
+        constant = backend.grad.constant
+        whole = backend.parallel.all_reduce(constant(local))
+        if self is Combination.MEAN:
+            whole = whole / world
+        weighted = local * (world if self is Combination.SUM else 1)
+        return weighted + constant(whole - weighted)
+
+
+def agreed(backend: type[ComputingBackend], value: int) -> int:
+    """`value` (an integer, e.g. a seed) of rank 0, on every rank."""
+    from qewton.config import dtypes as qd
+
+    if backend.parallel.world() == 1:
+        return value
+    sent = backend.build_tensor(np.asarray([value], dtype=np.int64), qd.Int64)
+    return int(backend.to_numpy(backend.parallel.broadcast(sent, 0))[0])
 
 
 # region: started by a launcher

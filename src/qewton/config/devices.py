@@ -29,7 +29,18 @@ def cuda_available():
 @dataclass(frozen=True)
 class Device(Serializable):
     """A device data and computations live on. Saved by its kind (and
-    index) and loaded as the same canonical object, `cpu` or `cuda(i)`."""
+    index) and loaded as the same canonical object, `cpu` or `cuda(i)`.
+
+    A device is also the placement of a run on one rank (see
+    :class:`DataParallel` for several)."""
+
+    #: The number of ranks of the placement.
+    world = 1
+
+    @property
+    def local_device(self) -> Device:
+        """The device of the rank: the device itself."""
+        return self
 
     def save(self, serializer: Serializer) -> None:
         serializer.set_serialization_data(
@@ -69,3 +80,43 @@ def cuda(index: int) -> CUDA:
 
 
 cpu = CPU()
+
+
+class DataParallel:
+    """A placement of a run over several devices, one rank (a process) per
+    device: the sample dims of its sources (`DataNode.sample_axes`) are
+    divided across the ranks, every rank holds all parameters, and
+    reductions over the divided dims combine across the ranks.
+
+    A placement belongs to the environment of a run and is not saved.
+
+    Args:
+        devices: The devices, all CPUs or all GPUs; one rank runs on each.
+    """
+
+    def __init__(self, devices) -> None:
+        self.devices: tuple[Device, ...] = tuple(devices)
+        if len(self.devices) < 1:
+            raise ValueError("A placement needs at least one device.")
+        if len({type(device) for device in self.devices}) > 1:
+            raise ValueError(f"The devices of a placement are of one kind, not {self.devices}.")
+
+    @property
+    def world(self) -> int:
+        """The number of ranks."""
+        return len(self.devices)
+
+    @property
+    def local_device(self) -> Device:
+        """The device of a rank in its own process: the CPU, or its GPU, the
+        only one a rank sees (`cuda(0)`)."""
+        return cpu if self.devices[0] == cpu else cuda(0)
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, DataParallel) and other.devices == self.devices
+
+    def __hash__(self) -> int:
+        return hash(self.devices)
+
+    def __repr__(self) -> str:
+        return f"DataParallel({list(self.devices)})"

@@ -19,6 +19,7 @@ from qewton.graphs.nodes import InputPort, Node, Port
 from qewton.optim.base import EvaluationPhase
 
 if TYPE_CHECKING:
+    from qewton.graphs.splits import Splits
     from qewton.algorithms.building_blocks.derivatives import DifferentialOperator
 
 #: A port at a path of GraphNodes, `(path, port)`: where a value lives in a
@@ -192,6 +193,8 @@ class Plan:
             read.update(region.reads)
         self._read_after: list[frozenset[Place]] = read_after[::-1]
         self._compiled: dict[tuple[int, EvaluationPhase, tuple[Place, ...]], Callable] = {}
+        # of the evaluation running (`evaluate`)
+        self._splits: Splits | None = None
         self._parts: dict[frozenset[Node], Plan] = {}
 
     def assign_states(self, values: Mapping[Place, Any]) -> None:
@@ -288,6 +291,7 @@ class Plan:
         compiled: bool = False,
         keep: Iterable[Place] | None = None,
         step: int | None = None,
+        splits: Splits | None = None,
     ) -> dict[Place, Any]:
         """Run the steps on the given values.
 
@@ -303,6 +307,10 @@ class Plan:
                 returned besides those read by later steps; None returns all.
             step: The step of the run in its phase, set on every node
                 during the run (:meth:`~qewton.graphs.nodes.Node.set_step`).
+            splits: In a run over several ranks, what its nodes do with the
+                divided samples: sources draw their part from keys of their
+                rank, reductions combine across the ranks (see
+                :class:`~qewton.graphs.splits.Splits`).
 
         Returns:
             dict: `given` and the value of every output of the steps; in a
@@ -312,6 +320,7 @@ class Plan:
         for plan_step in self.steps:
             plan_step.node.set_step(step)
         try:
+            self._splits = splits
             return self._evaluate(dict(given), mode, on_node_done, compiled, keep)
         finally:
             for plan_step in self.steps:
@@ -396,23 +405,33 @@ class Plan:
             if isinstance(step, DerivativeStep):
                 result = _differentiate(step, values, mode, replaying)
             else:
-                result = _call(step, values)
+                divided = self._splits is not None and step.outputs and (step.outputs[0][0], step.node) in self._splits.sources
+                result = _call(step, values, divided)
         outputs = (result,) if len(step.outputs) == 1 else (result if step.outputs else ())
+        combination = None
+        if self._splits is not None and step.outputs:
+            combination = self._splits.combining.get((step.outputs[0][0], step.node))
+        if combination is not None and not replaying:
+            outputs = tuple(combination.combine(value, step.node.backend) for value in outputs)
         for place, value in zip(step.outputs, outputs):
             if not replaying and place in self.tracked:
                 value = self.tracked[place].grad.track(value)
             values[place] = value
 
 
-def _call(step: Step, values: dict[Place, Any]) -> Any:
+def _call(step: Step, values: dict[Place, Any], divided: bool = False) -> Any:
     """The result of the node of `step`; a random node draws from its key
-    (if the run has a key)."""
+    (if the run has a key), with the rank folded in for a source providing
+    its part of the samples (`divided`)."""
     inputs = [value_at(values, place) for place in step.sources]
     key = None if step.random is None else values.get(run_key_place(step.node.backend))
     if key is None:
         return _run_node(step, values, inputs)
-    random = step.node.backend.random
-    with random.keyed(random.fold_in(key, step.random)):
+    backend = step.node.backend
+    key = backend.random.fold_in(key, step.random)
+    if divided:
+        key = backend.random.fold_in(key, backend.parallel.rank())
+    with backend.random.keyed(key):
         return _run_node(step, values, inputs)
 
 

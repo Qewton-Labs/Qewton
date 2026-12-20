@@ -9,6 +9,7 @@ from qewton.graphs.nodes import NodeState
 from qewton.graphs.node_properties import NodeProperty
 from qewton.backends import Backend, TensorType
 from qewton.backends.profile import Component
+from qewton.config.axes import Axes
 from qewton.config.devices import Device, cpu
 from qewton.config.saving.saving import Transient
 
@@ -94,6 +95,8 @@ class DataNode(Node[TensorType]):
     component = Component.DATA
     #: The device it provides data on; a loaded node provides it on the CPU.
     _device = Transient(cpu)
+    #: (rank, world): the part of its samples it provides (`provide_part`).
+    _part = Transient((0, 1))
 
     def __init__(
         self,
@@ -163,6 +166,35 @@ class DataNode(Node[TensorType]):
     @property
     def training_batches(self) -> int:
         return len(self)
+
+    def provide_part(self, rank: int, world: int) -> None:
+        """Provide only the part of rank `rank` of `world` ranks of the
+        samples of every batch: an equal, contiguous part along
+        `sample_axes` (rank 0 the first). Set by a graph placed over
+        several ranks (`Graph.to`); `provide_part(0, 1)` provides all."""
+        self._part = (rank, world)
+
+    def _part_of(self, n: int) -> slice:
+        """The positions of this node's part among `n` samples.
+
+        Raises:
+            ValueError: If `n` does not divide by the number of ranks.
+        """
+        rank, world = self._part
+        if n % world:
+            raise ValueError(
+                f"{self.name} provides {n} samples, which do not divide into equal parts for {world} ranks."
+            )
+        size = n // world
+        return slice(rank * size, (rank + 1) * size)
+
+    @property
+    def sample_axes(self) -> Axes | None:
+        """The axes along which the node provides independent samples (a
+        batch of data, sampled points): a run placed over several ranks
+        (:class:`~qewton.config.devices.DataParallel`) divides their dim
+        across the ranks. None if the node provides no samples."""
+        return None
 
     @property
     def is_cached(self):

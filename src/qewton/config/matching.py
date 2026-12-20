@@ -81,6 +81,11 @@ class Matching:
         """The configurations of the ports of every place, by place."""
         return dict(self._places)
 
+    def at(self, key: Hashable, item):
+        """A declared object (axes or dim) of the node at place `key` as it
+        is there: its stand-in if it is open, else itself."""
+        return self._stand_ins.get(key, {}).get(item, item)
+
     def _instance(self, declaration, origin, stand_ins: dict) -> DynamicDataConfiguration:
         config = DynamicDataConfiguration(
             *(self._stand_in(axes, stand_ins) for axes in declaration.axes),

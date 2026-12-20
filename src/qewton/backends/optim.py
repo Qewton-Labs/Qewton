@@ -2,6 +2,7 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from enum import Enum
+from math import prod
 from typing import Any, NamedTuple
 
 from qewton.backends.base import Backend, TensorType
@@ -71,6 +72,28 @@ class StepFunction(ABC):
     def __call__(self, values: list, states: list, inputs: RunInputs) -> tuple[dict, list, list]:
         """The losses by name, the parameter values and the states after
         the step (see `OptimBackend.step_function`)."""
+
+    @staticmethod
+    def averaged(gradients: list, backend: type) -> list:
+        """`gradients` averaged over the ranks of a parallel run, as one
+        flat buffer: every rank then makes the same update. The losses of a
+        run over several ranks combine their reductions with the derivative
+        times the number of ranks (`Combination.combine`), so the average
+        is the gradient of the losses over all samples. On one rank,
+        `gradients` themselves."""
+        world = backend.parallel.world()
+        if world == 1 or not gradients:
+            return gradients
+        math = backend.math
+        shapes = [math.shape(gradient) for gradient in gradients]
+        flat = math.concatenate([math.reshape(gradient, (-1,)) for gradient in gradients])
+        flat = backend.parallel.all_reduce(flat) / world
+        averaged, start = [], 0
+        for shape in shapes:
+            size = prod(shape)
+            averaged.append(math.reshape(flat[start:start + size], shape))
+            start += size
+        return averaged
 
     def traced(self, function: Callable) -> Callable:
         """`function`, counting each of its runs in Python in

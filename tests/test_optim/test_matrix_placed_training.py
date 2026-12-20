@@ -1,0 +1,56 @@
+"""Test matrix of trainings placed over several ranks: backend × graph ×
+optimizer (backends SPEC MR3, MR6, MT1).
+
+Every graph trains 3 steps placed over 2 CPU ranks
+(`GraphBasedTrainer(device=DataParallel(...))`): the ranks start from the
+parameters of rank 0, and each step averages the gradients over the ranks.
+Every rank ends with the parameters and the recorded training and
+validation losses of a training of its own on one device, up to rounding.
+Each backend starts its ranks once for all graphs and optimizers (a rank
+starts in 8–24 s); torch runs in the normal suite, JAX and TensorFlow with
+`--slow`.
+"""
+
+import numpy as np
+import pytest
+from backend_registry import DL_BACKEND_PARAMS
+from parallel_cases import NAMES, OPTIMIZERS, all_trained
+
+from qewton.backends.parallel import run_on_ranks
+from qewton.config.devices import cpu
+
+#: optimizer -> the absolute tolerance of the parameters, with the reason.
+TOLERANCE = {
+    "adam": 1e-6,
+    # The line search compares losses summed in another order on 2 ranks,
+    # so its steps differ by rounding.
+    "lbfgs": 1e-4,
+}
+
+
+def _marks(param) -> tuple:
+    """The marks of a backend's cases: those other than torch are slow."""
+    (backend,) = param.values
+    return param.marks if backend.__name__ == "TorchBackend" else (*param.marks, pytest.mark.slow)
+
+
+@pytest.mark.parametrize(
+    "backend", [pytest.param(*p.values, marks=_marks(p), id=p.id) for p in DL_BACKEND_PARAMS]
+)
+def test_a_training_over_ranks_ends_as_a_training_on_one_rank(backend, tmp_path):
+    expected = all_trained(backend, [cpu], str(tmp_path / "one"))
+    results = run_on_ranks(
+        all_trained, [cpu, cpu], backend, args=(backend, [cpu, cpu], str(tmp_path / "two")), timeout=1200
+    )
+    for rank, seen in enumerate(results):
+        for name in NAMES:
+            for optimizer in OPTIMIZERS:
+                values, losses = expected[name, optimizer]
+                seen_values, seen_losses = seen[name, optimizer]
+                case = f"rank {rank}, {name}, {optimizer}"
+                for value, seen_value in zip(values, seen_values, strict=True):
+                    np.testing.assert_allclose(seen_value, value, atol=TOLERANCE[optimizer], err_msg=case)
+                assert seen_losses.keys() == losses.keys(), case
+                for key, loss in losses.items():
+                    np.testing.assert_allclose(seen_losses[key], loss, rtol=1e-4, err_msg=f"{case}, {key}")
+

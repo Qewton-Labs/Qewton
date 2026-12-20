@@ -185,6 +185,21 @@ its ellipsis and keeps its size (a softmax or cumulative sum along an
 `axis` argument) is taken as independent; such a node declares the
 positions it couples. The library has none (checked 2026-12-18).
 
+Built in MW2a (`graphs/splits.py`, 2026-12-19): the kind of a position is
+read from the node's declaration (`Axes.elements_apart` of the declared
+axes class), which dim lands there from the matching (`Matching.at`). A
+declared axes of unknown kind counts as mixing, whatever kind matching
+gives it. `Mean` combines as the mean of equal parts (`Combination.MEAN`);
+a source whose sample dim does not divide by the ranks raises.
+
+Open (for spatial splits and FEM, user 2026-12-20): a node that declares
+`GeometryAxes` but computes pointwise along them (`SoftGating`,
+`ChannelMLP`) blocks splitting a grid. The counterpart of `MIXES_BATCH`
+would be a property such as `POINTWISE` (does not mix along its declared
+`GeometryAxes`), read through `properties_in(mode)`. Not needed for data
+parallelism: the sample dim lands under batch axes or ellipses at every
+library node.
+
 The same reading serves elsewhere:
 
 - Derivatives with respect to inputs: the derivative of the summed outputs
@@ -199,8 +214,7 @@ The same reading serves elsewhere:
   dims.
 
 The combine is a collective in the run, so every run (training,
-validation, evaluation) gets the values of all data (MP2, MR3). `Mean`
-combines sum and count (correct for unequal parts too). The combine needs
+validation, evaluation) gets the values of all data (MP2, MR3). The combine needs
 no rule of its own: `combined = N·local + stop_gradient(all_reduce(local)
 − N·local)` gives forward the value of all ranks; backward the cotangent
 times N to the rank's part only, without a collective. The step then
@@ -219,9 +233,12 @@ the cotangent again and is not used.
   (b = batch/N). In the step this is a shift of the positions
   (`forward_in_step`, as in the spike), on the host a gather of the local
   part only. Validation and test splits the same way.
-- **Samplers**: `n_points`/N points per rank, drawn from the run key with
-  the rank folded in (`random.fold_in`); parameters' initial values do not
-  fold the rank (equal on every rank by their path keys, W15).
+- **Samplers** (built in MW2b, 2026-12-20): a random sampler draws only
+  `n_points`/N points, from the key of its step with the rank folded in
+  (the plan folds it for the sources a `Splits` names); its points differ
+  from those of one rank, as many in all. Deterministic sources (a grid,
+  a product, mesh mode, the discretization of a plot) take their part of
+  the batch of all ranks, the same as on one rank.
 - Sizes not divisible by N raise at planning (MR6). The last smaller
   validation batch: its size divisible by N, or Q4.
 - Every rank holds the whole data set today (Datasets are in memory, data
@@ -229,9 +246,13 @@ the cotangent again and is not used.
 
 ## MD6 Training step
 
-`OptimBackend.step_function` gets the world; the step averages the
-gradients over ranks after the gradient and before the update, inside the
-compiled step (MD4: combines scale their derivative by N):
+The step averages the gradients over the ranks of the backend's
+`parallel` part after the gradient and before the update
+(`StepFunction.averaged`), inside the compiled step where there is one. A
+combining reduction differentiates as its rank's part (MD4), so the
+average is the gradient of the whole loss. The trainer starts every rank
+from the parameters of rank 0 (broadcast at the start of training), so
+the ranks stay equal step by step.
 
 | Backend | Where |
 |---|---|
@@ -239,6 +260,10 @@ compiled step (MD4: combines scale their derivative by N):
 | JAX | the step is a `shard_map` over the mesh, `psum` of the gradients before the optax update |
 | TF | `MultiWorkerMirroredStrategy.run`: the XLA gradient, `all_reduce`, the XLA update (as spiked); collectives inside XLA functions crash on pinky (Q5) |
 
+Built uncompiled (MW3a, 2026-12-20): torch after `backward` (`TorchStep`,
+`TorchGraphStep._evaluate`, `TorchCompiledStep`), JAX in `_total_of`, TF
+after `tape.gradient`; every rank ends 3 Adam or L-BFGS steps with the
+parameters and losses of one rank (`test_matrix_placed_training`).
 Gradients are reduced as one flat buffer in a fixed parameter order (MR9).
 Losses are global already (MD4). L-BFGS's host loop sees equal losses and
 gradients on every rank, so its line search decides equally. Optimizer

@@ -84,6 +84,9 @@ contracts) it declares as an explicit `GeometryAxes` or `FeatureAxes`.
 | `GeometryAxes`, `FeatureAxes` | may mix values along it |
 | an axis it addresses by index (`axis` argument) | relates it in `relate`: dropped, merged or new there |
 
+Each axes class states this as `elements_apart` (axes of unknown kind
+count as mixing).
+
 A convolution therefore declares its grid as `GeometryAxes`, never under
 an ellipsis; a 1×1 convolution may leave it under the ellipsis. A node
 that mixes along its batch axes in a mode (batch normalization in

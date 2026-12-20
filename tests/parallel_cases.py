@@ -1,0 +1,163 @@
+"""What the ranks of the tests of placed runs (`test_matrix_placed_runs`,
+`test_matrix_placed_training`) run. Kept apart from the
+tests: every rank imports this module, so it imports no backend library at
+import time."""
+
+
+def _graphs(backend):
+    import numpy as np
+
+    import qewton
+    from qewton.config.axes import FeatureAxes, GeometryAxes
+    from qewton.geometries import Rectangle
+
+    X, U = qewton.Variable("x", 2), qewton.Variable("u", 1)
+    rng = np.random.default_rng(0)
+
+    def loader(n, *arrays):
+        configs = [qewton.DataConfiguration(qewton.BatchAxes(n), *axes) for axes, _ in arrays]
+        values = [
+            backend.build_tensor(rng.normal(size=(n, *sizes)).astype(np.float32), qewton.Float32, qewton.cpu)
+            for _, sizes in arrays
+        ]
+        return qewton.DataLoader(
+            qewton.ArrayLikeDataSet(values, configs), batch_size=8, splitting_ratio=(0.5, 0.5, 0.0),
+            shuffle_seed=0,
+        )
+
+    def supervised(model, data):
+        # The second constraint is no training objective: a trainer validates it.
+        graph, constraint = qewton.Graph(), qewton.MSEConstraint(name="fit")
+        validated = qewton.MSEConstraint(name="validated")
+        graph.connect(data.output_ports[0], model.input_ports[0])
+        for each in (constraint, validated):
+            graph.connect(model.output_ports[0], each.input_1)
+            graph.connect(data.output_ports[1], each.input_2)
+        return graph, constraint.output_ports[0]
+
+    def fcn_data():
+        model = qewton.FCN(in_neurons=X, hidden_neurons=8, out_neurons=U, n_hidden_layers=1)
+        return supervised(model, loader(32, ([FeatureAxes(X)], [2]), ([FeatureAxes(U)], [1])))
+
+    def cnn_data():
+        axes = lambda: [FeatureAxes(shape=(2,)), GeometryAxes(shape=(4, 4))]  # noqa: E731
+        model = qewton.CNN(in_channels=2, hidden_channels=4, out_channels=2, n_hidden_layers=1, kernel_size=(3, 3))
+        return supervised(model, loader(32, (axes(), [2, 4, 4]), (axes(), [2, 4, 4])))
+
+    def pinn(sampler=qewton.GridSampler):
+        model = qewton.FCN(in_neurons=X, hidden_neurons=8, out_neurons=U, n_hidden_layers=1)
+
+        def residual(u: U, x: X):  # type: ignore[valid-type]
+            return u.laplacian(x) + 1.0
+
+        pipeline = qewton.PINNPipeline(
+            sampler(Rectangle(X, [0.0, 0.0], 1.0, 1.0), n_points=16), [model],
+            residual=residual,
+        )
+        return pipeline, pipeline.constraint.output_ports[0]
+
+    return {
+        "fcn-data": fcn_data,
+        "cnn-data": cnn_data,
+        "pinn": pinn,
+        "pinn-random": lambda: pinn(qewton.RandomUniformSampler),
+    }
+
+
+def losses(backend, name: str, devices: list) -> dict:
+    """The loss of graph `name` in two runs per phase, placed on `devices`
+    (one device: a run of its own), as NumPy by phase."""
+    import numpy as np
+
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.optim.base import EvaluationPhase
+
+    with use_backend(backend):
+        graph, loss = _graphs(backend)[name]()
+        graph.seed(0)
+        graph.setup()
+        graph.to(devices[0] if len(devices) == 1 else DataParallel(devices))
+        seen = {}
+        for mode in (EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION):
+            seen[mode.name] = []
+            for _ in range(2):
+                graph.run(mode)
+                seen[mode.name].append(np.asarray(backend.to_numpy(graph.value_of(loss))))
+    return seen
+
+
+#: The graphs every rank runs.
+NAMES = ("fcn-data", "cnn-data", "pinn")
+
+
+def all_losses(backend, devices: list) -> dict:
+    """`losses` of every graph of `NAMES`, by name."""
+    return {name: losses(backend, name, devices) for name in NAMES}
+
+
+def drawn_points(backend, devices: list):
+    """The points the random sampler of "pinn-random" gives in a run in
+    training placed on `devices`, as NumPy, and its loss."""
+    import numpy as np
+
+    import qewton
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.optim.base import EvaluationPhase
+
+    with use_backend(backend):
+        graph, loss = _graphs(backend)["pinn-random"]()
+        graph.seed(0)
+        graph.setup()
+        graph.to(devices[0] if len(devices) == 1 else DataParallel(devices))
+        graph.run(EvaluationPhase.TRAIN)
+        sampler = next(step.node for step in graph.plan.steps if isinstance(step.node, qewton.RandomUniformSampler))
+        points = graph.value_of(sampler.output_ports[0])
+        return np.asarray(backend.to_numpy(points)), float(backend.to_numpy(graph.value_of(loss)))
+
+
+#: The optimizers a training runs with.
+OPTIMIZERS = ("adam", "lbfgs")
+
+
+def trained(backend, name: str, optimizer: str, devices: list, save_path: str) -> tuple[list, dict]:
+    """The parameter values of graph `name` after 3 steps of `optimizer`,
+    trained placed on `devices` (one device: a training of its own), as
+    NumPy, and the losses the trainer recorded last, by phase name and
+    loss name."""
+    import numpy as np
+
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.optim import LBFGS, Adam, GraphBasedTrainer, OptimizationPhase
+
+    backend.random.set_seed(0)
+    with use_backend(backend):
+        graph, loss = _graphs(backend)[name]()
+        graph.seed(0)
+        made = {"adam": Adam, "lbfgs": LBFGS}[optimizer](backend=backend)
+        phase = OptimizationPhase(optimizer=made, lr=0.01, max_iterations=3)
+        placement = devices[0] if len(devices) == 1 else DataParallel(devices)
+        trainer = GraphBasedTrainer(
+            [phase], [graph], [loss.node], device=placement, save_path=save_path, enable_logging=False,
+            compile=False,
+        )
+        trainer.run(show_progress=False)
+        values = [np.asarray(backend.to_numpy(value)) for value in trainer.trainable_parameters.values()]
+        losses = {
+            (phase.name, key): float(np.asarray(backend.to_numpy(loss)))
+            for phase, recorded in trainer.train_state.losses.items()
+            for key, loss in recorded.items()
+            if loss is not None
+        }
+        return values, losses
+
+
+def all_trained(backend, devices: list, save_path: str) -> dict:
+    """`trained` of every graph of `NAMES` and optimizer of `OPTIMIZERS`."""
+    return {
+        (name, optimizer): trained(backend, name, optimizer, devices, f"{save_path}/{name}-{optimizer}")
+        for name in NAMES
+        for optimizer in OPTIMIZERS
+    }
