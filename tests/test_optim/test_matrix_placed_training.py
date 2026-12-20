@@ -1,9 +1,10 @@
 """Test matrix of trainings placed over several ranks: backend × graph ×
-optimizer (backends SPEC MR3, MR6, MT1).
+optimizer × compilation (backends SPEC MR3, MR6, MT1).
 
 Every graph trains 3 steps placed over 2 CPU ranks
-(`GraphBasedTrainer(device=DataParallel(...))`): the ranks start from the
-parameters of rank 0, and each step averages the gradients over the ranks.
+(`GraphBasedTrainer(device=DataParallel(...))`), uncompiled, by regions
+and as whole steps: the ranks start from the parameters of rank 0, and
+each step averages the gradients over the ranks.
 Every rank ends with the parameters and the recorded training and
 validation losses of a training of its own on one device, up to rounding.
 Each backend starts its ranks once for all graphs and optimizers (a rank
@@ -18,10 +19,11 @@ log) happens once, in the main process.
 import numpy as np
 import pytest
 from backend_registry import DL_BACKEND_PARAMS
-from parallel_cases import NAMES, OPTIMIZERS, all_trained, logged, trained
+from parallel_cases import all_trained, gpus, logged, trained
 
 from qewton.backends.parallel import run_on_ranks
-from qewton.config.devices import cpu
+from qewton.config.devices import cpu, cuda
+from qewton.optim import Compilation
 
 #: optimizer -> the absolute tolerance of the parameters, with the reason.
 TOLERANCE = {
@@ -47,16 +49,14 @@ def test_a_training_over_ranks_ends_as_a_training_on_one_rank(backend, tmp_path)
         all_trained, [cpu, cpu], backend, args=(backend, [cpu, cpu], str(tmp_path / "two")), timeout=1200
     )
     for rank, seen in enumerate(results):
-        for name in NAMES:
-            for optimizer in OPTIMIZERS:
-                values, losses = expected[name, optimizer]
-                seen_values, seen_losses = seen[name, optimizer]
-                case = f"rank {rank}, {name}, {optimizer}"
-                for value, seen_value in zip(values, seen_values, strict=True):
-                    np.testing.assert_allclose(seen_value, value, atol=TOLERANCE[optimizer], err_msg=case)
-                assert seen_losses.keys() == losses.keys(), case
-                for key, loss in losses.items():
-                    np.testing.assert_allclose(seen_losses[key], loss, rtol=1e-4, err_msg=f"{case}, {key}")
+        for (name, optimizer, compilation), (values, losses) in expected.items():
+            seen_values, seen_losses = seen[name, optimizer, compilation]
+            case = f"rank {rank}, {name}, {optimizer}, {compilation}"
+            for value, seen_value in zip(values, seen_values, strict=True):
+                np.testing.assert_allclose(seen_value, value, atol=TOLERANCE[optimizer], err_msg=case)
+            assert seen_losses.keys() == losses.keys(), case
+            for key, loss in losses.items():
+                np.testing.assert_allclose(seen_losses[key], loss, rtol=1e-4, err_msg=f"{case}, {key}")
 
 
 
@@ -81,3 +81,19 @@ def test_the_ranks_write_once_into_one_directory(tmp_path):
     (tmp_path / "run").mkdir()
     files = logged(backend_named("torch"), [cpu, cpu], str(tmp_path))
     assert files == {"run_1/training_logs.csv": 4}
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(gpus() < 2, reason="needs 2 GPUs")
+@pytest.mark.parametrize("compilation", ["REGIONS", "STEP"])
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+def test_a_compiled_training_on_gpus_ends_as_on_one_gpu(backend, compilation, tmp_path):
+    """NCCL inside the compiled step: in torch's recorded CUDA graph, in
+    JAX's `shard_map`, in TensorFlow's replica."""
+    compile = Compilation[compilation]
+    values, losses = trained(backend, "cnn-data", "adam", [cuda(0)], str(tmp_path / "one"), compile)
+    seen_values, seen_losses = trained(backend, "cnn-data", "adam", [cuda(0), cuda(1)], str(tmp_path / "two"), compile)
+    for value, seen_value in zip(values, seen_values, strict=True):
+        np.testing.assert_allclose(seen_value, value, atol=TOLERANCE["adam"])
+    for key, loss in losses.items():
+        np.testing.assert_allclose(seen_losses[key], loss, rtol=1e-4, err_msg=str(key))

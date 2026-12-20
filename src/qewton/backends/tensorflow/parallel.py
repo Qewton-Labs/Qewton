@@ -7,11 +7,38 @@ from qewton.backends.parallel import ParallelBackend, ReduceOp
 _strategy: tf.distribute.MultiWorkerMirroredStrategy | None = None
 
 
+def _in_replica() -> bool:
+    """Whether this runs in the rank's replica (see `in_replica`)."""
+    context = tf.distribute.get_replica_context()
+    return context is not None and context.strategy is _strategy
+
+
+def _collective(collect):
+    """The result of `collect(replica_context)`: in the replica, or run in it."""
+    assert _strategy is not None
+    if _in_replica():
+        return collect(tf.distribute.get_replica_context())
+    result = _strategy.run(lambda: collect(tf.distribute.get_replica_context()))
+    return _strategy.experimental_local_results(result)[0]
+
+
 def _gathered(x: tf.Tensor) -> tf.Tensor:
     """`x` of every rank stacked along a new first axis."""
-    assert _strategy is not None
-    stacked = _strategy.run(lambda: tf.distribute.get_replica_context().all_gather(x[None], axis=0))
-    return _strategy.experimental_local_results(stacked)[0]
+    return _collective(lambda context: context.all_gather(x[None], axis=0))
+
+
+def in_replica(function):
+    """`function` run in this rank's replica of the strategy
+    (`strategy.run`): the collectives inside it, also inside `tf.function`,
+    communicate between the ranks. Without ranks, `function` itself."""
+    if _strategy is None:
+        return function
+
+    def replicated(*args):
+        results = _strategy.run(function, args=args)
+        return tf.nest.map_structure(lambda value: _strategy.experimental_local_results(value)[0], results)
+
+    return replicated
 
 
 class TensorflowParallelBackend(ParallelBackend[tf.Tensor]):
@@ -55,8 +82,7 @@ class TensorflowParallelBackend(ParallelBackend[tf.Tensor]):
         if _strategy is None:
             return x
         if op == "sum":
-            summed = _strategy.run(lambda: tf.distribute.get_replica_context().all_reduce("sum", x))
-            return _strategy.experimental_local_results(summed)[0]
+            return _collective(lambda context: context.all_reduce("sum", x))
         reduce = tf.reduce_max if op == "max" else tf.reduce_min
         return reduce(_gathered(x), axis=0)
 
@@ -64,8 +90,7 @@ class TensorflowParallelBackend(ParallelBackend[tf.Tensor]):
     def all_gather(x: tf.Tensor, axis: int = 0) -> tf.Tensor:
         if _strategy is None:
             return x
-        gathered = _strategy.run(lambda: tf.distribute.get_replica_context().all_gather(x, axis=axis))
-        return _strategy.experimental_local_results(gathered)[0]
+        return _collective(lambda context: context.all_gather(x, axis=axis))
 
     @staticmethod
     def broadcast(x: tf.Tensor, root: int = 0) -> tf.Tensor:

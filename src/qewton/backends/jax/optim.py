@@ -91,7 +91,7 @@ class JaxStep(StepFunction):
         super().__init__()
         self.optimizer = optimizer
         self._value_and_grad = _total_of(losses_of)
-        self._step = JaxProgram(self.traced(self._run), "step", donate_argnums=(0, 1)) if compiled else None
+        self._step = JaxProgram(self.traced(self._run), "step", over_ranks=True, donate_argnums=(0, 1)) if compiled else None
 
     def _run(self, values: list, state, states: list, inputs):
         return self._parts(values, state, states, inputs, self.optimizer.apply)
@@ -127,7 +127,7 @@ class JaxLBFGSStep(StepFunction):
         super().__init__()
         self.optimizer = optimizer
         self._value_and_grad = _total_of(losses_of)
-        self._evaluate = JaxProgram(self.traced(self._run), "evaluation") if compiled else self._eager
+        self._evaluate = JaxProgram(self.traced(self._run), "evaluation", over_ranks=True) if compiled else self._eager
 
     def _eager(self, flat: jax.Array, values: list, states: list, inputs):
         with _on_device_of(values):

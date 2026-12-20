@@ -1205,8 +1205,6 @@ class Graph(Serializable):
         self._kept = None
         step = self._step_of(mode, step)
         splits = self.splits_in(mode)
-        if splits is not None and compiled:
-            raise NotImplementedError("A run placed over several ranks runs uncompiled.")
         self._values = plan.evaluate(
             {**self._values, **self._keys_of(plan, mode, step), **(given or {})}, mode,
             node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,

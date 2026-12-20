@@ -254,11 +254,22 @@ average is the gradient of the whole loss. The trainer starts every rank
 from the parameters of rank 0 (broadcast at the start of training), so
 the ranks stay equal step by step.
 
-| Backend | Where |
+Compiled by regions, a reduction combining across the ranks runs apart
+from the compiled regions (`Plan` regions per set of combining steps), its
+collective eagerly between them, and the gradient is averaged eagerly: no
+region communicates, in no backend. Only a whole compiled step
+communicates inside (built MW3b, 2026-12-20):
+
+| Backend | Whole step (`STEP`) |
 |---|---|
-| torch | before `optimizer.step` in the recorded CUDA graph (`TorchGraphStep._update`, which `STEP` and `REGIONS` share); eagerly the same |
-| JAX | the step is a `shard_map` over the mesh, `psum` of the gradients before the optax update |
-| TF | `MultiWorkerMirroredStrategy.run`: the XLA gradient, `all_reduce`, the XLA update (as spiked); collectives inside XLA functions crash on pinky (Q5) |
+| torch | the collectives are recorded in the step's CUDA graph (NCCL; checked on pinky, without Inductor); the rank is part of the generator seed of the recording, so every rank draws its own |
+| JAX | `JaxProgram(over_ranks=True)` (the step and L-BFGS's evaluation): `OverRanks` runs it in `shard_map` over one device per rank, each value the rank's block of an array over the ranks; collectives inside are `psum`/`all_gather`. Shape-type checks of `shard_map` are off: cotangents made inside derivatives do not carry the type of varying values |
+| TF | the step runs in the rank's replica (`strategy.run` inside `tf.function`), collectives through the replica context; without XLA, as collectives inside XLA functions crashed on pinky (Q5) |
+
+Every rank of a compiled training (REGIONS, STEP) ends as one rank, on 2
+CPUs and on 2 GPUs (pinky), all backends (`test_matrix_placed_training`).
+Open: Inductor with NCCL (torch on GPUs with Triton) and XLA with
+collectives in TF on newer GPUs, on a GPU server with both.
 
 Built uncompiled (MW3a, 2026-12-20): torch after `backward` (`TorchStep`,
 `TorchGraphStep._evaluate`, `TorchCompiledStep`), JAX in `_total_of`, TF

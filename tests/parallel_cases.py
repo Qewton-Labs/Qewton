@@ -4,6 +4,17 @@ tests: every rank imports this module, so it imports no backend library at
 import time."""
 
 
+def gpus() -> int:
+    """The number of GPUs of this machine."""
+    from qewton.config.devices import cuda_available
+
+    if not cuda_available():
+        return 0
+    import torch
+
+    return torch.cuda.device_count()
+
+
 def _graphs(backend):
     import numpy as np
 
@@ -64,9 +75,9 @@ def _graphs(backend):
     }
 
 
-def losses(backend, name: str, devices: list) -> dict:
+def losses(backend, name: str, devices: list, compiled: bool = False) -> dict:
     """The loss of graph `name` in two runs per phase, placed on `devices`
-    (one device: a run of its own), as NumPy by phase."""
+    (one device: a run of its own), compiled or not, as NumPy by phase."""
     import numpy as np
 
     from qewton.backends import use_backend
@@ -82,7 +93,7 @@ def losses(backend, name: str, devices: list) -> dict:
         for mode in (EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION):
             seen[mode.name] = []
             for _ in range(2):
-                graph.run(mode)
+                graph.run(mode, compiled=compiled)
                 seen[mode.name].append(np.asarray(backend.to_numpy(graph.value_of(loss))))
     return seen
 
@@ -92,8 +103,9 @@ NAMES = ("fcn-data", "cnn-data", "pinn")
 
 
 def all_losses(backend, devices: list) -> dict:
-    """`losses` of every graph of `NAMES`, by name."""
-    return {name: losses(backend, name, devices) for name in NAMES}
+    """`losses` of every graph of `NAMES`, uncompiled and compiled, by
+    (name, compiled)."""
+    return {(name, compiled): losses(backend, name, devices, compiled) for name in NAMES for compiled in (False, True)}
 
 
 def drawn_points(backend, devices: list):
@@ -120,10 +132,14 @@ def drawn_points(backend, devices: list):
 #: The optimizers a training runs with.
 OPTIMIZERS = ("adam", "lbfgs")
 
+#: How a training runs compiled (`GraphBasedTrainer(compile=...)`), by name.
+COMPILATIONS = ("NONE", "REGIONS", "STEP")
 
-def trained(backend, name: str, optimizer: str, devices: list, save_path: str) -> tuple[list, dict]:
+
+def trained(backend, name: str, optimizer: str, devices: list, save_path: str, compile=False) -> tuple[list, dict]:
     """The parameter values of graph `name` after 3 steps of `optimizer`,
-    trained placed on `devices` (one device: a training of its own), as
+    trained placed on `devices` (one device: a training of its own) and
+    compiled as `compile` (see `GraphBasedTrainer`), as
     NumPy, and the losses the trainer recorded last, by phase name and
     loss name."""
     import numpy as np
@@ -141,7 +157,7 @@ def trained(backend, name: str, optimizer: str, devices: list, save_path: str) -
         placement = devices[0] if len(devices) == 1 else DataParallel(devices)
         trainer = GraphBasedTrainer(
             [phase], [graph], [loss.node], device=placement, save_path=save_path, enable_logging=False,
-            compile=False,
+            compile=compile,
         )
         trainer.run(show_progress=False)
         values = [np.asarray(backend.to_numpy(value)) for value in trainer.trainable_parameters.values()]
@@ -155,11 +171,18 @@ def trained(backend, name: str, optimizer: str, devices: list, save_path: str) -
 
 
 def all_trained(backend, devices: list, save_path: str) -> dict:
-    """`trained` of every graph of `NAMES` and optimizer of `OPTIMIZERS`."""
+    """`trained` of every graph of `NAMES`, optimizer of `OPTIMIZERS` and
+    compilation of `COMPILATIONS`, by (name, optimizer, compilation)."""
+    from qewton.optim import Compilation
+
     return {
-        (name, optimizer): trained(backend, name, optimizer, devices, f"{save_path}/{name}-{optimizer}")
+        (name, optimizer, compilation): trained(
+            backend, name, optimizer, devices, f"{save_path}/{name}-{optimizer}-{compilation}",
+            Compilation[compilation],
+        )
         for name in NAMES
         for optimizer in OPTIMIZERS
+        for compilation in COMPILATIONS
     }
 
 

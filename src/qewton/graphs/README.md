@@ -99,6 +99,8 @@ graph.to(DataParallel([cuda(0), cuda(1)]))   # graph.to(cuda(0)): one rank
 Its sources provide the rank's part of their samples, and reductions over
 them combine across the ranks. Planning raises where a node would need
 all samples (see `Splits`, and the config README, "What a node computes
-along its axes"). Runs over several ranks are uncompiled.
+along its axes"). Compiled, a reduction that combines across the ranks
+runs apart from the compiled regions, its communication eagerly between
+them; no compiled region communicates.
 
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

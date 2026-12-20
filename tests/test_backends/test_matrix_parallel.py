@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 from backend_registry import BACKEND_PARAMS, DL_BACKEND_PARAMS
 
+from parallel_cases import gpus
 from parallel_ranks import collectives, collectives_on_both, crashes_on_rank_1, fails_on_rank_1, sleeps
 
 from qewton.backends.parallel import _launched, _visible_gpu, run_on_ranks
@@ -71,18 +72,8 @@ def test_ranks_started_by_a_controller_communicate(backend):
             _check(seen, _expected(rank, world))
 
 
-def _gpus() -> int:
-    from qewton.config.devices import cuda_available
-
-    if not cuda_available():
-        return 0
-    import torch
-
-    return torch.cuda.device_count()
-
-
 @pytest.mark.slow
-@pytest.mark.skipif(_gpus() < 2, reason="needs 2 GPUs")
+@pytest.mark.skipif(gpus() < 2, reason="needs 2 GPUs")
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
 def test_ranks_on_gpus_communicate_values_on_the_gpu_and_on_the_host(backend):
     """NCCL between the GPUs; values on the host of a rank on a GPU too

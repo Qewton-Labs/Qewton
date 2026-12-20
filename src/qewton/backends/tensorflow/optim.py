@@ -11,6 +11,7 @@ from qewton.backends.profile import Component, Scope
 from qewton.backends.tensorflow.profile import TensorflowProfileBackend
 from qewton.backends.tensorflow.device import on_device_of
 from qewton.backends.tensorflow.math import TensorflowMathBackend
+from qewton.backends.tensorflow.parallel import TensorflowParallelBackend, in_replica
 
 
 class TensorflowOptimizer:
@@ -140,7 +141,10 @@ def _tensorflow() -> type:
 class _XlaOrEager:
     """`function` compiled by XLA (`tf.function(jit_compile=True)`); if XLA
     cannot compile it at the first call (e.g. a NumPy node, which runs on
-    the host), it runs as `tf.function` without XLA, with a warning.
+    the host), it runs as `tf.function` without XLA, with a warning. On
+    several ranks it runs in the rank's replica (`in_replica`), so its
+    collectives communicate, as `tf.function` without XLA: collectives in
+    XLA functions crashed (TF 2.20, NCCL, GPUs of compute capability 6.1).
 
     After the first call, it calls the concrete function traced for the
     shapes and dtypes of the arguments: `tf.function` itself builds and
@@ -150,8 +154,10 @@ class _XlaOrEager:
     `tf.function`."""
 
     def __init__(self, function: Callable) -> None:
-        self._function = function
-        self._compiled = tf.function(function, jit_compile=True, autograph=False)
+        self._function = in_replica(function)
+        self._compiled = tf.function(
+            self._function, jit_compile=TensorflowParallelBackend.world() == 1, autograph=False
+        )
         self._checked = False
         self._concrete: dict[tuple, Callable] = {}
 

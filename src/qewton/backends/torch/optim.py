@@ -11,6 +11,7 @@ from qewton.backends.optim import Compilation, OptimBackend, RunInputs, StepFunc
 from qewton.backends.profile import Component, Scope
 from qewton.backends.torch.profile import TorchProfileBackend, TorchTrace, replay_scope, template_scope
 from qewton.backends.torch.grad import TorchGradBackend
+from qewton.backends.torch.parallel import TorchParallelBackend
 from qewton.backends.torch.random import TorchRandomBackend
 
 
@@ -145,7 +146,9 @@ class TorchGraphStep(StepFunction):
       draws of the recording come from it (one generator for the step,
       where an eager step seeds it per node: the draws differ from those of
       the eager step, as determined by the keys); the generator is restored
-      afterwards.
+      afterwards. On several ranks the rank is part of the seed: a source
+      providing its rank's part of the samples draws its own, and so does
+      every other random node of the step.
 
     A recording is made per shape of the inputs and states (e.g. a smaller
     last batch gets its own); the recordings share one memory pool. To
@@ -407,12 +410,15 @@ class _Recording:
 
 @contextlib.contextmanager
 def _seeded(device: torch.device, keys: list):
-    """The CUDA generator of `device` seeded from `keys` (none: as it is),
-    restored afterwards."""
+    """The CUDA generator of `device` seeded from `keys` (none: as it is)
+    and, on several ranks, the rank; restored afterwards."""
     if not keys:
         yield
         return
-    seed = hash(tuple(TorchRandomBackend.seed_of(key) for key in keys)) & (2**63 - 1)
+    seeds = tuple(TorchRandomBackend.seed_of(key) for key in keys)
+    if TorchParallelBackend.world() > 1:
+        seeds = (*seeds, TorchParallelBackend.rank())
+    seed = hash(seeds) & (2**63 - 1)
     generator = torch.cuda.default_generators[device.index if device.index is not None else torch.cuda.current_device()]
     state = generator.get_state()
     generator.manual_seed(seed)

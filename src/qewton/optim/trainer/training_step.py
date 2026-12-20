@@ -189,8 +189,6 @@ class GraphTrainingStep(TrainingStep):
             (node for part in self.parts if (node := part.function.untraceable()) is not None), None
         )
         requested = Compilation.of(compile)
-        if requested is not Compilation.NONE and any(g.splits_in(EvaluationPhase.TRAIN) for g in graphs):
-            raise NotImplementedError("Training placed over several ranks runs uncompiled: pass compile=False.")
         #: How the step is compiled.
         self.compilation = requested
         if requested is Compilation.STEP and blocking is not None:

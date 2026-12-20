@@ -20,7 +20,7 @@ The `Tuner` uses a worker-queue model to distribute training trials across avail
 One training runs over several devices with a placement as its device:
 
 ```python
-trainer = GraphBasedTrainer(phases, graphs, objectives, device=DataParallel([cuda(0), cuda(1)]), compile=False)
+trainer = GraphBasedTrainer(phases, graphs, objectives, device=DataParallel([cuda(0), cuda(1)]))
 trainer.run()
 ```
 
@@ -33,6 +33,7 @@ the train state of rank 0. Under a launcher (`torchrun`, `srun`), every
 process runs the script and is a rank. Callbacks run on every rank; what
 acts outside the process (the save directory, logs, the progress bar)
 happens in the main process only (`TrainerState.is_main_process`).
-Compiled training over several ranks follows (backends TASKS MW3b).
+Compiled as a whole step (`Compilation.STEP`), the averaging is part of
+the compiled step; TensorFlow then compiles it without XLA.
 
 See [DECISIONS.md](DECISIONS.md) for design decisions.

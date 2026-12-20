@@ -2,8 +2,9 @@
 of ranks (backends SPEC MR3, MT1).
 
 Every graph runs placed over N CPU ranks (`DataParallel`), two runs per
-phase; every rank gets the losses of a run of its own on one device, up to
-rounding: sources provide the rank's part of their samples and reductions
+phase, uncompiled and compiled (a reduction combining across the ranks
+runs apart from the compiled regions); every rank gets the losses of a run
+of its own on one device, up to rounding: sources provide the rank's part of their samples and reductions
 combine across the ranks. A random sampler draws only its rank's part,
 from a key of its own: other points than on one rank, as many in all. Each backend and number of ranks starts its ranks
 once for all graphs (a rank starts in 8–24 s); torch runs in the normal
@@ -13,7 +14,7 @@ suite, JAX and TensorFlow with `--slow`.
 import numpy as np
 import pytest
 from backend_registry import DL_BACKEND_PARAMS
-from parallel_cases import NAMES, _graphs, all_losses, drawn_points
+from parallel_cases import _graphs, all_losses, drawn_points
 
 from qewton.backends.parallel import run_on_ranks
 from qewton.backends import use_backend
@@ -40,11 +41,9 @@ def test_a_run_over_ranks_gives_the_losses_of_one_rank(backend, world):
     expected = all_losses(backend, [cpu])
     results = run_on_ranks(all_losses, [cpu] * world, backend, args=(backend, [cpu] * world), timeout=900)
     for rank, seen in enumerate(results):
-        for name in NAMES:
-            for mode, values in expected[name].items():
-                np.testing.assert_allclose(
-                    seen[name][mode], values, rtol=1e-5, err_msg=f"rank {rank}, {name}, {mode}"
-                )
+        for case, by_mode in expected.items():
+            for mode, values in by_mode.items():
+                np.testing.assert_allclose(seen[case][mode], values, rtol=1e-5, err_msg=f"rank {rank}, {case}, {mode}")
 
 
 @pytest.mark.parametrize(
