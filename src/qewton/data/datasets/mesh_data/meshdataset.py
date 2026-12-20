@@ -4,6 +4,8 @@ from qewton.config.variables import Variable
 from qewton.geometries.discrete.meshes.mesh import Mesh
 from qewton.data.datasets.base import DataSet
 from qewton.backends.base import ComputingBackend
+from qewton.config.data_configurations.base import DataConfiguration
+from qewton.config.axes import BatchAxes, FeatureAxes, GeometryAxes, AxesDim
 
 
 class MeshDataset(DataSet):
@@ -17,10 +19,16 @@ class MeshDataset(DataSet):
         self.meshes = meshes
         self.data = data
         self.feature_variables = feature_variables
-        self.geometry_variable = geometry_variable
+        if geometry_variable is not None:
+            self.geometry_variable = geometry_variable
+        else:
+            d = self.meshes[0].vertices.shape[1]
+            self.geometry_variable = Variable("x", d)
+
         self.backend = meshes[0].backend
         self._check_data_shapes(meshes, data, feature_variables)
         self._check_data_types()
+        self._build_data_config()
 
         sample_sizes = []
         for i in range(len(meshes)):
@@ -95,6 +103,25 @@ class MeshDataset(DataSet):
             # or one equals the geometry variable
             if self.feature_variables[i] == self.geometry_variable:
                 raise ValueError("Variable equals the geometry variable.")
+
+    def _build_data_config(self):
+        vertex_axes = GeometryAxes(shape=(AxesDim(None),))
+        batch_axes = BatchAxes(None)
+        data_config_geometry = DataConfiguration(
+            batch_axes, vertex_axes, FeatureAxes(self.geometry_variable)
+        )
+
+        self._data_configs = [data_config_geometry]
+        for i in range(len(self.feature_variables)):
+            dc = DataConfiguration(
+                batch_axes, vertex_axes, FeatureAxes(self.feature_variables[i])
+            )
+            self._data_configs.append(dc)
+
+    @property
+    def data_configs(self) -> list[DataConfiguration]:
+        """Returns the data configurations for the data stored in this dataset."""
+        return self._data_configs
 
 
 # Stores meshes, data, backend and two integer arrays:
