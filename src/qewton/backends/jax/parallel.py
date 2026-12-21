@@ -15,12 +15,38 @@ _TRACED_OPS = {"sum": jax.lax.psum, "max": jax.lax.pmax, "min": jax.lax.pmin}
 _RANKS = "ranks"
 
 
+@jax.tree_util.register_pytree_node_class
+class _Scalar:
+    """A scalar of a rank on its way into or out of a function over the
+    ranks, as an array of one element: the arrays over the ranks join the
+    ranks' values along their first axis, which a scalar lacks. Part of the
+    tree's structure, so the compiled function knows it."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def tree_flatten(self):
+        return (self.value,), None
+
+    @classmethod
+    def tree_unflatten(cls, _, children):
+        return cls(*children)
+
+
+def _is_scalar(node) -> bool:
+    return isinstance(node, _Scalar)
+
+
 class OverRanks:
     """A function of the values of this rank that runs, compiled, in
     `shard_map` over one device of every rank: the collectives of
     `JaxParallelBackend` inside it communicate between the ranks (`psum`).
     Every value it gets or returns is this rank's own; on the way it is the
-    rank's block of an array over all ranks.
+    rank's block of an array over all ranks, joined along the first axis,
+    so the rank's buffer is its block and nothing is copied (data sets are
+    arguments of every step). A value it returned (parameters, optimizer
+    state) goes back in as the array it came from: joining costs host
+    time per value, more than a small step takes.
 
     Args:
         function: The function.
@@ -34,6 +60,8 @@ class OverRanks:
         devices = sorted(jax.devices(), key=lambda device: device.process_index)
         self._mesh = Mesh(np.array(devices), (_RANKS,))
         self._sharding = NamedSharding(self._mesh, PartitionSpec(_RANKS))
+        #: id of a value of this rank returned last -> (the value, its node over the ranks)
+        self._returned: dict[int, tuple] = {}
 
     def __call__(self, *args):
         """The function in `shard_map` (to be traced by `jax.jit` with the
@@ -41,9 +69,11 @@ class OverRanks:
         varying = [arg for index, arg in enumerate(args) if index not in self._static]
 
         def blockwise(*blocks):
-            own = iter(jax.tree.map(lambda block: block[0], blocks))
+            own = iter(jax.tree.map(lambda node: node.value[0] if _is_scalar(node) else node, blocks,
+                                    is_leaf=_is_scalar))
             whole = [arg if index in self._static else next(own) for index, arg in enumerate(args)]
-            return jax.tree.map(lambda value: value[None], self._function(*whole))
+            return jax.tree.map(lambda value: _Scalar(value[None]) if jnp.ndim(value) == 0 else value,
+                                self._function(*whole))
 
         specs = tuple(PartitionSpec(_RANKS) for _ in varying)
         # unchecked: values made inside (e.g. the cotangents of derivatives
@@ -59,15 +89,29 @@ class OverRanks:
         local = self._mesh.local_devices[0]
 
         def joined(value):
-            block = jax.device_put(jnp.asarray(value), local)[None]
-            return jax.make_array_from_single_device_arrays((world, *block.shape[1:]), self._sharding, [block])
+            returned = self._returned.get(id(value))
+            if returned is not None and returned[0] is value:
+                return returned[1]
+            value = jax.device_put(jnp.asarray(value), local)
+            if value.ndim == 0:
+                return _Scalar(joined(value[None]))
+            shape = (world * value.shape[0], *value.shape[1:])
+            return jax.make_array_from_single_device_arrays(shape, self._sharding, [value])
 
         return tuple(arg if index in self._static else jax.tree.map(joined, arg) for index, arg in enumerate(args))
 
-    @staticmethod
-    def own(results):
+    def own(self, results):
         """This rank's values of `results` of the function over the ranks."""
-        return jax.tree.map(lambda value: value.addressable_data(0)[0], results)
+        returned: dict[int, tuple] = {}
+
+        def own(node):
+            value = node.value.addressable_data(0)[0] if _is_scalar(node) else node.addressable_data(0)
+            returned[id(value)] = (value, node)
+            return value
+
+        mine = jax.tree.map(own, results, is_leaf=_is_scalar)
+        self._returned = returned
+        return mine
 
 
 class JaxParallelBackend(ParallelBackend[jax.Array]):

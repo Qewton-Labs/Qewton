@@ -55,6 +55,13 @@ def _graphs(backend):
         model = qewton.CNN(in_channels=2, hidden_channels=4, out_channels=2, n_hidden_layers=1, kernel_size=(3, 3))
         return supervised(model, loader(32, (axes(), [2, 4, 4]), (axes(), [2, 4, 4])))
 
+    def fno_data():
+        # complex parameters next to real ones
+        axes = lambda: [FeatureAxes(shape=(1,)), GeometryAxes(shape=(8, 8))]  # noqa: E731
+        model = qewton.FNO(n_modes=(4, 4), in_channels=1, out_channels=1, hidden_channels=4, n_layers=1,
+                           positional_embedding=None, use_channel_mlp=False, lifting_channel_ratio=0)
+        return supervised(model, loader(32, (axes(), [1, 8, 8]), (axes(), [1, 8, 8])))
+
     def pinn(sampler=qewton.GridSampler):
         model = qewton.FCN(in_neurons=X, hidden_neurons=8, out_neurons=U, n_hidden_layers=1)
 
@@ -70,6 +77,7 @@ def _graphs(backend):
     return {
         "fcn-data": fcn_data,
         "cnn-data": cnn_data,
+        "fno-data": fno_data,
         "pinn": pinn,
         "pinn-random": lambda: pinn(qewton.RandomUniformSampler),
     }
@@ -124,7 +132,7 @@ def whole_values(backend, devices: list) -> dict:
 
 
 #: The graphs every rank runs.
-NAMES = ("fcn-data", "cnn-data", "pinn")
+NAMES = ("fcn-data", "cnn-data", "fno-data", "pinn")
 
 
 def all_losses(backend, devices: list) -> dict:
@@ -242,6 +250,19 @@ def failing_training(backend, devices: list, save_path: str, failure_name: str) 
             enable_logging=False,
         )
         trainer.run(show_progress=False)
+
+
+def stop_after_training(backend, devices: list, save_path: str) -> float:
+    """Seconds `stop` takes in a rank after a training of cnn-data compiled
+    as whole steps, placed on `devices` (the trainer released)."""
+    import time
+
+    from qewton.optim import Compilation
+
+    trained(backend, "cnn-data", "adam", devices, save_path, Compilation.STEP)
+    start = time.monotonic()
+    backend.parallel.stop()
+    return time.monotonic() - start
 
 
 def logged(backend, devices: list, save_path: str) -> dict:

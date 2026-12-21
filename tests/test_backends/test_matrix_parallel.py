@@ -1,4 +1,4 @@
-"""Test matrix of parallel runs on the CPU (backends SPEC MR7, MR10, MT1):
+"""Test matrix of parallel runs on the CPU (backends REQUIREMENTS R21, R22, T9):
 backend × number of ranks, started by a controller and by a launcher.
 
 Every rank runs `collectives` once and returns what it saw; the table of

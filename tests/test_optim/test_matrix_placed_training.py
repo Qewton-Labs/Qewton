@@ -1,5 +1,5 @@
 """Test matrix of trainings placed over several ranks: backend × graph ×
-optimizer × compilation (backends SPEC MR3, MR6, MT1).
+optimizer × compilation (backends REQUIREMENTS R15, R22, T9; optim O1, O2).
 
 Every graph trains 3 steps placed over 2 and 3 CPU ranks
 (`GraphBasedTrainer(device=DataParallel(...))`), uncompiled, by regions
@@ -24,7 +24,16 @@ import time
 import numpy as np
 import pytest
 from backend_registry import DL_BACKEND_PARAMS
-from parallel_cases import all_trained, failing_training, gpus, logged, measured, trained, warnings_of_training
+from parallel_cases import (
+    all_trained,
+    failing_training,
+    gpus,
+    logged,
+    measured,
+    stop_after_training,
+    trained,
+    warnings_of_training,
+)
 
 from qewton.backends.parallel import run_on_ranks
 from qewton.config.devices import cpu, cuda
@@ -35,8 +44,9 @@ from qewton.optim import Compilation
 TOLERANCE = {
     "adam": (1e-6, 1e-4),
     # The line search compares losses summed in another order on the ranks,
-    # so its steps differ by rounding.
-    "lbfgs": (1e-4, 1e-4),
+    # so its steps differ by rounding (JAX, 3 ranks, fcn-data: 1.1e-4 on a
+    # machine with 56 cores, while a step of SGD agrees to 1e-9).
+    "lbfgs": (1e-3, 1e-4),
 }
 
 #: (graph, optimizer) -> why its training is not compared.
@@ -140,6 +150,17 @@ def test_a_compiled_training_on_gpus_ends_as_on_one_gpu(backend, compilation, tm
         np.testing.assert_allclose(seen_value, value, atol=TOLERANCE["adam"][0])
     for key, loss in losses.items():
         np.testing.assert_allclose(seen_losses[key], loss, rtol=1e-4, err_msg=str(key))
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(gpus() < 2, reason="needs 2 GPUs")
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+def test_a_rank_stops_at_once_after_a_compiled_training_on_gpus(backend, tmp_path):
+    """torch's NCCL cannot end while a recorded step lives: the rank
+    releases the trainer before it stops."""
+    devices = [cuda(0), cuda(1)]
+    seconds = run_on_ranks(stop_after_training, devices, backend, args=(backend, devices, str(tmp_path)), timeout=900)
+    assert max(seconds) < 5, seconds
 
 
 @pytest.mark.parametrize(

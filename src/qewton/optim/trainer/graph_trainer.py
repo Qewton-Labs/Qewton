@@ -414,7 +414,8 @@ class GraphBasedTrainer(Trainer):
         state values (on the CPU), its train state and the results of its
         callbacks."""
         backend = self.train_state.backend
-        on_cpu = lambda values: backend.transfer.start(values, cpu).result()  # noqa: E731
+        # as data: the trainer that takes them makes them its parameters
+        on_cpu = lambda values: backend.transfer.start([backend.grad.constant(v) for v in values], cpu).result()  # noqa: E731
         state = self.train_state
         state.losses = state.detach_data(state.losses)
         results = [callback.result() for callback in self.callbacks]

@@ -13,18 +13,24 @@ def _in_replica() -> bool:
     return context is not None and context.strategy is _strategy
 
 
-def _collective(collect):
-    """The result of `collect(replica_context)`: in the replica, or run in it."""
+def _collective(collect, x: tf.Tensor) -> tf.Tensor:
+    """The result of `collect(replica_context, x)`: in the replica, or run
+    in it. TensorFlow's collectives take no complex values: a complex `x`
+    goes as its real and imaginary parts along a new last axis (the
+    collectives used are linear or move values)."""
     assert _strategy is not None
+    if x.dtype.is_complex:
+        parts = _collective(collect, tf.stack([tf.math.real(x), tf.math.imag(x)], axis=-1))
+        return tf.complex(parts[..., 0], parts[..., 1])
     if _in_replica():
-        return collect(tf.distribute.get_replica_context())
-    result = _strategy.run(lambda: collect(tf.distribute.get_replica_context()))
+        return collect(tf.distribute.get_replica_context(), x)
+    result = _strategy.run(lambda: collect(tf.distribute.get_replica_context(), x))
     return _strategy.experimental_local_results(result)[0]
 
 
 def _gathered(x: tf.Tensor) -> tf.Tensor:
     """`x` of every rank stacked along a new first axis."""
-    return _collective(lambda context: context.all_gather(x[None], axis=0))
+    return _collective(lambda context, value: context.all_gather(value[None], axis=0), x)
 
 
 def in_replica(function):
@@ -82,7 +88,7 @@ class TensorflowParallelBackend(ParallelBackend[tf.Tensor]):
         if _strategy is None:
             return x
         if op == "sum":
-            return _collective(lambda context: context.all_reduce("sum", x))
+            return _collective(lambda context, value: context.all_reduce("sum", value), x)
         reduce = tf.reduce_max if op == "max" else tf.reduce_min
         return reduce(_gathered(x), axis=0)
 
@@ -90,7 +96,8 @@ class TensorflowParallelBackend(ParallelBackend[tf.Tensor]):
     def all_gather(x: tf.Tensor, axis: int = 0) -> tf.Tensor:
         if _strategy is None:
             return x
-        return _collective(lambda context: context.all_gather(x, axis=axis))
+        axis = axis % len(x.shape)  # the parts of a complex value add a last axis
+        return _collective(lambda context, value: context.all_gather(value, axis=axis), x)
 
     @staticmethod
     def broadcast(x: tf.Tensor, root: int = 0) -> tf.Tensor:

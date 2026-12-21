@@ -38,4 +38,5 @@ the compiled step; TensorFlow then compiles it without XLA. In JAX, the
 whole step is one program for all ranks: a batch whose size does not
 divide by the number of ranks makes its step run eagerly, with a warning.
 
-See [DECISIONS.md](DECISIONS.md) for design decisions.
+See [REQUIREMENTS.md](REQUIREMENTS.md) for requirements and
+[DECISIONS.md](DECISIONS.md) for design decisions.

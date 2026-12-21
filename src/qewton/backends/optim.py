@@ -81,24 +81,30 @@ class StepFunction(ABC):
     @staticmethod
     def averaged(gradients: list, backend: type) -> list:
         """`gradients` averaged over the ranks of a parallel run, as one
-        flat buffer: every rank then makes the same update. The losses of a
-        run over several ranks combine their reductions with the derivative
-        times the number of ranks (`Combination.combine`), so the average
-        is the gradient of the losses over all samples. On one rank,
-        `gradients` themselves."""
+        flat buffer per dtype (a buffer of mixed dtypes would turn real
+        gradients complex): every rank then makes the same update. The
+        losses of a run over several ranks combine their reductions with
+        the derivative times the number of ranks (`Combination.combine`),
+        so the average is the gradient of the losses over all samples. On
+        one rank, `gradients` themselves."""
         world = backend.parallel.world()
         if world == 1 or not gradients:
             return gradients
         math = backend.math
-        shapes = [math.shape(gradient) for gradient in gradients]
-        flat = math.concatenate([math.reshape(gradient, (-1,)) for gradient in gradients])
-        with backend.profile.scope(Scope(Component.COMMUNICATION)):
-            flat = backend.parallel.all_reduce(flat) / world
-        averaged, start = [], 0
-        for shape in shapes:
-            size = prod(shape)
-            averaged.append(math.reshape(flat[start:start + size], shape))
-            start += size
+        by_dtype: dict = {}
+        for index, gradient in enumerate(gradients):
+            by_dtype.setdefault(backend.dtype_of(gradient), []).append(index)
+        averaged = list(gradients)
+        for indices in by_dtype.values():
+            shapes = [math.shape(gradients[i]) for i in indices]
+            flat = math.concatenate([math.reshape(gradients[i], (-1,)) for i in indices])
+            with backend.profile.scope(Scope(Component.COMMUNICATION)):
+                flat = backend.parallel.all_reduce(flat) / world
+            start = 0
+            for i, shape in zip(indices, shapes):
+                size = prod(shape)
+                averaged[i] = math.reshape(flat[start:start + size], shape)
+                start += size
         return averaged
 
     def traced(self, function: Callable) -> Callable:

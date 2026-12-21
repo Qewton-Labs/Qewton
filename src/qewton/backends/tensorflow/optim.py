@@ -144,7 +144,8 @@ class _XlaOrEager:
     the host), it runs as `tf.function` without XLA, with a warning. On
     several ranks it runs in the rank's replica (`in_replica`), so its
     collectives communicate, as `tf.function` without XLA: collectives in
-    XLA functions crashed (TF 2.20, NCCL, GPUs of compute capability 6.1).
+    XLA functions crash the process (TF 2.20, NCCL; GPUs of compute
+    capability 6.1 and 8.6).
 
     After the first call, it calls the concrete function traced for the
     shapes and dtypes of the arguments: `tf.function` itself builds and

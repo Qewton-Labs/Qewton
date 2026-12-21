@@ -181,6 +181,59 @@ activations after a validation. A run that needs no derivatives
 as a constant of its backend instead of dropping values: memory is freed
 without losing any value.
 
+### Runs over several ranks (RU9)
+
+**Which dims are divided.** A placement over several devices
+(`DataParallel`) divides the sample dims of the graph's sources: a source
+names its sample axes (`DataNode.sample_axes`: a DataLoader its
+`BatchAxes`, a sampler its point axes). A dim is the same dim wherever
+matching put it into one group, bound to a hyperparameter or not: the
+batch dim of a DataLoader and the point dim of a sampler are the same
+objects from the source to the reductions of the losses, while the member
+dim of a `Vectorized` ensemble stays a dim of its own. The kind of axes
+would not do: members are `BatchAxes` too, PINN points `GeometryAxes`.
+The placement is not part of the declarations (matching never changes
+them, a split is chosen per run) but of the graph, set by `to()` as a
+device is, and not saved (config V3). A device is the placement on one
+rank (`world` 1).
+
+**What a node does with a divided dim.** A node does not know what it
+gets (an FCN gets a batch or points under its ellipsis), but it knows the
+positions it declares, and matching puts every dim into one position of
+every node. The position decides, read by the convention of config N4
+(`Axes.elements_apart` of the declared class; `Splits`, `graphs/splits.py`):
+
+| The divided dim at the node | Then |
+|---|---|
+| in a declared `GeometryAxes` or `FeatureAxes` (convolutions, FFT, pooling) | raises at planning |
+| in a declared `BatchAxes` | independent, unless the node has `NodeProperty.MIXES_BATCH` in the mode of the run (batch normalization in training) |
+| under an ellipsis, and at an output again (same group, or a broadcast of it) | independent |
+| under an ellipsis and gone at the outputs | a `ReductionNode` with a `combination` (`Sum`, `Mean`) combines across the ranks (backends DECISIONS); anything else raises |
+| the output's structure is open to matching | raises |
+
+So no node declares anything for data parallelism except reductions (how
+parts combine) and nodes mixing depending on their mode. Checked over the
+library by halves against the whole (`test_matrix_axis_convention`). A node
+that declares geometry axes but computes along them pointwise
+(`SoftGating`, `ChannelMLP`) blocks dividing a grid: a property such as
+`POINTWISE`, read through `properties_in`, is the counterpart of
+`MIXES_BATCH` for spatial splits (backends R24). The same reading serves
+derivatives with respect to inputs (a node coupling points can be told
+apart), caching per sample and evaluating a grid in chunks.
+
+**Combining in the plan.** A combining reduction's step combines its
+outputs after it runs (`Combining`: its combination and the input and
+axis whose size counts the rank's elements). Compiled by regions, it runs
+apart from the regions, so no region communicates; a whole compiled
+training step communicates inside (backends DECISIONS). Every run
+(training, validation, evaluation) thereby gets the values of all data.
+
+**Values.** After a run over ranks, `value_of` of a value holding the
+rank's part gathers it whole on every rank (`Splits.axis_of` names the
+axis; through the host, as parts may differ in size): every rank asks,
+as every rank runs the same code. The values a training step leaves are
+remembered with the splits of the step (`Graph.remember`).
+
 ### Control flow on graph level (RU8, future)
 
 Nodes that choose between inner graphs (`Cond`) or repeat one (`Loop`,

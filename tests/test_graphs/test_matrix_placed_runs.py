@@ -1,5 +1,5 @@
 """Test matrix of runs placed over several ranks: backend × graph × number
-of ranks (backends SPEC MR3, MT1).
+of ranks (graphs RU9, data DA1, backends T9).
 
 Every graph runs placed over N CPU ranks (`DataParallel`), two runs per
 phase, uncompiled and compiled (a reduction combining across the ranks

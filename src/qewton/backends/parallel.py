@@ -240,8 +240,7 @@ def _rank(backend, payload: bytes, rank: int, world: int, coordinator: str, gpu:
     os.environ["CUDA_VISIBLE_DEVICES"] = gpu
     try:
         backend.parallel.start(rank, world, coordinator)
-        function, args = pickle.loads(payload)
-        results.put((rank, None, _dumps(function(*args))))
+        results.put((rank, None, _dumps(_called(payload))))
     except BaseException as error:  # reported to the controller, which raises it
         text = traceback.format_exc()
         try:
@@ -251,6 +250,14 @@ def _rank(backend, payload: bytes, rank: int, world: int, coordinator: str, gpu:
         results.put((rank, (error, text), None))
         return  # the controller ends the ranks; stopping would wait for the others
     backend.parallel.stop()
+
+
+def _called(payload: bytes) -> Any:
+    """What the function of `payload` returns for its arguments. Nothing of
+    them outlives the call, so the rank can stop its runtime (torch's NCCL
+    waits for the CUDA graphs a trainer recorded)."""
+    function, args = pickle.loads(payload)
+    return function(*args)
 
 
 def _free_port() -> int:

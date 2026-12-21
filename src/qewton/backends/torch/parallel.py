@@ -1,4 +1,5 @@
 import datetime
+import gc
 
 import torch
 import torch.distributed as dist
@@ -27,7 +28,12 @@ class TorchParallelBackend(ParallelBackend[torch.Tensor]):
 
     @staticmethod
     def stop() -> None:
+        """Ends the process group. NCCL cannot end while CUDA graphs that
+        recorded its work live (a training step compiled over the ranks):
+        objects nothing reaches anymore are collected first, and objects
+        holding such a step (a trainer) are to be released before."""
         if dist.is_initialized():
+            gc.collect()
             dist.destroy_process_group()
 
     @staticmethod

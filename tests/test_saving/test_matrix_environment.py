@@ -126,7 +126,7 @@ CHECKS = {
 #: (name, check): why it does not hold yet.
 GAPS = {
     ("data-loader", None): "a DataLoader cannot be saved yet: its random generators are "
-    "not serialized (resuming a training, MR12)",
+    "not serialized (resuming a training, optim O3)",
 }
 
 

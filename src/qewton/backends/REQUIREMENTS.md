@@ -17,6 +17,8 @@ training step in [optim/DECISIONS.md](../optim/DECISIONS.md).
 | S4 | Nested GraphNodes, a node at several places, weight sharing across pipelines (graphs S1–S3) in every backend. |
 | S5 | Saving and loading, visualization and tuning of a graph regardless of its backend. |
 | S6 | An environment with only some of the backends installed. |
+| S7 | Operator learning on a large data set, or a PINN with many points, trains on several GPUs of one machine, compiled, in every backend; the script differs from one GPU only by the trainer's `device` (a placement over several devices). Started from a script, a notebook or an application, the caller afterwards holds the trained graph as after a training on one GPU; a cluster job (`torchrun`, `srun`, `mpirun`) runs the same script in every process. |
+| S8 | Later: a graph couples networks with a solver distributed by MPI (domain decomposition), or a model does not fit one GPU (sharded parameters and optimizer state, split grids). |
 
 ## Principles
 
@@ -27,6 +29,7 @@ training step in [optim/DECISIONS.md](../optim/DECISIONS.md).
 | P3 | Node authors write backend-neutral code against the backend API only. |
 | P4 | Details may be missing in a backend (an op, a dtype); then it fails early and says so. |
 | P5 | Backend-specific code lives only in `qewton.backends`, where it may be as extensive as needed; trainer, nodes, graphs, pipelines and the rest of Qewton are shared and do not distinguish backends. |
+| P6 | Several devices are one process per device in every backend (a *rank*), the model of MPI-based solvers; communication is the backend's own (NCCL on GPUs), inside compiled steps. One device is a run with one rank, on the same code path. Results do not depend on the number of devices, except for the random draws of divided sources and the order of floating point sums. |
 
 ## Requirements
 
@@ -48,7 +51,11 @@ Status: done, partial (with the gap named), open.
 | R12 | One trainer, one set of optimizer and scheduler classes, one set of nodes for all backends. | A new backend is one subpackage; no `if backend is ...` outside `qewton.backends`. | T8 | done |
 | R13 | A saved graph loads with the backend it was saved with. Later: a project can move to another backend (weights converted). | Save and load per backend, same outputs. | T3 | partial: moving to another backend open |
 | R14 | Float32 is the default in every backend; other dtypes on request (JAX: float64 enables x64). Float32 matmuls run at full precision by default in every backend; one switch allows TF32 in all of them. | Part of the ops matrix; the switch changes the precision of every installed backend. | T1 | done |
-| R15 | Data-parallel training on several GPUs is possible in every backend; the architecture does not prevent it. | DECISIONS show where gradients are reduced across devices. | — | open (architecture prepared) |
+| R15 | Data-parallel training on several devices in every deep learning backend, with every `Compilation`, Adam and L-BFGS, state nodes: the sources of a run provide each rank its part of the samples (data README), reductions over them combine across the ranks (graphs RU9), the step averages the gradients; validation and evaluation runs are divided too. Every rank builds the same programs (parameter order independent of the process). | Parameters and losses after 3 steps on 2 and 3 ranks (parts of unequal size) equal those on one rank, uncompiled, by regions and as whole steps, on CPUs and GPUs; parameter order equal across processes. | T9 | done |
+| R21 | Ranks are started from a calling process (script, notebook, application), which stays in control and receives the parameters, states, train state and the results of callbacks of rank 0; or by a launcher (torchrun, SLURM, Open MPI, MPICH), whose environment gives rank and world. | Both ways in tests; a training started by the trainer ends with the values of one rank. | T9 | done; the caller receives the history at the end only, not while the ranks train |
+| R22 | A failing rank ends the run on all ranks with its error; no rank waits forever; no process outlives a run. | A rank raising or crashing in step 2 ends the training, the trainer raises its error; under a launcher a rank whose peer is gone ends. | T9 | done |
+| R23 | Parallel steps pay off where one device is busy: speedup on N GPUs at least 0.8·N in torch and JAX, 0.6·N in TF, at the same global batch; one device as before (R5). | Benchmark of FNO, DeepONet, PINN with many points and MLP on 1, 2, 4 GPUs. | T10 | partial (see Measurements): torch on 2 GPUs and on 4 for fno and pinn, JAX on 2; TF over ranks without XLA is slower than on one GPU |
+| R24 | Later, not blocked: optimizer state and parameters split across ranks (ZeRO, FSDP), grids split across ranks (spatial parallelism, coupling with distributed FEM solvers). | DECISIONS show where each enters. | — | open |
 | R16 | Derivatives with respect to inputs (PINNs) need no change to how graphs are built. Each differential operator has a mode (reverse, forward, or a combination) whose default is the faster mode for it. | Derivative nodes unchanged; model matrix includes every operator in every mode. | T2, T3 | done |
 | R17 | Tools of other libraries (FEM solvers, NumPy/SciPy, simulators) work in a graph with any deep learning backend: their values are converted at explicit nodes, and they can be differentiated through where they provide a derivative rule (e.g. an adjoint). | A NumPy node with a custom derivative inside a torch, TF and JAX graph trains to the same weights. | T3 | done |
 | R18 | Mixed precision (e.g. bf16 compute with float32 parameters) is available in every backend through one policy. | Model matrix with the policy: losses close to float32, training converges. | T3 | open (deferred: Qewton computes with its own ops, so the policy is Qewton's own; bf16 inside matmuls and convolutions only, or bf16 between nodes) |
@@ -71,6 +78,8 @@ also eagerly.
 | T6 | Mixing raises at connecting. |
 | T7 | Import with backends blocked. |
 | T8 | No backend library imported and no backend switched on outside `qewton.backends`. |
+| T9 | Parallel matrices on 2–4 CPU ranks in the normal suite (torch; JAX and TF with `--slow`) against one rank: collectives, launcher environments and failures (`tests/test_backends/test_matrix_parallel.py`), splits (`tests/test_graphs/test_matrix_splits.py`), runs and `value_of` (`test_matrix_placed_runs.py`), trainings and failing ranks (`tests/test_optim/test_matrix_placed_training.py`); on 2 GPUs with NCCL with `--slow` where a machine has them. |
+| T10 | Benchmark `tests/benchmarks/parallel_steps.py`, not part of the default run: time per step on 1, 2, 4 GPUs at the same global batch, compiled as whole steps. |
 
 Tests of a backend that is not installed are skipped.
 
@@ -110,3 +119,21 @@ other jobs: times relative only), ms per step and peak MB:
 Times not listed and the memory of mlp and cnn are equal within the noise.
 Compiling takes 6–17 s with STEP, up to 8 s with REGIONS (pinn 10.5 vs.
 0.3 s).
+
+T10, 2026-12-21, 4 × RTX A6000 (GPUs 0–1 and 2–3 on a PCIe switch each,
+the pairs across the CPU sockets, `NCCL_P2P_LEVEL=SYS`), `Compilation.STEP`,
+Adam, same global batch, ms per step of rank 0 and speedup against one GPU:
+
+| Case | torch 1 / 2 / 4 | JAX 1 / 2 / 4 | TF 1 / 2 / 4 |
+|---|---|---|---|
+| fno (batch 128) | 38.6 / 20.1 (1.92×) / 11.7 (3.30×) | 23.2 / 12.4 (1.87×) / 8.3 (2.78×) | 23.6 / 49.4 (0.48×) / 30.3 (0.78×) |
+| deeponet (batch 4096) | 8.0 / 4.3 (1.85×) / 2.6 (3.02×) | 8.0 / 4.6 (1.72×) / 3.8 (2.08×) | 9.1 / 12.6 (0.72×) / 9.3 (0.97×) |
+| pinn (65536 points) | 5.4 / 2.9 (1.86×) / 1.6 (3.37×) | 6.2 / 3.7 (1.70×) / 2.9 (2.14×) | 5.4 / 10.1 (0.54×) / 7.7 (0.71×) |
+| mlp (batch 16384) | 27.0 / 15.5 (1.74×) / 10.2 (2.66×) | 26.3 / 15.4 (1.71×) / 10.3 (2.56×) | 26.5 / 20.6 (1.28×) / 15.4 (1.72×) |
+
+R23 holds for torch on 2 GPUs and on 4 for fno and pinn; JAX holds it on
+2 GPUs, on 4 it keeps a host time per step of about 2 ms (eager parts of
+the step, joining the batch over the ranks). TF over ranks runs without
+XLA (DECISIONS) and loses against one GPU with XLA except for mlp. Without
+`NCCL_P2P_LEVEL=SYS` NCCL takes the host path between the pairs: an
+`all_reduce` of 4.5 MB over 4 GPUs took 9.65 instead of 0.53 ms.
