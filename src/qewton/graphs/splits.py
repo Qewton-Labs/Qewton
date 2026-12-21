@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from qewton.backends.parallel import Combination
 from qewton.config.axes import BatchAxes, BroadcastDim
@@ -13,6 +13,16 @@ from qewton.optim.base import EvaluationPhase
 if TYPE_CHECKING:
     from qewton.config.matching import Matching
     from qewton.graphs.graphs import Graph
+
+
+class Combining(NamedTuple):
+    """How a reduction combines across the ranks: its `combination`, over
+    the divided dim at axis `axis` of its input `input` (an index among
+    its inputs), whose size there is the number of the rank's elements."""
+
+    combination: Combination
+    input: int
+    axis: int
 
 
 class Splits:
@@ -41,8 +51,8 @@ class Splits:
         dims: The divided dims (representatives of their groups).
         sources: The places `(path, node)` of the sources that provide a
             part of their samples.
-        combining: The places of the reductions that combine, with their
-            combination.
+        combining: The places of the reductions that combine, with how
+            (:class:`Combining`).
         matching: The matching of the graph, which places the dims.
     """
 
@@ -89,10 +99,17 @@ class Splits:
                     combining[key] = combination
         return cls(frozenset(dims), frozenset(sources), combining, matching)
 
+    @property
+    def equal_parts(self) -> bool:
+        """Whether every source provided parts of the same size on every
+        rank in its last run: the divided values then have the same shapes
+        on every rank."""
+        return all(node.equal_parts for _, node in self.sources)
 
-def _at(matching: Matching, key, configs: dict, dim, mode: EvaluationPhase) -> Combination | None:
+
+def _at(matching: Matching, key, configs: dict, dim, mode: EvaluationPhase) -> Combining | None:
     """What the node at `key` does with the divided `dim`: None if it runs
-    on its part (or does not see the dim), its combination if it combines;
+    on its part (or does not see the dim), how it combines if it does;
     raises if it needs the whole dim."""
     node = key[1]
     inputs = [config for port, config in configs.items() if isinstance(port, InputPort)]
@@ -119,7 +136,13 @@ def _at(matching: Matching, key, configs: dict, dim, mode: EvaluationPhase) -> C
     combination = node.combination if isinstance(node, ReductionNode) else None
     if combination is None:
         raise ValueError(f"{_name(key)} drops or changes a divided dim and does not combine across ranks.")
-    return combination
+    # the input that holds the dim itself (not broadcast from size 1)
+    # counts the rank's elements
+    for index, port in enumerate(node.input_ports):
+        for axis, d in enumerate(_dims(matching, configs[port])):
+            if matching.representative(d) is dim:
+                return Combining(combination, index, axis)
+    raise ValueError(f"{_name(key)} combines a divided dim that none of its inputs holds itself.")
 
 
 def _dims(matching: Matching, config) -> list:

@@ -224,7 +224,9 @@ class GraphTrainingStep(TrainingStep):
     def inputs(self, iteration: int, phase_idx: int, state) -> RunInputs:
         fixed, varying, keys = zip(*(part.inputs(iteration) for part in self.parts))
         weights = [[self._weight(c, iteration) for c in part.constraints] for part in self.parts]
-        return RunInputs(list(fixed), [list(varying), weights], list(keys))
+        splits = [part.graph.splits_in(EvaluationPhase.TRAIN) for part in self.parts]
+        equal_parts = all(s is None or s.equal_parts for s in splits)
+        return RunInputs(list(fixed), [list(varying), weights], list(keys), equal_parts)
 
     def _losses(self, inputs: RunInputs) -> dict[str, Any]:
         losses = {}

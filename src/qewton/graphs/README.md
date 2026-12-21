@@ -96,8 +96,9 @@ results over all samples:
 graph.to(DataParallel([cuda(0), cuda(1)]))   # graph.to(cuda(0)): one rank
 ```
 
-Its sources provide the rank's part of their samples, and reductions over
-them combine across the ranks. Planning raises where a node would need
+Its sources provide the rank's part of their samples (of unequal size
+where the number of samples does not divide by the ranks), and reductions
+over them combine across the ranks. Planning raises where a node would need
 all samples (see `Splits`, and the config README, "What a node computes
 along its axes"). Compiled, a reduction that combines across the ranks
 runs apart from the compiled regions, its communication eagerly between

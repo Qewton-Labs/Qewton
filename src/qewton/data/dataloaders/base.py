@@ -97,6 +97,9 @@ class DataNode(Node[TensorType]):
     _device = Transient(cpu)
     #: (rank, world): the part of its samples it provides (`provide_part`).
     _part = Transient((0, 1))
+    #: Whether the parts of the samples it provided last are of the same
+    #: size on every rank.
+    equal_parts = Transient(True)
 
     def __init__(
         self,
@@ -175,18 +178,20 @@ class DataNode(Node[TensorType]):
         self._part = (rank, world)
 
     def _part_of(self, n: int) -> slice:
-        """The positions of this node's part among `n` samples.
+        """The positions of this node's part among `n` samples: consecutive
+        parts, rank 0 first, the first ``n % world`` ranks one sample more.
 
         Raises:
-            ValueError: If `n` does not divide by the number of ranks.
+            ValueError: If `n` is less than the number of ranks (a rank
+                would get no sample).
         """
         rank, world = self._part
-        if n % world:
-            raise ValueError(
-                f"{self.name} provides {n} samples, which do not divide into equal parts for {world} ranks."
-            )
-        size = n // world
-        return slice(rank * size, (rank + 1) * size)
+        if n < world:
+            raise ValueError(f"{self.name} provides {n} samples, fewer than its {world} ranks.")
+        size, rest = divmod(n, world)
+        self.equal_parts = not rest
+        start = rank * size + min(rank, rest)
+        return slice(start, start + size + (rank < rest))
 
     @property
     def sample_axes(self) -> Axes | None:

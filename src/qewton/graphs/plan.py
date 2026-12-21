@@ -375,7 +375,8 @@ class Plan:
 
     def _combination(self, step: Step):
         """How the outputs of `step` combine across the ranks of the
-        evaluation; None if they do not."""
+        evaluation (:class:`~qewton.graphs.splits.Combining`); None if they
+        do not."""
         if self._splits is None or not step.outputs:
             return None
         return self._splits.combining.get((step.outputs[0][0], step.node))
@@ -427,9 +428,11 @@ class Plan:
                 divided = self._splits is not None and step.outputs and (step.outputs[0][0], step.node) in self._splits.sources
                 result = _call(step, values, divided)
         outputs = (result,) if len(step.outputs) == 1 else (result if step.outputs else ())
-        combination = self._combination(step)
-        if combination is not None and not replaying:
-            outputs = tuple(combination.combine(value, step.node.backend) for value in outputs)
+        combining = self._combination(step)
+        if combining is not None and not replaying:
+            backend = step.node.backend
+            count = backend.math.shape(value_at(values, step.sources[combining.input]))[combining.axis]
+            outputs = tuple(combining.combination.combine(value, backend, count) for value in outputs)
         for place, value in zip(step.outputs, outputs):
             if not replaying and place in self.tracked:
                 value = self.tracked[place].grad.track(value)

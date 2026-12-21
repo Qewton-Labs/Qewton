@@ -52,11 +52,15 @@ class RunInputs(NamedTuple):
             they live on the host (torch, portable keys), else the data the
             step derives them from (see `random.fold_data`).
         All are nested lists of arrays.
+        equal_parts: Whether the values the step divides across the ranks
+            of a parallel run have the same shapes on every rank; true on
+            one rank.
     """
 
     fixed: list
     varying: list
     keys: list
+    equal_parts: bool = True
 
 
 class StepFunction(ABC):

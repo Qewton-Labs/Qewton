@@ -5,7 +5,8 @@ Every graph runs placed over N CPU ranks (`DataParallel`), two runs per
 phase, uncompiled and compiled (a reduction combining across the ranks
 runs apart from the compiled regions); every rank gets the losses of a run
 of its own on one device, up to rounding: sources provide the rank's part of their samples and reductions
-combine across the ranks. A random sampler draws only its rank's part,
+combine across the ranks, means weighted by the sizes of the parts. On 3
+ranks the parts are of unequal size (8 samples: 3, 3, 2). A random sampler draws only its rank's part,
 from a key of its own: other points than on one rank, as many in all. Each backend and number of ranks starts its ranks
 once for all graphs (a rank starts in 8–24 s); torch runs in the normal
 suite, JAX and TensorFlow with `--slow`.
@@ -21,7 +22,16 @@ from qewton.backends import use_backend
 from qewton.config.devices import DataParallel, cpu
 
 #: backend -> the numbers of ranks it runs with.
-WORLDS = {"TorchBackend": (2, 4), "JaxBackend": (2,), "TensorflowBackend": (2,)}
+WORLDS = {"TorchBackend": (2, 3, 4), "JaxBackend": (2, 3), "TensorflowBackend": (2, 3)}
+
+#: (samples, ranks) -> the sizes of the parts of the ranks, in order.
+PARTS = {
+    (8, 2): (4, 4),
+    (8, 3): (3, 3, 2),
+    (16, 3): (6, 5, 5),
+    (5, 4): (2, 1, 1, 1),
+    (4, 4): (1, 1, 1, 1),
+}
 
 
 def _marks(param) -> tuple:
@@ -51,9 +61,10 @@ def test_a_run_over_ranks_gives_the_losses_of_one_rank(backend, world):
 )
 def test_the_value_of_a_divided_port_is_gathered_whole(backend):
     """`value_of` gathers a value holding the rank's part of the samples
-    from every rank: every rank gets the value of a run on one rank."""
+    from every rank, parts of unequal size too (3 ranks): every rank gets
+    the value of a run on one rank."""
     expected = whole_values(backend, [cpu])
-    results = run_on_ranks(whole_values, [cpu, cpu], backend, args=(backend, [cpu, cpu]), timeout=900)
+    results = run_on_ranks(whole_values, [cpu] * 3, backend, args=(backend, [cpu] * 3), timeout=900)
     for rank, seen in enumerate(results):
         for case, value in expected.items():
             np.testing.assert_allclose(seen[case], value, rtol=1e-5, atol=1e-6, err_msg=f"rank {rank}, {case}")
@@ -86,7 +97,9 @@ def test_a_placement_over_ranks_needs_its_ranks():
             graph.to(DataParallel([cpu, cpu]))
 
 
-def test_a_batch_that_does_not_divide_into_the_ranks_raises():
+def _loader(world: int, rank: int = 0):
+    """The data loader of fcn-data (batches of 8) providing the part of
+    `rank` among `world` ranks, in training."""
     from qewton.backends import backend_named
     from qewton.data.dataloaders.base import DataNode
     from qewton.optim.base import EvaluationPhase
@@ -95,8 +108,24 @@ def test_a_batch_that_does_not_divide_into_the_ranks_raises():
     with use_backend(torch):
         graph, _ = _graphs(torch)["fcn-data"]()
         graph.setup()
-        loader = next(node for node in graph.nodes if isinstance(node, DataNode))
-        loader.provide_part(0, 3)
-        loader.set_mode(EvaluationPhase.TRAIN)
-        with pytest.raises(ValueError, match="do not divide into equal parts for 3 ranks"):
-            loader.forward()
+    loader = next(node for node in graph.nodes if isinstance(node, DataNode))
+    loader.provide_part(rank, world)
+    loader.set_mode(EvaluationPhase.TRAIN)
+    return loader
+
+
+@pytest.mark.parametrize("samples, world", PARTS)
+def test_the_parts_of_the_ranks_cover_the_samples_in_order(samples, world):
+    parts = []
+    for rank in range(world):
+        loader = _loader(world, rank)
+        parts.append(loader._part_of(samples))
+        assert loader.equal_parts == (len(set(PARTS[samples, world])) == 1)
+    assert tuple(part.stop - part.start for part in parts) == PARTS[samples, world]
+    assert [part.start for part in parts] == [0, *(part.stop for part in parts[:-1])]
+    assert parts[-1].stop == samples
+
+
+def test_a_batch_smaller_than_the_ranks_raises():
+    with pytest.raises(ValueError, match="provides 8 samples, fewer than its 9 ranks"):
+        _loader(9).forward()

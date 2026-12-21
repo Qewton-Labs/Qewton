@@ -31,7 +31,7 @@ from qewton.graphs.edges import Edge
 from qewton.backends.selection import backend_of
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
 from qewton.graphs.splits import Splits
-from qewton.backends.parallel import agreed
+from qewton.backends.parallel import agreed, gathered
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -321,7 +321,7 @@ class Graph(Serializable):
 
         After a run over several ranks (see :meth:`to`), a value holding a
         rank's part of the samples is gathered from every rank, whole, on
-        every rank: every rank asks for it (a collective).
+        every rank: every rank asks for it (a collective, through the host).
 
         Returns:
             Any: The value; None if it was not computed in the last run.
@@ -356,7 +356,11 @@ class Graph(Serializable):
             return value
         path, source = place
         axis = splits.axis_of((path, source.node), source)
-        return value if axis is None else source.node.backend.parallel.all_gather(value, axis)
+        if axis is None:
+            return value
+        backend = source.node.backend
+        parts = gathered(backend, backend.to_numpy(value))  # of unequal sizes: through the host
+        return backend.build_tensor(np.concatenate(parts, axis=axis), backend.dtype_of(value), backend.device_of(value))
 
     def place_of(self, port: Port, within=None) -> tuple:
         """The place whose value `port` has (see :meth:`value_of`): `(path, port)` of

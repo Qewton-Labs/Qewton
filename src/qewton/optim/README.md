@@ -34,6 +34,8 @@ process runs the script and is a rank. Callbacks run on every rank; what
 acts outside the process (the save directory, logs, the progress bar)
 happens in the main process only (`TrainerState.is_main_process`).
 Compiled as a whole step (`Compilation.STEP`), the averaging is part of
-the compiled step; TensorFlow then compiles it without XLA.
+the compiled step; TensorFlow then compiles it without XLA. In JAX, the
+whole step is one program for all ranks: a batch whose size does not
+divide by the number of ranks makes its step run eagerly, with a warning.
 
 See [DECISIONS.md](DECISIONS.md) for design decisions.

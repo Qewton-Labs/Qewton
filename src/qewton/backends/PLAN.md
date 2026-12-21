@@ -189,8 +189,8 @@ Built in MW2a (`graphs/splits.py`, 2026-12-19): the kind of a position is
 read from the node's declaration (`Axes.elements_apart` of the declared
 axes class), which dim lands there from the matching (`Matching.at`). A
 declared axes of unknown kind counts as mixing, whatever kind matching
-gives it. `Mean` combines as the mean of equal parts (`Combination.MEAN`);
-a source whose sample dim does not divide by the ranks raises.
+gives it. `Mean` combines as the mean of the parts weighted by their sizes
+(`Combination.MEAN`, Q4); a source with fewer samples than ranks raises.
 
 Open (for spatial splits and FEM, user 2026-12-20): a node that declares
 `GeometryAxes` but computes pointwise along them (`SoftGating`,
@@ -233,14 +233,30 @@ the cotangent again and is not used.
   (b = batch/N). In the step this is a shift of the positions
   (`forward_in_step`, as in the spike), on the host a gather of the local
   part only. Validation and test splits the same way.
+- **Parts** (Q4, built 2026-12-21): of n samples, rank r gets
+  `n//N + (r < n%N)`, consecutive, rank 0 first: a batch that does not
+  divide by N is still divided, never held whole by every rank (the parts
+  exist so that a batch need not fit one device). Fewer samples than
+  ranks raise.
 - **Samplers** (built in MW2b, 2026-12-20): a random sampler draws only
-  `n_points`/N points, from the key of its step with the rank folded in
+  its part of `n_points`, from the key of its step with the rank folded in
   (the plan folds it for the sources a `Splits` names); its points differ
   from those of one rank, as many in all. Deterministic sources (a grid,
   a product, mesh mode, the discretization of a plot) take their part of
   the batch of all ranks, the same as on one rank.
-- Sizes not divisible by N raise at planning (MR6). The last smaller
-  validation batch: its size divisible by N, or Q4.
+- **Means of unequal parts** (Q4): `Combination.MEAN` sends the rank's
+  count n_r with its values in one `all_reduce` ([local·n_r, n_r]); the
+  whole is Σ n_r·mean_r / n, the derivative to the local part n_r·N/n,
+  so the averaged gradients stay the gradient of the whole loss. n_r is
+  the size of the divided dim at the reduction's input (`Combining`),
+  a constant when compiled. Equal parts cost one element more.
+- **Compiled steps with unequal parts** (Q4): torch and TensorFlow trace
+  or record each rank's own step, so shapes may differ. JAX compiles a
+  whole step as one program over all ranks (`shard_map`), which needs the
+  same shapes on every rank: a step whose parts differ
+  (`RunInputs.equal_parts`, from the sources) runs eagerly, with a
+  warning. Regions and runs outside training compile per rank in every
+  backend. `value_of` gathers unequal parts through the host.
 - Every rank holds the whole data set today (Datasets are in memory, data
   DECISIONS); MR13 changes that later.
 
@@ -396,7 +412,7 @@ stated explicitly (`shard_map`), not left to the compiler.
 | Q2 | Names of the placement types and of the general placement (mesh and splits) for later stages. | `DataParallel(devices)` now; `Mesh` and "split" as JAX and torch use them; the general type when the first stage beyond data parallelism needs it. |
 | Q3 | (decided 2026-12-18, MD7) | — |
 | Q8 | Which dims does `DataParallel` split: the sample dims of all sources (DataLoader batch, sampler points), and how do sources say which dim is theirs? (user: a question of its own) | Each source declares its sample dim; the user may name the dims instead. |
-| Q4 | Validation batches not divisible by N (last batch). | Pad the last batch with masked samples, or require divisible sizes and warn about dropped samples; decide in W3. |
+| Q4 | Batches not divisible by N (last batch). | Decided 2026-12-21: parts of unequal size, means weighted by the sizes; JAX runs such training steps eagerly and warns (MD5). Built 2026-12-21. |
 | Q5 | Can TF and torch run the combine of a reduction inside the compiled, differentiated function? | Spiked 2026-12-19 (2 ranks, CPU and pinky GPUs; loss with a nonlinearity after the mean and a regularizer; gradient equal to one process): torch eager and `torch.compile(func.grad, fullgraph=True)` (functional collectives; traced with `aot_eager`, Inductor on GPUs open: no Triton on pinky), JAX `jit(shard_map)`, TF `tf.function`. TF with XLA: one collective in the tape works, an `all_reduce` of a gradient or two collectives in one XLA function crash rank 0 (SIGSEGV, TF 2.20, NCCL, cc 6.1); open on newer GPUs; else TF regions: XLA parts between the collectives. |
 | Q6 | (decided 2026-12-18) `run_on_ranks` pickles with `cloudpickle` when installed (extra `parallel`), else with `pickle`: functions defined in a notebook reach the ranks only with it. | — |
 | Q7 | (decided 2026-12-18) Data sets reach the ranks pickled; measured in MW3, shared memory only if it costs there. | — |

@@ -89,31 +89,39 @@ class Combination(Enum):
     SUM
         The sum of the parts' results.
     MEAN
-        The mean of the parts' results: the mean over the whole dim, as the
-        parts are of equal size.
+        The mean of the parts' results weighted by the sizes of the parts:
+        the mean over the whole dim, also for parts of unequal size.
     """
 
     SUM = "sum"
     MEAN = "mean"
 
-    def combine(self, local: TensorType, backend: type[ComputingBackend]) -> TensorType:
-        """The result over all ranks from this rank's result `local`.
+    def combine(self, local: TensorType, backend: type[ComputingBackend], count: int) -> TensorType:
+        """The result over all ranks from this rank's result `local`, over
+        `count` elements of the divided dim.
 
         Its derivative to `local` is the derivative of the whole result to
         this rank's part times the number of ranks, without communicating:
         the training step averages the gradients of the ranks, so every part
         counts once, and terms that every rank computes alike (a
-        regularizer) count once too.
+        regularizer) count once too. A mean sends the counts with its
+        values (one collective): the whole number of elements weights the
+        parts.
         """
         world = backend.parallel.world()
         if world == 1:
             return local
-        constant = backend.grad.constant
+        constant, math = backend.grad.constant, backend.math
+        if self is Combination.SUM:
+            with backend.profile.scope(Scope(Component.COMMUNICATION)):
+                whole = backend.parallel.all_reduce(constant(local))
+            weighted = local * world
+            return weighted + constant(whole - weighted)
+        flat = math.reshape(constant(local) * count, (-1,))
         with backend.profile.scope(Scope(Component.COMMUNICATION)):
-            whole = backend.parallel.all_reduce(constant(local))
-        if self is Combination.MEAN:
-            whole = whole / world
-        weighted = local * (world if self is Combination.SUM else 1)
+            total = constant(backend.parallel.all_reduce(math.concatenate([flat, math.full_like(flat[:1], count)])))
+        whole = math.reshape(total[:-1], math.shape(local)) / total[-1]
+        weighted = local * (count * world / total[-1])
         return weighted + constant(whole - weighted)
 
 

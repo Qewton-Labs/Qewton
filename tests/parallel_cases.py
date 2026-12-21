@@ -211,6 +211,19 @@ def all_trained(backend, devices: list, save_path: str) -> dict:
     }
 
 
+def warnings_of_training(backend, devices: list, save_path: str) -> list[str]:
+    """The messages of the runtime warnings of a training of fcn-data with
+    Adam, compiled as whole steps, placed on `devices`."""
+    import warnings
+
+    from qewton.optim import Compilation
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        trained(backend, "fcn-data", "adam", devices, save_path, Compilation.STEP)
+    return [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
 def logged(backend, devices: list, save_path: str) -> dict:
     """The files a training of fcn-data with a CSV log (every step, 3
     steps), placed on `devices`, writes under `save_path`: relative path ->
