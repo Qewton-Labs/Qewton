@@ -208,4 +208,69 @@ def test_ranks_started_by_a_launcher_communicate(backend):
         assert out.strip().splitlines()[-1] == f"{rank} 2 [3.0, 3.0]"
 
 
+#: A rank that waits in a collective while the other rank's process ended,
+#: started by a launcher (no controller ends it).
+LOST_PEER = textwrap.dedent(
+    """
+    import os, sys
+    import numpy as np
+    from backend_registry import DL_BACKENDS
+    from qewton.backends.parallel import start
+    from qewton.config import dtypes as qd
+
+    backend = next(b for b in DL_BACKENDS if b.__name__ == sys.argv[1])
+    start(backend)
+    x = backend.build_tensor(np.ones(2), qd.Float32)
+    backend.to_numpy(backend.parallel.all_reduce(x))
+    if backend.parallel.rank() == 1:
+        os._exit(3)
+    try:
+        backend.to_numpy(backend.parallel.all_reduce(x))
+        print("returned")
+    except Exception as error:
+        print("raised", type(error).__name__)
+    """
+)
+
+#: backend -> how the waiting rank ends when its peer is gone, with the reason.
+ENDS_WITHOUT_PEER = {
+    # gloo: the connection to the peer is reset (NCCL: the timeout of `start`)
+    "TorchBackend": "raised RuntimeError",
+    # the collective is aborted by the error the peer's task reported
+    "TensorflowBackend": "raised UnavailableError",
+    # the coordination service misses the peer and ends the process
+    "JaxBackend": None,
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("backend", _slow_beyond_torch(DL_BACKEND_PARAMS))
+def test_a_rank_whose_peer_is_gone_does_not_wait_forever(backend):
+    from qewton.backends.parallel import _free_port
+
+    port = str(_free_port())
+    tests = os.path.dirname(os.path.dirname(__file__))
+    ranks = [
+        subprocess.Popen(
+            [sys.executable, "-c", LOST_PEER, backend.__name__],
+            env=dict(os.environ, RANK=str(rank), WORLD_SIZE="2", LOCAL_RANK=str(rank), MASTER_PORT=port,
+                     CUDA_VISIBLE_DEVICES="", PYTHONPATH=os.pathsep.join([tests, os.environ.get("PYTHONPATH", "")]),
+                     TF_CPP_MIN_LOG_LEVEL="3"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for rank in range(2)
+    ]
+    try:
+        out, err = ranks[0].communicate(timeout=400)
+    finally:
+        for process in ranks:
+            process.kill()
+            process.wait()
+    expected = ENDS_WITHOUT_PEER[backend.__name__]
+    if expected is None:
+        assert ranks[0].returncode != 0, out
+    else:
+        assert out.strip().splitlines()[-1] == expected, err[-2000:]
+
+
 # endregion

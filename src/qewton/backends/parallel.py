@@ -313,19 +313,32 @@ def run_on_ranks(
             try:
                 rank, error, value = results.get(timeout=0.2)
             except queue.Empty:
-                for rank, process in enumerate(ranks):
-                    if process.exitcode is not None and rank not in values and results.empty():
-                        raise RuntimeError(f"Rank {rank} ended with exit code {process.exitcode} without a result.")
+                crash = _crash(ranks, values, (None,)) if results.empty() else None
+                if crash is not None:
+                    raise crash
                 if deadline is not None and time.monotonic() > deadline:
                     raise TimeoutError(f"The ranks took longer than {timeout} s.")
                 continue
             if error is not None:
                 raised, text = error
-                raise raised from _RemoteTraceback(f"\n\nRank {rank}:\n{text}")
+                cause = _RemoteTraceback(f"\n\nRank {rank}:\n{text}")
+                # a rank that lost a crashed rank raises too: the crash is the cause
+                crash = _crash(ranks, values, (None, 0))  # a rank that reported an error ends with 0
+                raise (raised if crash is None else crash) from cause
             values[rank] = pickle.loads(value)
     finally:
         _end(ranks, grace=10.0 if len(values) == world else 0.0)
     return [values[rank] for rank in range(world)]
+
+
+def _crash(ranks: list, values: dict, running: tuple) -> RuntimeError | None:
+    """The error of the first rank that ended without a result, with an
+    exit code other than those of `running` (None: still running); None if
+    none did."""
+    for rank, process in enumerate(ranks):
+        if process.exitcode not in running and rank not in values:
+            return RuntimeError(f"Rank {rank} ended with exit code {process.exitcode} without a result.")
+    return None
 
 
 def _end(ranks: list, grace: float) -> None:

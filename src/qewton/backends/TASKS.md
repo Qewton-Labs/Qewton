@@ -19,7 +19,7 @@ next one where a decision is open.
 | MW3c | The trainer starts its ranks (controller, MD1) and receives the results; outside effects in the main process by the objects acting outside (MD7); equal host decisions. | MR1, MD7 | done 2026-12-20 |
 | MW4 | `value_of` gathers split values; analyzers per rank with collectives (MD8); multi-GPU benchmark (MT4). | MR2, MR3, MR11 | done 2026-12-21 (`value_of` gathers, measuring per rank, merged reports); open: benchmark on a GPU server with Triton and NCCL |
 | MW4b | Parts of unequal size (Q4): sources divide any batch of at least N samples; `Combination.MEAN` weighted by the sizes of the parts (counts in the same `all_reduce`); `value_of` gathers unequal parts through the host; JAX runs a training step with unequal parts eagerly and warns (`RunInputs.equal_parts`). Matrices: runs, `value_of` and trainings on 3 CPU ranks (3, 3, 2) equal one rank in torch, JAX, TF; part sizes; the warning. | MD5, MR6 | done 2026-12-21 |
-| MW5 | Failing ranks and timeouts (MT3). | MR10 | open |
+| MW5 | Failing ranks and timeouts (MT3): a rank raising or crashing in step 2 of a training ends it on all ranks and the trainer raises its error, no rank outlives a training (all backends, tests/test_optim/test_matrix_placed_training.py, `tests/failing_rank.py`); under a launcher a rank whose peer is gone ends by its library (tests/test_backends/test_matrix_parallel.py). | MR10 | done 2026-12-21 |
 | MW6 | Docs folded into backends, graphs, optim, data REQUIREMENTS/DECISIONS/README; working files deleted. | — | open |
 
 Later, separate work items: checkpoint and resume (MR12), parted data sets

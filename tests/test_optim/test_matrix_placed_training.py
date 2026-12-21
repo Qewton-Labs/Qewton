@@ -18,10 +18,13 @@ holds the result of rank 0; what acts outside (the save directory, a
 log) happens once, in the main process.
 """
 
+import multiprocessing
+import time
+
 import numpy as np
 import pytest
 from backend_registry import DL_BACKEND_PARAMS
-from parallel_cases import all_trained, gpus, logged, measured, trained, warnings_of_training
+from parallel_cases import all_trained, failing_training, gpus, logged, measured, trained, warnings_of_training
 
 from qewton.backends.parallel import run_on_ranks
 from qewton.config.devices import cpu, cuda
@@ -155,3 +158,32 @@ def test_every_rank_measures_its_training(backend, tmp_path):
         assert set(ranks.values()) <= {(0, 1), ()}, rank  # empty: memory on a CPU
     _, alone = measured(backend, [cpu], str(tmp_path / "one"))
     assert set(alone.values()) <= {None, ()}
+
+
+#: How rank 1 fails in step 2 -> what the trainer that started the ranks
+#: raises. Rank 0 meanwhile waits in the collectives of step 3.
+FAILURES = {
+    "RAISES": (ValueError, "rank 1 failed in step 2"),
+    "CRASHES": (RuntimeError, "Rank 1 ended with exit code 3"),
+}
+
+
+@pytest.mark.parametrize("failure", list(FAILURES))
+@pytest.mark.parametrize(
+    "backend", [pytest.param(*p.values, marks=_marks(p), id=p.id) for p in DL_BACKEND_PARAMS]
+)
+def test_a_failing_rank_ends_the_training_on_all_ranks(backend, failure, tmp_path):
+    error, message = FAILURES[failure]
+    start = time.monotonic()
+    with pytest.raises(error, match=message):
+        failing_training(backend, [cpu, cpu], str(tmp_path), failure)
+    assert time.monotonic() - start < 120
+    assert multiprocessing.active_children() == []
+
+
+@pytest.mark.parametrize(
+    "backend", [pytest.param(*p.values, marks=_marks(p), id=p.id) for p in DL_BACKEND_PARAMS]
+)
+def test_no_rank_outlives_a_training(backend, tmp_path):
+    trained(backend, "fcn-data", "adam", [cpu, cpu], str(tmp_path))
+    assert multiprocessing.active_children() == []

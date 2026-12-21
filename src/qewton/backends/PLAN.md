@@ -54,7 +54,20 @@ A rank reports its result or error to the controller before it stops its
 runtime (stopping waits for the other ranks in JAX). An error, a crash
 (exit without result) or the timeout makes the controller end every rank
 and raise; the error of a rank is raised with its traceback as cause
-(MR10, 2026-12-18).
+(MR10, 2026-12-18). A training the trainer started has no timeout (a
+training may take days): a rank raising or crashing in any step ends the
+training on all ranks, the trainer raises its error, and no process
+outlives it (MW5, 2026-12-21). A rank that loses a crashed rank raises
+too (gloo: connection reset), often before the controller sees the
+crash: an error reported while a rank has ended with a nonzero exit code
+raises the crash, the cause. Without a controller (a launcher), a rank
+waiting in a collective for a rank whose process is gone ends by its
+library: torch with gloo at once (connection reset; NCCL: the timeout of
+`start`, 10 min), TensorFlow in about 10 s (the collective is aborted),
+JAX by its coordination service, which ends the process. A rank that
+lives but never reaches a collective (control flow differing between
+ranks) is excluded by equal host decisions (MD7); torch alone ends it by
+the timeout of `start`.
 
 ## MD2 Backend part `parallel` (MP5)
 
@@ -257,6 +270,13 @@ the cotangent again and is not used.
   (`RunInputs.equal_parts`, from the sources) runs eagerly, with a
   warning. Regions and runs outside training compile per rank in every
   backend. `value_of` gathers unequal parts through the host.
+  Checked 2026-12-21 with the fallback switched off: the step compiled
+  over ranks with unequal shapes runs and agrees with one device on 3 CPU
+  ranks and on 3 GPUs (NCCL, pinky), as every process compiles its own
+  program. It is kept eager anyway: `shard_map` assumes one program on
+  every rank, and XLA orders independent collectives (several losses)
+  by a cost model of the shapes, so differing shapes may order them
+  differently and hang.
 - Every rank holds the whole data set today (Datasets are in memory, data
   DECISIONS); MR13 changes that later.
 

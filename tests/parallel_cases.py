@@ -224,6 +224,26 @@ def warnings_of_training(backend, devices: list, save_path: str) -> list[str]:
     return [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)]
 
 
+def failing_training(backend, devices: list, save_path: str, failure_name: str) -> None:
+    """A training of fcn-data (8 steps) placed on `devices`, started by the
+    trainer, in which rank 1 fails at the end of step 2 as the
+    `failing_rank.Failure` named `failure_name`."""
+    from failing_rank import Failure, FailsOnRank
+
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.optim import Adam, GraphBasedTrainer, OptimizationPhase
+
+    with use_backend(backend):
+        graph, loss = _graphs(backend)["fcn-data"]()
+        trainer = GraphBasedTrainer(
+            [OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=8)], [graph], [loss.node],
+            callbacks=[FailsOnRank(Failure[failure_name])], device=DataParallel(devices), save_path=save_path,
+            enable_logging=False,
+        )
+        trainer.run(show_progress=False)
+
+
 def logged(backend, devices: list, save_path: str) -> dict:
     """The files a training of fcn-data with a CSV log (every step, 3
     steps), placed on `devices`, writes under `save_path`: relative path ->
