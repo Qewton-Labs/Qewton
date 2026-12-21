@@ -10,7 +10,6 @@ import pytest
 
 from qewton.config import load, save
 from qewton.problems.equations import Direction
-from qewton.problems.equations.tests.catalog import poisson
 from qewton.problems.fingerprint import (
     Extractor,
     Feature,
@@ -19,6 +18,7 @@ from qewton.problems.fingerprint import (
     FeatureName,
     Fingerprint,
 )
+from ..test_equations.catalog import poisson
 
 
 class Color(Enum):

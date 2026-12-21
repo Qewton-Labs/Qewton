@@ -40,7 +40,7 @@ def canonical_function_space_type(function_type: Any) -> FunctionSpaceType | Non
     return _FUNCTION_SPACE_ALIASES.get(normalized)
 
 
-class FunctionSpaceBackend(Backend[TensorType]):
+class FunctionSpaceBackend(Backend[TensorType], protocol=True):
     """A Backend that implements all operations related to function spaces."""
 
     function_space_names: ClassVar[dict[FunctionSpaceType, Any]] = {}

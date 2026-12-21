@@ -27,6 +27,14 @@ class Axes(Serializable):
     kind_known = False
     #: HyperParameters bound to this object; axes have none of their own.
     parameters: tuple = ()
+    #: What axes of this kind hold, as messages name it; "?" for an unknown kind.
+    kind_label = "?"
+
+    @property
+    def label(self) -> str:
+        """What these axes hold, as messages name it: "batch", the name of the
+        coordinate of a geometry, "components"; "?" where it is not known."""
+        return self.kind_label
 
     @property
     def is_open(self) -> bool:
@@ -179,6 +187,7 @@ class BatchAxes(Axes):
     """
 
     kind_known = True
+    kind_label = "batch"
 
 
 class GeometryAxes(Axes):
@@ -344,6 +353,7 @@ class FeatureAxes(Axes):
     """
 
     kind_known = True
+    kind_label = "components"
 
     def __init__(
         self,
@@ -415,6 +425,7 @@ class EllipsisAxes(Axes):
     """
 
     is_ellipsis = True
+    kind_label = "..."
 
     @property
     def is_open(self) -> bool:

@@ -32,11 +32,12 @@ from functools import cached_property
 
 from qewton.config.axes import Axes, BatchAxes, FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration
+from qewton.config.matching import Matching
 from qewton.config.variables import Variable
-from qewton.geometries import DiscreteGeometry, Geometry
+from qewton.geometries import DiscreteGeometry, Geometry, PlaceholderGeometry
 from qewton.problems.equations.data.instances import Instances
 from qewton.problems.equations.expressions import FunctionSymbol
-from qewton.problems.equations.geometry import SetNode, coordinates_text
+from qewton.problems.equations.geometry import SetNode, coordinates_text, geometry_name
 
 Shape = tuple[int, ...]
 # The axes that may stand at one place of the stored data, e.g. a list of points
@@ -97,11 +98,24 @@ class Layout:
             _fitting([order], self.shapes) for order in self._orders(arrangements[0])
         )
         (configuration,) = fitting
-        configuration.bind_shape(
-            _common_shape(self.shapes), f"the data of {self.function}"
-        )
+        self._bind(configuration, _common_shape(self.shapes))
         object.__setattr__(self, "configuration", configuration)
         object.__setattr__(self, "order_assumed", assumed)
+
+    def _bind(self, configuration: DataConfiguration, shape: tuple) -> None:
+        # Give the axes of the reading the sizes of the data: the batch axes, which
+        # other data of the task may share, through the instances; the other axes
+        # are the reading's own.
+        origin = f"the data of {self.function}"
+        sizes = iter(shape)
+        for axes in configuration.axes:
+            found = tuple(next(sizes) for _ in axes.shape)
+            if isinstance(axes, BatchAxes):
+                self.instances.bind(axes, found, origin)
+                continue
+            for dim, size in zip(axes.shape, found):
+                if size is not None:
+                    dim.update_size(int(size))
 
     @cached_property
     def coordinates(self) -> tuple[Variable, ...]:
@@ -222,7 +236,7 @@ class Layout:
 
     def _feature_slot(self, axes: FeatureAxes) -> Slot:
         expected = FeatureAxes(self.function.variable)
-        if not expected.compatible(axes):
+        if not Matching().compatible(expected, axes):
             variable = self.function.variable
             raise ValueError(
                 f"The FeatureAxes {_axes_text(DataConfiguration(axes))} of the data of "
@@ -241,7 +255,7 @@ class Layout:
         geometry = self._set_geometry(coordinate)
         if geometry is not None:
             expected = GeometryAxes(geometry)
-            if not expected.compatible(axes):
+            if not Matching().compatible(expected, axes):
                 raise ValueError(
                     f"The data of {self.function} places {coordinate.name} at "
                     f"{_points_text(axes)}, but {self.on} has {_points_text(expected)}."
@@ -250,7 +264,8 @@ class Layout:
         if is_open:
             return self._position_options(coordinate)
         named = not _is_placeholder(axes)
-        return (_fresh(axes, axes.geometry if named else Geometry(variable=coordinate)),)
+        geometry = axes.geometry if named else PlaceholderGeometry(variable=coordinate)
+        return (_fresh(axes, geometry),)
 
     def _coordinates_named(self, axes: GeometryAxes) -> tuple[Variable, ...]:
         # The coordinates the geometry of `axes` lives in; the only one of the data
@@ -338,7 +353,7 @@ def _common_shape(shapes: frozenset[Shape]) -> tuple[int | None, ...]:
 
 def _open_axes(variable: Variable, count: int) -> GeometryAxes:
     # Axes of `count` open sizes over the coordinates of `variable`.
-    return GeometryAxes(Geometry(variable=variable, shape=(None,) * count))
+    return GeometryAxes(PlaceholderGeometry(variable=variable, shape=(None,) * count))
 
 
 def _scattered(coordinates: tuple[Variable, ...]) -> GeometryAxes:
@@ -367,7 +382,7 @@ def _points_text(axes: GeometryAxes) -> str:
     sizes = _sizes_text(axes)
     if _is_placeholder(axes):
         return f"points ({sizes})"
-    return f"the points of {axes.geometry.name} ({sizes})"
+    return f"the points of {geometry_name(axes.geometry)} ({sizes})"
 
 
 def _sizes_text(axes: Axes) -> str:

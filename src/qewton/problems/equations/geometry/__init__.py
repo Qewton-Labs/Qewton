@@ -10,6 +10,7 @@ from qewton.problems.equations.geometry.declarations import Partition, Periodic
 from qewton.problems.equations.geometry.from_geometries import (
     boundary_parts,
     domain,
+    geometry_name,
     subdomains,
 )
 from qewton.problems.equations.geometry.sets import (
@@ -43,6 +44,7 @@ __all__ = [
     "check_set",
     "coordinates_text",
     "domain",
+    "geometry_name",
     "subdomains",
     "with_factors",
 ]

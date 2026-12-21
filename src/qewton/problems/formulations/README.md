@@ -69,8 +69,8 @@ A residual's inputs are named after their Variables, which is how
 - A new expression class: a subclass of `NodeLowering`.
 - A built-in entry is replaced by subclassing it.
 
-The tests check that every operator of `OPS` and every expression class has a
-lowering, compute each built-in against its closed form at known functions, and
-train a PINN on generated residuals.
+The tests, in `tests/test_problems/test_formulations`, check that every operator of
+`OPS` and every expression class has a lowering, compute each built-in against its
+closed form at known functions, and train a PINN on generated residuals.
 
 See [DECISIONS.md](DECISIONS.md) for design decisions.

@@ -1,6 +1,7 @@
 """Sets made from the geometries of `qewton.geometries`.
 
-`domain(geometry)` gives the set of a geometry, named like it; `boundary_parts(Omega)`
+`domain(geometry)` gives the set of a geometry, named like it (see `geometry_name`);
+`boundary_parts(Omega)`
 and `subdomains(Omega)` give the parts the markers of its mesh name, each carrying
 its marker id. A problem that uses such parts knows the partition they form (see
 `Partition.of_markers`).
@@ -18,12 +19,26 @@ from qewton.problems.equations.geometry.sets import (
 )
 
 
+def geometry_name(geometry: Geometry) -> str:
+    """The name of a geometry in sets and messages: the one given, else its class
+    name.
+
+    Args:
+        geometry: A geometry of `qewton.geometries`.
+
+    Returns:
+        str: The name.
+    """
+    return geometry.name or type(geometry).__name__
+
+
 def domain(geometry: Geometry, name: str | None = None) -> SetNode:
     """The set of a geometry.
 
     Args:
         geometry: A geometry of `qewton.geometries`, continuous or discrete.
-        name: The name of the domain; the geometry's name by default.
+        name: The name of the domain; by default that of the geometry (see
+            `geometry_name`).
 
     Returns:
         SetNode: A `Domain` carrying the geometry; for a product geometry the
@@ -42,7 +57,7 @@ def domain(geometry: Geometry, name: str | None = None) -> SetNode:
         return Product(tuple(domain(factor) for factor in geometry.factors))
     if not isinstance(geometry, Geometry):
         raise TypeError(f"Expected a geometry, got {type(geometry).__name__}.")
-    return Domain(name or geometry.name, geometry=geometry)
+    return Domain(name or geometry_name(geometry), geometry=geometry)
 
 
 def boundary_parts(of: Domain) -> tuple[Part, ...]:

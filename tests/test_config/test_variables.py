@@ -350,10 +350,10 @@ class TestStructure:
         assert x[0].quantity is x and x[1].quantity is x
         assert x.quantity is x
 
-    def test_the_first_product_is_a_parent_but_no_quantity(self):
+    def test_a_product_leaves_its_parts_unchanged(self):
         a, b = Variable("a", dim=1), Variable("b", dim=1)
-        ab = a * b
-        assert a.parent is ab
+        assert (a * b).children == [a, b]
+        assert a.parent is None
         assert a.quantity is a
 
 

@@ -265,13 +265,12 @@ class SampleAxes:
 
     @staticmethod
     def batch_axes_of(config: DataConfiguration | None) -> tuple[Axes, ...]:
-        """The BatchAxes `config` starts with, each as the axes that stands for it
-        and all merged into it; () without a configuration."""
+        """The BatchAxes `config` starts with; () without a configuration."""
         found = []
         for axes in config.axes if config is not None else ():
             if not isinstance(axes, BatchAxes):
                 break
-            found.append(axes.representative)
+            found.append(axes)
         return tuple(found)
 
     def __getitem__(self, coordinate: Variable) -> CoordinateAxes:

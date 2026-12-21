@@ -2,18 +2,25 @@
 the constraint a PINN trains on.
 
 The functions: u = x_1² x_2 and v = (x_1², x_1 x_2) on Omega in x, w = (y_2², y_3²,
-y_1²) in y, and q = t² x_1 in x and t.
+y_1²) in y, and q = t² x_1 in x and t. An evaluation computes them from the
+coordinates in the graph of the residual, as the models of a PINN do, so that its
+derivatives go through them.
 """
 
 # pylint: disable=invalid-name  # names mirror the notation: Omega, Gamma, I
 from __future__ import annotations
 
+import inspect
+from collections.abc import Callable, Mapping
+from typing import Any
+
 import torch
 
+from qewton.algorithms.building_blocks.array_operations import ConcatNode
 from qewton.config.variables import TimeVariable, Variable
 from qewton.constraints import PINNConstraint
+from qewton.graphs.control_nodes.graph_node import FromFunctionNode
 from qewton.problems.equations import Boundary, Domain, FunctionSymbol
-from qewton.problems.formulations import Residual
 
 x, y, t = Variable("x", dim=2), Variable("y", dim=3), TimeVariable()
 Omega, Space, I = (
@@ -53,8 +60,42 @@ def values() -> dict[str, torch.Tensor]:
     }
 
 
-def evaluate(residual: Residual, at: dict[str, torch.Tensor]) -> torch.Tensor:
+# A known function: the coordinates it depends on, and how a graph computes it from
+# them.
+Field = tuple[tuple[str, ...], Callable[..., Any]]
+
+FIELDS: dict[str, Field] = {
+    "u": (("x",), lambda x: x[..., 0:1] ** 2 * x[..., 1:2]),
+    "v": (("x",), lambda x: ConcatNode(-1)(x[..., 0:1] ** 2, x[..., 0:1] * x[..., 1:2])),
+    "w": (
+        ("y",),
+        lambda y: ConcatNode(-1, 3)(y[..., 1:2] ** 2, y[..., 2:3] ** 2, y[..., 0:1] ** 2),
+    ),
+    "q": (("x", "t"), lambda x, t: t**2 * x[..., 0:1]),
+}
+
+
+def evaluate(
+    residual: Callable, at: dict[str, torch.Tensor], fields: Mapping[str, Field] = FIELDS
+) -> torch.Tensor:
     """The residual at the points of `at`, through the residual node of
-    `PINNConstraint(residual)`."""
+    `PINNConstraint(residual)`: its functions computed by `fields` in the same graph,
+    its coordinates and normals taken from `at`."""
     node = PINNConstraint(residual).residual_node
-    return node(*(at[port.name] for port in node.input_ports)).detach()
+    names = [port.name for port in node.input_ports]
+    needed = [c for n in names if n in fields for c in fields[n][0]]
+    given = list(dict.fromkeys(needed + [n for n in names if n not in fields]))
+
+    def traced(*inputs):
+        known = dict(zip(given, inputs))
+        for name in names:
+            if name in fields:
+                coordinates, compute = fields[name]
+                known[name] = compute(*(known[c] for c in coordinates))
+        return node(*(known[n] for n in names))
+
+    parameter = inspect.Parameter.POSITIONAL_OR_KEYWORD
+    traced.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
+        [inspect.Parameter(n, parameter) for n in given]
+    )
+    return FromFunctionNode(traced)(*(at[n] for n in given)).detach()

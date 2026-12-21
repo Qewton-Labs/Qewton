@@ -148,7 +148,7 @@ class Feature(JsonSerializable):
         if isinstance(value, np.ndarray):
             raise FeatureError("A feature cannot hold an array; reduce it to a number.")
         if isinstance(value, np.generic):
-            return value.item()
+            return value.tolist()
         if isinstance(value, (set, frozenset, list, tuple)):
             return tuple(sorted({str(Feature.normalize(v)) for v in value}))
         return value

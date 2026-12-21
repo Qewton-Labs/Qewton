@@ -8,8 +8,8 @@ from qewton.config.axes import BatchAxes
 from qewton.config.variables import TimeVariable, Variable
 from qewton.geometries import GridGeometry
 from qewton.problems.equations import ArrayData, FunctionSymbol, Problem, domain
-from qewton.problems.equations.tests.catalog import I, Omega, poisson
 from qewton.problems.fingerprint import DataFeature, Fingerprint
+from ..test_equations.catalog import I, Omega, poisson
 
 s, x = Variable("s", dim=1), Variable("x", dim=2)
 t = TimeVariable()

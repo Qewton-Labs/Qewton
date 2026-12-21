@@ -143,11 +143,11 @@ Each extension is a new class; nothing else changes.
 - The measures read only array data; data given as expressions or parameter
   domains is described by the data features alone.
 - The weights of the built-in approaches are set by hand, from the Poisson
-  examples and the catalog of `qewton.problems.equations`; they are not fitted.
+  examples and the catalog of the equations tests; they are not fitted.
 - Configs, resources and a knowledge base of approaches are not part of the
   package yet.
 
-The tests run every case of the catalog of `qewton.problems.equations` through the
-extractors and `recommend`.
+The tests, in `tests/test_problems/test_fingerprint`, run every case of the catalog
+of the equations tests through the extractors and `recommend`.
 
 See [DECISIONS.md](DECISIONS.md) for design decisions.

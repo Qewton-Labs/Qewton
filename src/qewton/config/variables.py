@@ -26,6 +26,24 @@ class Variable(Serializable):
         children: The parts of a composite, in order.
         parent: The composite this Variable is a part of.
 
+    Attributes:
+        name (str or None): The name; None only for :meth:`empty`.
+        dim (int, tuple of int or None): The number of components, or the
+            shape of a value with several axes.
+        children (list of Variable): Its own components, or the variables it is
+            composed of.
+        parent (Variable or None): The variable it is a component of, or the
+            composite given at construction; a product leaves it unchanged.
+        is_composite (bool): Whether it is composed of other variables, as x * t
+            is; its own components do not make it composite.
+        quantities (list of Variable): The distinct quantities it bundles, in
+            order: [u, p] for u * p, [x] for x and [x_1] for its component x_1.
+        quantity (Variable): The quantity it is part of: x for its component
+            x_1, else itself.
+        value_shape (tuple of int or None): The shape of one value: () for dim
+            1, (n,) for dim n, the dim for a tuple; None for an unknown dim.
+            Unlike `shape`, a scalar has no axis.
+
     Raises:
         ValueError: If the name is empty, or dims and children disagree.
     """

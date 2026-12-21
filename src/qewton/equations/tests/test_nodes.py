@@ -74,7 +74,7 @@ class TestInputs:
 
     def test_zero_dimensional_variable_is_not_a_constant(self):
         with pytest.raises(ValueError):
-            FunctionSymbol(Variable("nu"), Variable(dim=0))
+            FunctionSymbol(Variable("nu"), Variable("c", dim=0))
 
     def test_inputs_must_be_coordinates(self):
         with pytest.raises(ValueError):

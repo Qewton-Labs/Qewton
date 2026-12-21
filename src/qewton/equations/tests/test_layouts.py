@@ -32,7 +32,7 @@ from qewton.equations import (
 )
 from qewton.equations.diagnostics import Severity
 from qewton.equations.model import CoordinateAxes, GridSpacing
-from qewton.geometries.base import Geometry, Structure
+from qewton.geometries.base import PlaceholderGeometry, Structure
 from qewton.geometries.continuous.domains_1d.interval import Interval
 from qewton.geometries.discrete.grid_geometry import GridGeometry
 from qewton.geometries.discrete.point_cloud import PointCloud
@@ -320,7 +320,7 @@ class TestConfiguration:
                     np.zeros((3, 10, 6)),
                     BatchAxes(None),
                     GeometryAxes(Interval(t, 0, 1), shape=(10,)),
-                    GeometryAxes(Geometry(x), shape=(None,)),
+                    GeometryAxes(PlaceholderGeometry(x), shape=(None,)),
                 )
             },
         )
@@ -334,7 +334,7 @@ class TestConfiguration:
         config = DataConfiguration(
             BatchAxes(None),
             GeometryAxes(times(10)),
-            GeometryAxes(Geometry(x), shape=(None,)),
+            GeometryAxes(PlaceholderGeometry(x), shape=(None,)),
         )
         found = layout(
             heat,
@@ -437,7 +437,7 @@ class TestConfiguration:
                 (
                     BatchAxes(None),
                     GeometryAxes(times(10)),
-                    GeometryAxes(Geometry(x), shape=(1, 7, 1)),
+                    GeometryAxes(PlaceholderGeometry(x), shape=(1, 7, 1)),
                 ),
                 "2 axes for a grid or one for a list of points",
             ),

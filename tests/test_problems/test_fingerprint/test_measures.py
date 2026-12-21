@@ -12,7 +12,6 @@ from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import TimeVariable, Variable
 from qewton.geometries import GridGeometry, PointCloud
 from qewton.problems.equations import ArrayData, FunctionSymbol, Problem, domain
-from qewton.problems.equations.tests.catalog import scalar
 from qewton.problems.fingerprint import (
     DataFeature,
     FeatureError,
@@ -32,7 +31,8 @@ from qewton.problems.fingerprint import (
     SampledValues,
     ValueFeature,
 )
-from qewton.problems.fingerprint.tests.arrays import configured, learned, paired, stored
+from ..test_equations.catalog import scalar
+from .arrays import configured, learned, paired, stored
 
 x, s = Variable("x", dim=2), Variable("s", dim=1)
 f, u = scalar("f", s), scalar("u", s)

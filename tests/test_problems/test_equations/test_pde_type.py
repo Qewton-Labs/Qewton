@@ -21,7 +21,7 @@ from qewton.problems.equations import (
     grad,
     lap,
 )
-from qewton.problems.equations.tests.test_analysis import (
+from .test_analysis import (
     I,
     Omega,
     g,

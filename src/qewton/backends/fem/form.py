@@ -3,7 +3,7 @@ from typing import Any
 from qewton.backends.base import Backend, TensorType
 
 
-class FormBackend(Backend[TensorType]):
+class FormBackend(Backend[TensorType], protocol=True):
     """A Backend that implements all operations to build a weak formulation."""
 
     # region Math operations

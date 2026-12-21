@@ -40,7 +40,7 @@ from qewton.problems.equations import (
 )
 from qewton.problems.equations import expressions
 from qewton.problems.formulations import NodeLowering, OperatorLowering, Residual
-from qewton.problems.formulations.tests.fields import (
+from .fields import (
     NORMAL,
     Gamma,
     I,

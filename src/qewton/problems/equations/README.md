@@ -172,7 +172,7 @@ Each extension is a new class; nothing else changes.
   catalog).
 - One geometry for all instances; random fields are not parameters yet.
 
-`tests/catalog.py` holds complete tasks of common kinds with what their analyses
-find.
+The tests are in `tests/test_problems/test_equations`; its `catalog.py` holds
+complete tasks of common kinds with what their analyses find.
 
 See [DECISIONS.md](DECISIONS.md) for design decisions.

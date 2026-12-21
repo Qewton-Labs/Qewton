@@ -33,7 +33,7 @@ from qewton.equations import (
     learn,
 )
 from qewton.equations.diagnostics import Severity
-from qewton.geometries.base import Geometry, Structure
+from qewton.geometries.base import PlaceholderGeometry, Structure
 from qewton.geometries.discrete.grid_geometry import GridGeometry
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
@@ -550,7 +550,7 @@ class TestGeometries:
         a, u = (FunctionSymbol(Variable(n, dim=1), x) for n in ("a", "u"))
         nu = FunctionSymbol(Variable("nu", dim=1), None)
         Ba, Bnu = BatchAxes(None), BatchAxes(None)
-        anywhere = GeometryAxes(Geometry(x), shape=(None,))
+        anywhere = GeometryAxes(PlaceholderGeometry(x), shape=(None,))
         task = learn(
             inputs={
                 a: configured(random(3, 10), Ba, anywhere),
@@ -659,7 +659,7 @@ class TestKindsOfData:
             )
 
     def test_samples_of_different_sizes(self):
-        anywhere = GeometryAxes(Geometry(x), shape=(None,))
+        anywhere = GeometryAxes(PlaceholderGeometry(x), shape=(None,))
         Ba, Bf = BatchAxes(None), BatchAxes(None)
         task = learn(
             inputs={
@@ -678,7 +678,7 @@ class TestKindsOfData:
         assert found.where() == "10 to 14 points"
 
     def test_samples_of_different_sizes_start_with_the_same_batch_lengths(self):
-        anywhere = GeometryAxes(Geometry(x), shape=(None,))
+        anywhere = GeometryAxes(PlaceholderGeometry(x), shape=(None,))
         Ba, Bf = BatchAxes(None), BatchAxes(None)
         with pytest.raises(TaskError, match="different batch lengths"):
             learn(

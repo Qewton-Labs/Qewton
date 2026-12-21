@@ -16,7 +16,6 @@ from qewton.geometries import (
     ProductDiscreteGeometry,
 )
 from qewton.problems.equations import domain
-from qewton.problems.equations.tests.catalog import scalar
 from qewton.problems.fingerprint import (
     CorrelationFeature,
     CorrelationLength,
@@ -32,7 +31,8 @@ from qewton.problems.fingerprint import (
     MeasurementFeature,
     Regularity,
 )
-from qewton.problems.fingerprint.tests.arrays import configured, learned, paired, stored
+from ..test_equations.catalog import scalar
+from .arrays import configured, learned, paired, stored
 
 s, x = Variable("s", dim=1), Variable("x", dim=2)
 t = TimeVariable()

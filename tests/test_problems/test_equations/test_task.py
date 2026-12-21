@@ -22,7 +22,7 @@ from qewton.problems.equations import (
     lap,
     sin,
 )
-from qewton.problems.equations.tests.meshes import unit_square
+from .meshes import unit_square
 
 x = Variable("x", dim=2)
 t = TimeVariable()

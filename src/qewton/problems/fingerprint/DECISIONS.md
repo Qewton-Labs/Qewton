@@ -110,7 +110,7 @@ with outputs observed as fields. A PINN prefers a single problem
 (`BatchKind.SINGLE`); finite elements prefer varying inputs that enter no term
 with an unknown (`BatchMode`), so one factorization serves every instance. FNO
 excludes meshes as well as point clouds, as it needs grids. The weights are set by
-hand, checked on the Poisson examples and the catalog of `qewton.problems.equations`.
+hand, checked on the Poisson examples and the catalog of the equations tests.
 
 ## Examples
 

@@ -48,7 +48,7 @@ class SolveResult:
     info: dict[str, Any] = field(default_factory=dict)  # backend-specific extras
 
 
-class SolveBackend(Backend[TensorType]):
+class SolveBackend(Backend[TensorType], protocol=True):
     """A Backend that solves the discrete systems arising from weak formulations.
 
     The backend itself is stateless. Solver state (assembled matrices,

@@ -5,7 +5,7 @@ from pathlib import Path
 from qewton.backends.base import Backend, TensorType
 
 
-class MeshBackend(Backend[TensorType]):
+class MeshBackend(Backend[TensorType], protocol=True):
     """A Backend that implements mesh-related operations for the finite element method."""
 
     # region Mesh creation and refinement

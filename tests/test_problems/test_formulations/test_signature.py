@@ -9,7 +9,7 @@ from qewton.algorithms import FCN
 from qewton.config.variables import Variable
 from qewton.problems.equations import FunctionSymbol
 from qewton.problems.formulations import Signature
-from qewton.problems.formulations.tests.fields import q, t, u, x
+from .fields import q, t, u, x
 
 
 def fcn(inputs: Variable, output: Variable) -> FCN:

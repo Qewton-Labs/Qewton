@@ -1,6 +1,3 @@
-import logging
-from collections.abc import Iterable
-
 from .base import Backend, TensorType, DeepLearningBackend, ComputingBackend
 from .numpy.base import NumPyBackend
 from .precision import Float32Precision
@@ -10,6 +7,7 @@ from .selection import (
     backend_of,
     backend_named,
     backend_or_in_use,
+    common_backend,
     cpu_threads,
     deterministic,
     float32_precision,
@@ -30,8 +28,6 @@ from .fem.mesh import MeshBackend
 from .fem.function_space import FunctionSpaceBackend, FunctionSpaceType
 from .fem.solve import SolveBackend
 from .fem.form import FormBackend
-
-_LOG = logging.getLogger(__name__)
 
 # internal hierarchy: if torch exists, we set it as the default backend,
 # otherwise if tensorflow exists, we set it as the default backend.
@@ -59,3 +55,16 @@ if not _backend_found:
     DEFAULT_DL_BACKEND = DeepLearningBackend
 
 set_backend(DEFAULT_DL_BACKEND)
+
+# Optional FEM backends are imported on first use, so that importing
+# qewton.backends needs none of their dependencies; a missing one raises an
+# ImportError with an install hint when the backend is used.
+_LAZY_BACKENDS = {"TensorMeshBackend": "qewton.backends.fem.tensormesh"}
+
+
+def __getattr__(name: str):
+    if name in _LAZY_BACKENDS:
+        import importlib  # pylint: disable=import-outside-toplevel
+
+        return getattr(importlib.import_module(_LAZY_BACKENDS[name]), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

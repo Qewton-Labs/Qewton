@@ -111,7 +111,7 @@ class Samples(ABC):
         samples = cls(source, backend, *args)
         if len(samples) == 0:
             raise ValueError("No samples given.")
-        sample = samples.numpy(0)
+        sample = samples.array(0)
         if not (np.issubdtype(sample.dtype, np.number) or sample.dtype == bool):
             raise TypeError(f"Samples must be numbers, got dtype {sample.dtype}.")
         return samples
@@ -142,7 +142,7 @@ class Samples(ABC):
         """Sample `index`, as a tensor of the backend."""
         return self.source[index]
 
-    def numpy(self, index: int) -> np.ndarray:
+    def array(self, index: int) -> np.ndarray:
         """Sample `index` as a numpy array, converted by the backend of the sample
         (a lazy dataset may give numpy arrays whatever the declared backend)."""
         sample = self[index]
@@ -163,7 +163,7 @@ class Samples(ABC):
     @cached_property
     def probe(self) -> dict[int, np.ndarray]:
         """The probed samples, each read once."""
-        return {i: self.numpy(i) for i in self.probed}
+        return {i: self.array(i) for i in self.probed}
 
     @cached_property
     def shapes(self) -> frozenset[Shape]:
@@ -188,7 +188,7 @@ class Samples(ABC):
             return None
         if measured is not None:
             return measured
-        read = list(self.probe.values()) or [self.numpy(0)]
+        read = list(self.probe.values()) or [self.array(0)]
         return round(sum(s.nbytes for s in read) / len(read) * len(self))
 
     def batch_shape(self, stored: int) -> Shape:
@@ -223,7 +223,7 @@ class Samples(ABC):
         """Up to `count` samples drawn without replacement (see `indices`), as numpy
         arrays, with their indices."""
         indices = self.indices(count, seed)
-        return indices, [self.numpy(i) for i in indices]
+        return indices, [self.array(i) for i in indices]
 
     def tensor(
         self,

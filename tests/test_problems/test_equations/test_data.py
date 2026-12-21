@@ -26,7 +26,7 @@ from qewton.problems.equations import (
     domain,
     sin,
 )
-from qewton.problems.equations.tests.meshes import unit_square
+from .meshes import unit_square
 
 x = Variable("x", dim=2)
 y = Variable("y", dim=2)
@@ -239,9 +239,10 @@ class TestLayout:
     def test_the_given_axes_stay_unchanged(self):
         B = BatchAxes(None)
         config = DataConfiguration(B, GeometryAxes(mesh), FeatureAxes(f.variable))
+        declared = [dim.size for axes in config.axes for dim in axes.shape]
         layout(f, np.zeros((5, 4, 1)), config=config, on=Omega)
         assert B.shape[0].size is None
-        assert all(dim.merged_into is None for axes in config.axes for dim in axes.shape)
+        assert [dim.size for axes in config.axes for dim in axes.shape] == declared
 
 
 class TestData:

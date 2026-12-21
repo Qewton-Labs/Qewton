@@ -16,7 +16,6 @@ from qewton.config.devices import Device, cpu
 from qewton.config.saving.saving import Serializable
 from qewton.backends.base import ComputingBackend, TensorType
 from qewton.backends.selection import backend_or_in_use
-from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.geometries.markers import Marker
 
 
@@ -61,15 +60,14 @@ class Geometry(Serializable, Generic[TensorType]):
         shape: The discrete shape of the geometry. Entries may be ``None`` and
             ``...`` means the shape is unknown.
         backend: The backend used for computations.
-        name: The name of the geometry, e.g. "Omega", which the sets of the
-            equations built from it take; defaults to the class name.
+        name: The name of the geometry, e.g. "Omega"; None for none.
 
     Attributes:
-        name (str or None): A name given to the geometry, e.g. a TeX formula
-            such as ``\\Gamma`` or ``\\partial\\Omega``; None until set.
-            Not set by the library itself, a boundary starts without one.
+        name (str or None): A name given to the geometry (see :meth:`named`),
+            e.g. "Omega" or a TeX formula such as ``\\Gamma`` or
+            ``\\partial\\Omega``; None until set. Not set by the library
+            itself, a boundary starts without one.
         variable (Variable): The variable that belongs to this geometry.
-        name (str): The name of the geometry; see :meth:`named`.
         dim (int or None): The dimension, taken from `variable` if it is not
             empty, otherwise the `dim` passed at construction or set by
             unification.
@@ -102,11 +100,8 @@ class Geometry(Serializable, Generic[TensorType]):
         backend: type[ComputingBackend[TensorType]] | None = None,
         name: str | None = None,
     ):
-        self._name: str | None = None
-        if name is not None:
-            self.name = name
+        self.name = name
         self.variable = variable if variable is not None else Variable.empty()
-        self.name: str | None = None
         self._dim = dim
         # a tuple, also where the shape of a tensor is an object of its
         # library (TensorFlow's TensorShape)
@@ -131,15 +126,17 @@ class Geometry(Serializable, Generic[TensorType]):
         ]
 
     @property
-    def name(self) -> str:
-        """The name of the geometry: the one given, else the class name."""
+    def name(self) -> str | None:
+        """The name given to the geometry, None until set."""
         # Geometries saved before names existed have no _name.
-        return getattr(self, "_name", None) or type(self).__name__
+        return getattr(self, "_name", None)
 
     @name.setter
-    def name(self, name: str) -> None:
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"A geometry name must be a non-empty string, got {name!r}.")
+    def name(self, name: str | None) -> None:
+        if name is not None and (not isinstance(name, str) or not name):
+            raise ValueError(
+                f"A geometry name must be a non-empty string or None, got {name!r}."
+            )
         self._name = name
 
     def named(self, name: str) -> Geometry:

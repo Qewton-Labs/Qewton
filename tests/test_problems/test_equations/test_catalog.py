@@ -8,7 +8,7 @@ from qewton.problems.equations import (
     PdeTypeAnalysis,
     TaskKindAnalysis,
 )
-from qewton.problems.equations.tests.catalog import CASES, Case, cases
+from .catalog import CASES, Case, cases
 
 
 @pytest.mark.parametrize("case", cases("report"))

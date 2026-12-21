@@ -489,7 +489,11 @@ def _backend_of(sample: Any) -> type[ComputingBackend]:
 
 def _tensor(data: DataLayout, sample: Any, backend: type[ComputingBackend]) -> Any:
     # A sample as a tensor of (*points, components): its axes of positions in the
-    # order of `data.geometry_axes`, then its components on one axis.
+    # order of `data.geometry_axes`, then its components on one axis. A sample of
+    # another backend reaches `backend` as numpy, converted by its own backend.
+    source = _backend_of(sample)
+    if source is not backend:
+        sample = source.to_numpy(sample)
     tensor = backend.build_tensor(sample, Float64)
     dims, start = [], 0
     for axes in data.layout.configuration.axes:

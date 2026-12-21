@@ -220,7 +220,8 @@ problems/formulations/
     builtin.py       the built-in lowerings
     residual.py      Residual
     formulation.py   PointwiseFormulation
-  tests/
+
+tests/test_problems/test_formulations/
 ```
 
 ## Steps

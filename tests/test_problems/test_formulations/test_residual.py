@@ -30,9 +30,9 @@ from qewton.problems.equations import (
     lap,
     sin,
 )
-from qewton.problems.equations.tests.catalog import CASES
 from qewton.problems.formulations import Residual
-from qewton.problems.formulations.tests.fields import (
+from ..test_equations.catalog import CASES
+from .fields import (
     Gamma,
     Omega,
     evaluate,
@@ -158,11 +158,10 @@ class TestPinn:
             return u.laplacian(x) + 4 * math.pi**2 * u
 
         formulated = Residual(Eq(lap(u, x) + 4 * math.pi**2 * u, 0, on=Omega))
-        points = torch.rand(16, 2).requires_grad_()
-        model = self.model()
-        at = {"x": points, "u": model(points)}
+        at = {"x": torch.rand(16, 2).requires_grad_()}
+        fields = {"u": (("x",), self.model())}
         torch.testing.assert_close(
-            evaluate(formulated, at), evaluate(by_hand, at)  # type: ignore[arg-type]
+            evaluate(formulated, at, fields), evaluate(by_hand, at, fields)
         )
 
     def test_trains_in_pipelines_with_samplers_and_normals(self):

@@ -3,6 +3,7 @@ import math
 import os
 from typing import Any
 
+from qewton.backends import resolve_backend
 from qewton.config.saving.callables import save
 from qewton.constraints.base import Constraint, ConstraintObjective
 from qewton.graphs.nodes import Node
@@ -142,8 +143,6 @@ class SaveBestModelCallback(Callback):
 
 
 def _to_float(loss: Any) -> float:
-    if hasattr(loss, "detach"):
-        loss = loss.detach().cpu()
-    if hasattr(loss, "item"):
-        return float(loss.item())
-    return float(loss)
+    if isinstance(loss, (int, float)):
+        return float(loss)
+    return float(resolve_backend(loss).to_numpy(loss))

@@ -17,7 +17,7 @@ from qewton.equations.geometry import (
     domain,
     with_factors,
 )
-from qewton.geometries.base import Geometry
+from qewton.geometries.base import PlaceholderGeometry
 from qewton.geometries.continuous.domains_1d.interval import Interval as IntervalGeometry
 from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
 
@@ -184,7 +184,7 @@ class TestDomainOfAGeometry:
             domain("Omega")  # type: ignore[arg-type]
 
     def test_any_geometry_with_a_coordinate_is_accepted(self):
-        assert domain(Geometry(variable=x), "Omega") == Omega
+        assert domain(PlaceholderGeometry(variable=x), "Omega") == Omega
 
 
 class TestProductSyntax:

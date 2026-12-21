@@ -47,7 +47,7 @@ from qewton.problems.equations import (
     lap,
     subdomains,
 )
-from qewton.problems.equations.tests.meshes import unit_square
+from .meshes import unit_square
 
 x, s = Variable("x", dim=2), Variable("s", dim=1)
 t = TimeVariable()

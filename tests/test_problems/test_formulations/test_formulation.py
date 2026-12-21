@@ -11,9 +11,9 @@ import torch
 
 from qewton.config.variables import Variable
 from qewton.problems.equations import Coord, Eq, FunctionSymbol, Problem, lap, sin
-from qewton.problems.equations.tests.catalog import CASES
 from qewton.problems.formulations import PointwiseFormulation, Signature
-from qewton.problems.formulations.tests.fields import Gamma, Omega, evaluate, u, values, x
+from ..test_equations.catalog import CASES
+from .fields import Gamma, Omega, evaluate, u, values, x
 
 f = FunctionSymbol(Variable("f", dim=1), x)
 a = FunctionSymbol(Variable("a", dim=1), None)

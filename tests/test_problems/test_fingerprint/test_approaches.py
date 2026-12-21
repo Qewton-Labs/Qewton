@@ -13,14 +13,6 @@ from qewton.problems.equations import (
     FunctionSymbol,
     PdeType,
 )
-from qewton.problems.equations.tests.catalog import (
-    CASES,
-    data_only,
-    drawn_coefficient,
-    heat,
-    poisson,
-)
-from qewton.problems.fingerprint.tests.arrays import paired
 from qewton.problems.fingerprint import (
     AllOf,
     AnyOf,
@@ -57,6 +49,14 @@ from qewton.problems.fingerprint import (
     When,
     recommend,
 )
+from ..test_equations.catalog import (
+    CASES,
+    data_only,
+    drawn_coefficient,
+    heat,
+    poisson,
+)
+from .arrays import paired
 
 s = Variable("s", dim=1)
 f = FunctionSymbol(Variable("f", dim=1), s)

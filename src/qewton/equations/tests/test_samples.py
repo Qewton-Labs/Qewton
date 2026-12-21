@@ -41,7 +41,7 @@ class TestTensors:
         samples = Samples.of(data)
         assert samples.backend is TorchBackend
         assert isinstance(samples[0], torch.Tensor)
-        assert isinstance(samples.numpy(0), np.ndarray)
+        assert isinstance(samples.array(0), np.ndarray)
         assert samples.nbytes == 5 * 8 * 2 * 4
 
     def test_a_memory_map_is_read_on_access(self, tmp_path):
@@ -63,7 +63,7 @@ class TestLists:
     def test_a_list_of_numbers_is_one_array(self):
         samples = Samples.of([0.1, 0.2, 0.3])
         assert isinstance(samples, StackedSamples) and samples.shapes == {()}
-        assert samples.numpy(1) == 0.2
+        assert samples.array(1) == 0.2
 
     def test_lists_of_torch_tensors(self):
         samples = Samples.of((torch.zeros(3), torch.zeros(4)))
@@ -91,7 +91,7 @@ class TestLazySequences:
             paths.append(tmp_path / f"{i}.npy")
         samples = Samples.from_files(paths)
         assert len(samples) == 3 and samples.shapes == {(5, 2)}
-        assert samples.numpy(2)[0, 0] == 2.0 and not samples.in_memory
+        assert samples.array(2)[0, 0] == 2.0 and not samples.in_memory
 
     def test_files_saved_by_another_backend(self, tmp_path):
         torch.save(torch.ones(4), tmp_path / "0.pt")

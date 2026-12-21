@@ -9,7 +9,7 @@ import torch
 
 from qewton.config.axes import BatchAxes, GeometryAxes
 from qewton.config.variables import TimeVariable, Variable
-from qewton.geometries import Geometry, GridGeometry, Interval, PointCloud
+from qewton.geometries import GridGeometry, Interval, PlaceholderGeometry, PointCloud
 from qewton.problems.equations import (
     ArrayData,
     Boundary,
@@ -24,7 +24,6 @@ from qewton.problems.equations import (
     grad,
     lap,
 )
-from qewton.problems.equations.tests.catalog import scalar
 from qewton.problems.fingerprint import (
     DataFeature,
     Fingerprint,
@@ -34,7 +33,8 @@ from qewton.problems.fingerprint import (
     MeasurementFeature,
     SampledValues,
 )
-from qewton.problems.fingerprint.tests.arrays import configured, learned
+from ..test_equations.catalog import scalar
+from .arrays import configured, learned
 
 x, s = Variable("x", dim=2), Variable("s", dim=1)
 t = TimeVariable()
@@ -215,7 +215,7 @@ class TestMeasures:
         w_values = [
             np.stack([sample * k for k in (1.0, 2.0, 3.0)]) for sample in g_values
         ]
-        anywhere = GeometryAxes(Geometry(x), shape=(None,))
+        anywhere = GeometryAxes(PlaceholderGeometry(x), shape=(None,))
         Bg, Bnu = BatchAxes(None), BatchAxes(None)
         task = learned(
             {

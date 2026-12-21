@@ -52,7 +52,7 @@ class Calculator:
 
     def identity(self, size: int, like: Any) -> Any:
         """The identity matrix of `size` on the device of `like`."""
-        eye = self.math.eye(size, dtype=self.backend.dtypes[Float64])
+        eye = self.math.eye(size, dtype=Float64)
         return self.backend.move_to_same_device(eye, like)
 
     def take(self, x: Any, rows: np.ndarray) -> Any:

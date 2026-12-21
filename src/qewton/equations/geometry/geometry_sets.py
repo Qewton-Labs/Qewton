@@ -24,7 +24,7 @@ from qewton.geometries import Geometry, ProductGeometry
 
 
 def domain(geometry: Geometry, name: str | None = None) -> SetNode:
-    """The set of a geometry, named `name` or else like the geometry.
+    """The set of a geometry, named `name`, else like the geometry, else like its class.
 
     A product geometry gives the product of the domains of its factors, each named
     like its factor; it takes no name of its own.
@@ -38,7 +38,7 @@ def domain(geometry: Geometry, name: str | None = None) -> SetNode:
         return Product(tuple(domain(factor) for factor in geometry.factors))
     if not isinstance(geometry, Geometry):
         raise TypeError(f"Expected a geometry, got {type(geometry).__name__}.")
-    return Domain(name or geometry.name, geometry=geometry)
+    return Domain(name or geometry.name or type(geometry).__name__, geometry=geometry)
 
 
 def _meshed(of: SetNode) -> Domain:

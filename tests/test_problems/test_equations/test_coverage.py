@@ -36,7 +36,7 @@ from qewton.problems.equations import (
     lap,
     sin,
 )
-from qewton.problems.equations.tests.test_analysis import (
+from .test_analysis import (
     Gamma_D,
     I,
     T,

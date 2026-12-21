@@ -24,7 +24,7 @@ from qewton.problems.equations import (
     subdomains,
     with_factors,
 )
-from qewton.problems.equations.tests.meshes import unit_square
+from .meshes import unit_square
 
 x = Variable("x", dim=2)
 y = Variable("y", dim=1)

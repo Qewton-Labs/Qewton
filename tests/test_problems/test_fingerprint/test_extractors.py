@@ -4,7 +4,6 @@
 # pylint: disable=missing-function-docstring
 import pytest
 
-from qewton.problems.equations.tests.catalog import CASES, Case, cases
 from qewton.problems.fingerprint import (
     DataFeatures,
     EquationFeature,
@@ -16,6 +15,7 @@ from qewton.problems.fingerprint import (
     TaskFeature,
     TaskFeatures,
 )
+from ..test_equations.catalog import CASES, Case, cases
 
 FINGERPRINTS = {case.name: Fingerprint.of(case.build()) for case in CASES}
 

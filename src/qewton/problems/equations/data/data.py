@@ -25,7 +25,7 @@ from qewton.problems.equations.data.instances import Instances
 from qewton.problems.equations.data.layout import Layout
 from qewton.problems.equations.data.samples import Samples, StackedSamples
 from qewton.problems.equations.expressions import FunctionSymbol, as_expr
-from qewton.problems.equations.geometry import check_set, coordinates_text
+from qewton.problems.equations.geometry import check_set, coordinates_text, geometry_name
 
 
 class Data(ABC):
@@ -306,20 +306,22 @@ class DomainData(Data):
     def check(self, function: FunctionSymbol, instances: Instances) -> None:
         if function.inputs is not None:
             raise ValueError(
-                f"Values drawn from {self.domain.name} are constant, but {function} "
-                f"depends on {function.inputs.name}; give ArrayData or ExpressionData."
+                f"Values drawn from {geometry_name(self.domain)} are constant, but "
+                f"{function} depends on {function.inputs.name}; give ArrayData or "
+                "ExpressionData."
             )
         if self.domain.variable != function.variable:
             raise ValueError(
-                f"{self.domain.name} is a domain of {self.domain.variable.name}, not of "
-                f"the output {function.variable.name} of {function}; build it over "
-                "the Variable of the function."
+                f"{geometry_name(self.domain)} is a domain of "
+                f"{self.domain.variable.name}, not of the output "
+                f"{function.variable.name} of {function}; build it over the Variable "
+                "of the function."
             )
         for axes in self.batch:
             instances.bound(axes)
 
     def __str__(self) -> str:
-        return f"drawn from {self.domain.name}"
+        return f"drawn from {geometry_name(self.domain)}"
 
 
 Data.plain_kinds = (ArrayData, ExpressionData)
