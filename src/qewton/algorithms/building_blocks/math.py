@@ -545,8 +545,9 @@ class SVD(Node[TensorType]):
 
 
 class Dot(Node[TensorType]):
-    """Dot product node that computes the inner product of two vectors.
-    Has two input ports and one output port.
+    """Dot product node: the dot product of two vectors at each point, the sum of
+    their products along the feature axis, kept as one feature. The other axes
+    broadcast. Has two input ports and one output port.
     """
 
     dim_1 = AxesDim(None)
@@ -556,7 +557,7 @@ class Dot(Node[TensorType]):
         x: Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(dim_1,)))],
         y: Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(dim_1,)))],
     ) -> Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(1,)))]:
-        return self.backend.math.inner(x, y)
+        return self.backend.math.sum(x * y, axis=-1, keepdims=True)
 
     def relate(self, x: DC, y: DC) -> DC:
         return x.drop(-1).broadcast(y.drop(-1)).unsqueeze(-1)

@@ -2,7 +2,7 @@
 
 Scope: PDE problems as a typed, immutable graph; their analysis (signatures,
 structure, classification); and their compilation to weak forms. Which method fits a
-task is decided by `qewton.fingerprint` from the results of the analysis. The
+task is decided by `qewton.problems.fingerprint` from the results of the analysis. The
 coupling to FEM backends and the computation graph is planned in
 [backend_coupling_plan.md](backend_coupling_plan.md); open redesigns are in
 [redesign_candidates.md](redesign_candidates.md).
@@ -269,7 +269,7 @@ are given. A `TrainingMode` per unknown (physics informed, data driven, hybrid).
 | M3 | structure: orders, split, linearity, batch placement, coupling, batch axes | done |
 | M4 | classification | done |
 | M5 | batched reporting | done |
-| M6 | method choice with reasons | moved to `qewton.fingerprint` |
+| M6 | method choice with reasons | moved to `qewton.problems.fingerprint` |
 | M7 | parametrized domains (reference maps, pull-back) | open |
 | M8 | weak form | done |
 | M9 | export to FEM backends | open, see backend_coupling_plan.md |

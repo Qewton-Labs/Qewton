@@ -10,7 +10,8 @@ result. The passes are plain functions, grouped by what they find out:
 - `training.py`: how each unknown can be learned;
 - `problem_overview.py`: what a problem holds, before any task.
 
-Which methods fit a task is decided by `qewton.fingerprint` from these results.
+Which methods fit a task is decided by `qewton.problems.fingerprint`, on the tasks
+of `qewton.problems.equations`.
 """
 
 # Each subpackage lists its public names in its own __all__.
