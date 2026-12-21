@@ -125,6 +125,8 @@ class Graph(Serializable):
     _inner_runs = Transient(frozenset())
     _kept = Transient(None)
     _compiled = Transient(False)
+    #: What the last run divided across the ranks (None on one rank).
+    _run_splits = Transient(None)
     # Where it runs (`to`): environment of a run.
     _placement = Transient(None)
     _splits = Transient(factory=dict)
@@ -196,13 +198,14 @@ class Graph(Serializable):
         """The values of the last run, by place (see :meth:`remember`)."""
         return self._values
 
-    def remember(self, values: dict) -> None:
+    def remember(self, values: dict, splits: Splits | None = None) -> None:
         """Keep `values` (by place) as those of the last run, e.g. of a run
-        whose steps ran elsewhere; :meth:`value_of` gives None for the
-        others and for values of a function being traced
-        (`ComputingBackend.is_traced`), which are not kept."""
+        whose steps ran elsewhere, which divided `splits` across the ranks;
+        :meth:`value_of` gives None for the others and for values of a
+        function being traced (`ComputingBackend.is_traced`), which are not
+        kept."""
         self._values = {place: value for place, value in values.items() if not _is_traced(value)}
-        self._kept, self._compiled = None, False
+        self._kept, self._compiled, self._run_splits = None, False, splits
 
     def _invalidate(self) -> None:
         self._plan = None
@@ -316,6 +319,10 @@ class Graph(Serializable):
                 the node occurs at several places of this graph, e.g. a node
                 whose weights are shared by two copies (:meth:`Node.copy`).
 
+        After a run over several ranks (see :meth:`to`), a value holding a
+        rank's part of the samples is gathered from every rank, whole, on
+        every rank: every rank asks for it (a collective).
+
         Returns:
             Any: The value; None if it was not computed in the last run.
 
@@ -343,7 +350,13 @@ class Graph(Serializable):
                     f"The value of {port.name} of {port.node.name} was not kept by the last "
                     "compiled run; pass the port in `keep` of `run`, or run without compiling."
                 )
-        return value_at(self._values, place)
+        value = value_at(self._values, place)
+        splits = self._run_splits
+        if splits is None or value is None:
+            return value
+        path, source = place
+        axis = splits.axis_of((path, source.node), source)
+        return value if axis is None else source.node.backend.parallel.all_gather(value, axis)
 
     def place_of(self, port: Port, within=None) -> tuple:
         """The place whose value `port` has (see :meth:`value_of`): `(path, port)` of
@@ -1212,6 +1225,7 @@ class Graph(Serializable):
         )
         self._kept = None if owners is not None else kept
         self._compiled = compiled
+        self._run_splits = splits
         if constant:
             self._values = {place: _constant(value) for place, value in self._values.items()}
         plan.assign_states(self._values)

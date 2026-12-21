@@ -6,6 +6,7 @@ from math import prod
 from typing import Any, NamedTuple
 
 from qewton.backends.base import Backend, TensorType
+from qewton.backends.profile import Component, Scope
 
 
 class Compilation(Enum):
@@ -87,7 +88,8 @@ class StepFunction(ABC):
         math = backend.math
         shapes = [math.shape(gradient) for gradient in gradients]
         flat = math.concatenate([math.reshape(gradient, (-1,)) for gradient in gradients])
-        flat = backend.parallel.all_reduce(flat) / world
+        with backend.profile.scope(Scope(Component.COMMUNICATION)):
+            flat = backend.parallel.all_reduce(flat) / world
         averaged, start = [], 0
         for shape in shapes:
             size = prod(shape)

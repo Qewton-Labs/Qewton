@@ -14,7 +14,7 @@ suite, JAX and TensorFlow with `--slow`.
 import numpy as np
 import pytest
 from backend_registry import DL_BACKEND_PARAMS
-from parallel_cases import _graphs, all_losses, drawn_points
+from parallel_cases import _graphs, all_losses, drawn_points, whole_values
 
 from qewton.backends.parallel import run_on_ranks
 from qewton.backends import use_backend
@@ -49,14 +49,30 @@ def test_a_run_over_ranks_gives_the_losses_of_one_rank(backend, world):
 @pytest.mark.parametrize(
     "backend", [pytest.param(*p.values, marks=_marks(p), id=p.id) for p in DL_BACKEND_PARAMS]
 )
+def test_the_value_of_a_divided_port_is_gathered_whole(backend):
+    """`value_of` gathers a value holding the rank's part of the samples
+    from every rank: every rank gets the value of a run on one rank."""
+    expected = whole_values(backend, [cpu])
+    results = run_on_ranks(whole_values, [cpu, cpu], backend, args=(backend, [cpu, cpu]), timeout=900)
+    for rank, seen in enumerate(results):
+        for case, value in expected.items():
+            np.testing.assert_allclose(seen[case], value, rtol=1e-5, atol=1e-6, err_msg=f"rank {rank}, {case}")
+
+
+@pytest.mark.parametrize(
+    "backend", [pytest.param(*p.values, marks=_marks(p), id=p.id) for p in DL_BACKEND_PARAMS]
+)
 def test_a_random_sampler_draws_the_part_of_its_rank(backend):
-    whole, _ = drawn_points(backend, [cpu])
+    """Each rank draws its half; `value_of` gathers the points of both."""
+    one, _ = drawn_points(backend, [cpu])
     results = run_on_ranks(drawn_points, [cpu, cpu], backend, args=(backend, [cpu, cpu]), timeout=600)
-    parts = [points for points, _ in results]
-    assert [len(points) for points in parts] == [len(whole) // 2] * 2
-    assert not np.allclose(parts[0], parts[1])
-    assert all(((points >= 0) & (points <= 1)).all() for points in parts)
-    assert results[0][1] == results[1][1]  # the loss over all points
+    (gathered, loss), (other, other_loss) = results
+    np.testing.assert_array_equal(gathered, other)  # the same on both ranks
+    assert gathered.shape == one.shape
+    first, second = np.split(gathered, 2)
+    assert not np.allclose(first, second)
+    assert ((gathered >= 0) & (gathered <= 1)).all()
+    assert loss == other_loss  # the loss over all points
 
 
 def test_a_placement_over_ranks_needs_its_ranks():

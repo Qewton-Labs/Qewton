@@ -98,6 +98,31 @@ def losses(backend, name: str, devices: list, compiled: bool = False) -> dict:
     return seen
 
 
+def whole_values(backend, devices: list) -> dict:
+    """The value at the first input of the loss (the model's output, divided
+    on several ranks) after a validation run of every graph of `NAMES`,
+    uncompiled and compiled, placed on `devices`, as NumPy by (name,
+    compiled)."""
+    import numpy as np
+
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.optim.base import EvaluationPhase
+
+    seen = {}
+    with use_backend(backend):
+        for name in NAMES:
+            for compiled in (False, True):
+                graph, loss = _graphs(backend)[name]()
+                graph.seed(0)
+                graph.setup()
+                graph.to(devices[0] if len(devices) == 1 else DataParallel(devices))
+                port = loss.node.input_ports[0]
+                graph.run(EvaluationPhase.VALIDATION, compiled=compiled, keep=[port, loss])
+                seen[name, compiled] = np.asarray(backend.to_numpy(graph.value_of(port)))
+    return seen
+
+
 #: The graphs every rank runs.
 NAMES = ("fcn-data", "cnn-data", "pinn")
 
@@ -213,3 +238,32 @@ def logged(backend, devices: list, save_path: str) -> dict:
             with open(os.path.join(directory, name)) as file:
                 files[os.path.relpath(os.path.join(directory, name), save_path)] = len(file.readlines())
     return files
+
+
+def measured(backend, devices: list, save_path: str) -> tuple[dict, dict]:
+    """What the measuring callbacks write to `callback_info` in a training
+    of cnn-data (8 steps), placed on `devices`, and the ranks in each table
+    of their reports (None: rows without a column ``rank``; empty: no
+    rows), by measurement name."""
+    from qewton.analyzers.callbacks import MemoryCallback, MemorySplitCallback, TraceCallback, TrainingTimeCallback
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.optim import Adam, GraphBasedTrainer, OptimizationPhase
+
+    backend.random.set_seed(0)
+    with use_backend(backend):
+        graph, loss = _graphs(backend)["cnn-data"]()
+        graph.seed(0)
+        callbacks = [TrainingTimeCallback(window=3), MemoryCallback(), TraceCallback(units=2, skip=1), MemorySplitCallback()]
+        trainer = GraphBasedTrainer(
+            [OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=8)], [graph], [loss.node],
+            callbacks=list(callbacks), device=devices[0] if len(devices) == 1 else DataParallel(devices),
+            save_path=save_path, enable_logging=False, compile=False,
+        )
+        trainer.run(show_progress=False)
+        ranks = {
+            name: None if rows and "rank" not in rows[0] else tuple(sorted({row["rank"] for row in rows}))
+            for callback in callbacks
+            for name, rows in callback.report.tables.items()
+        }
+        return dict(trainer.train_state.callback_info), ranks

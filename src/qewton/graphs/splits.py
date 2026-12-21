@@ -43,12 +43,23 @@ class Splits:
             part of their samples.
         combining: The places of the reductions that combine, with their
             combination.
+        matching: The matching of the graph, which places the dims.
     """
 
-    def __init__(self, dims: frozenset, sources: frozenset, combining: dict) -> None:
+    def __init__(self, dims: frozenset, sources: frozenset, combining: dict, matching: Matching) -> None:
         self.dims = dims
         self.sources = sources
         self.combining = combining
+        self._matching = matching
+
+    def axis_of(self, key, port) -> int | None:
+        """The axis along which the value of output `port` of the node at
+        `key` holds a rank's part; None if every rank holds it whole."""
+        config = self._matching.configs(key)[port]
+        for axis, d in enumerate(_dims(self._matching, config)):
+            if any(_carries(self._matching, d, dim) for dim in self.dims):
+                return axis
+        return None
 
     @classmethod
     def of(cls, graph: Graph, mode: EvaluationPhase) -> Splits:
@@ -76,7 +87,7 @@ class Splits:
                 combination = _at(matching, key, matching.configs(key), dim, mode)
                 if combination is not None:
                     combining[key] = combination
-        return cls(frozenset(dims), frozenset(sources), combining)
+        return cls(frozenset(dims), frozenset(sources), combining, matching)
 
 
 def _at(matching: Matching, key, configs: dict, dim, mode: EvaluationPhase) -> Combination | None:

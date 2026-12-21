@@ -313,7 +313,10 @@ all-gather, inside `step_function` only).
   ranks (MW4).
 - `Graph.value_of` of a split port gathers the whole value in the main
   process (plots, a frontend showing activations, W17l's
-  `run(constant=True)`).
+  `run(constant=True)`). Built (MW4, 2026-12-20): gathered on every rank
+  (`all_gather` along the axis `Splits.axis_of` names), as every rank
+  runs the same code; also for the values a training step leaves
+  (`Graph.remember` with the splits of the step).
 
 ## MD8 Analyzers
 
@@ -321,6 +324,17 @@ Measurements per rank, merged in the main process with a lane per rank;
 collectives as their own component. TF's `ProfileBackend.wait`
 (`sync_devices`) is not allowed under `MultiWorkerMirroredStrategy`:
 wait by reading a value instead (spike).
+
+Built (MW4, 2026-12-21): every measuring callback runs on every rank, in
+all backends (TF waits by reading an element of every value on several
+ranks). At the end of a training the callbacks gather the rows of every
+rank (`gathered`: pickled objects through the collectives, once) with a
+column `rank`; the trainer that started the ranks takes the reports
+(`Callback.result`/`take_result`). The collectives of combining and
+averaging are scoped `Component.COMMUNICATION`: attributed in torch's
+traces; in the compiled steps of JAX and TF their kernels are not
+attributed yet. Nothing of this runs during a training (user,
+2026-12-21: analysis is an extra module without overhead).
 
 ## MD9 Saving and checkpoints
 

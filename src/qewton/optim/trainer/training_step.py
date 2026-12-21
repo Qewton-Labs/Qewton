@@ -237,7 +237,7 @@ class GraphTrainingStep(TrainingStep):
 
     def finish(self) -> None:
         for part in self.parts:
-            part.graph.remember(part.host_values)
+            part.graph.remember(part.host_values, part.graph.splits_in(EvaluationPhase.TRAIN))
 
 
 class NodeIterations:

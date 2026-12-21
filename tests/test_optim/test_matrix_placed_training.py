@@ -19,7 +19,7 @@ log) happens once, in the main process.
 import numpy as np
 import pytest
 from backend_registry import DL_BACKEND_PARAMS
-from parallel_cases import all_trained, gpus, logged, trained
+from parallel_cases import all_trained, gpus, logged, measured, trained
 
 from qewton.backends.parallel import run_on_ranks
 from qewton.config.devices import cpu, cuda
@@ -97,3 +97,21 @@ def test_a_compiled_training_on_gpus_ends_as_on_one_gpu(backend, compilation, tm
         np.testing.assert_allclose(seen_value, value, atol=TOLERANCE["adam"])
     for key, loss in losses.items():
         np.testing.assert_allclose(seen_losses[key], loss, rtol=1e-4, err_msg=str(key))
+
+
+@pytest.mark.parametrize(
+    "backend", [pytest.param(*p.values, marks=_marks(p), id=p.id) for p in DL_BACKEND_PARAMS]
+)
+def test_every_rank_measures_its_training(backend, tmp_path):
+    """The measuring callbacks run on every rank (waiting for values
+    without `sync_devices` in TensorFlow, which its strategy forbids); their
+    reports hold the rows of every rank, also in a trainer that started its
+    ranks."""
+    results = run_on_ranks(measured, [cpu, cpu], backend, args=(backend, [cpu, cpu], str(tmp_path / "ranks")), timeout=900)
+    started = measured(backend, [cpu, cpu], str(tmp_path / "started"))
+    for rank, (info, ranks) in enumerate([*results, started]):
+        assert info["Time per step [ms]"] > 0, rank  # memory is measured on GPUs only
+        assert ranks["timing"] == (0, 1), rank
+        assert set(ranks.values()) <= {(0, 1), ()}, rank  # empty: memory on a CPU
+    _, alone = measured(backend, [cpu], str(tmp_path / "one"))
+    assert set(alone.values()) <= {None, ()}

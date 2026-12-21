@@ -101,6 +101,8 @@ them combine across the ranks. Planning raises where a node would need
 all samples (see `Splits`, and the config README, "What a node computes
 along its axes"). Compiled, a reduction that combines across the ranks
 runs apart from the compiled regions, its communication eagerly between
-them; no compiled region communicates.
+them; no compiled region communicates. After such a run, `value_of` of
+a value that holds the rank's part of the samples gathers it whole from
+every rank (every rank asks for it), e.g. for a plot.
 
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

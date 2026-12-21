@@ -339,13 +339,15 @@ class GraphBasedTrainer(Trainer):
         trainer starts its ranks (:func:`~qewton.backends.parallel.run_on_ranks`),
         each trains a copy of it, and this trainer then takes the
         parameters, states and train state of rank 0 (its graphs on the
-        first device of the placement).
+        first device of the placement) and the results of its callbacks
+        (:meth:`~qewton.optim.trainer.callbacks.base_callback.Callback.result`).
 
         Args:
             show_progress (bool): Whether the progress bar is shown.
         """
         backend = self.train_state.backend
         if self.device.world > backend.parallel.world():
+            self.drop_progress_bar(show_progress)
             results = run_on_ranks(_trained_on_rank, list(self.device.devices), backend, args=(self, show_progress))
             self._take_training(*results[0])
         else:
@@ -409,14 +411,16 @@ class GraphBasedTrainer(Trainer):
 
     def _training(self) -> tuple:
         """What a rank's training has reached: its parameter values and
-        state values (on the CPU) and its train state."""
+        state values (on the CPU), its train state and the results of its
+        callbacks."""
         backend = self.train_state.backend
         on_cpu = lambda values: backend.transfer.start(values, cpu).result()  # noqa: E731
         state = self.train_state
         state.losses = state.detach_data(state.losses)
-        return on_cpu(self.trainable_parameters.values()), on_cpu([node.value for node in self.state_nodes]), state
+        results = [callback.result() for callback in self.callbacks]
+        return on_cpu(self.trainable_parameters.values()), on_cpu([node.value for node in self.state_nodes]), state, results
 
-    def _take_training(self, parameters: list, states: list, state) -> None:
+    def _take_training(self, parameters: list, states: list, state, results: list) -> None:
         """Take the training of a rank (see `_training`): the graphs are
         set up on the first device of the placement and hold its values."""
         device = self.device.devices[0]
@@ -427,6 +431,8 @@ class GraphBasedTrainer(Trainer):
         for node, value in zip(self.state_nodes, on_device(states), strict=True):
             node.assign(value)
         self.train_state = state
+        for callback, result in zip(self.callbacks, results, strict=True):
+            callback.take_result(result)
 
     def populate_state_dict(self):
         """Register the loss names of all training and validation

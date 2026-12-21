@@ -129,11 +129,7 @@ class Trainer:
             show_progress (bool): If False, remove progress bar callbacks before
                 starting training.
         """
-        if not show_progress:
-            for cb in self.callbacks:
-                if isinstance(cb, ProgressBarCallback):
-                    self.callbacks.remove(cb)
-
+        self.drop_progress_bar(show_progress)
         self.on_training_start()
 
         # Go through all training stages:
@@ -163,6 +159,11 @@ class Trainer:
                 break
 
         self.on_training_end()
+
+    def drop_progress_bar(self, show_progress: bool) -> None:
+        """Remove the progress bar callbacks unless `show_progress`."""
+        if not show_progress:
+            self.callbacks = [cb for cb in self.callbacks if not isinstance(cb, ProgressBarCallback)]
 
     def on_training_start(self):
         """Notify callbacks that training is starting and prepare the training state."""

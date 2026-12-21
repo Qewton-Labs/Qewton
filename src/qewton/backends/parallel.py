@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from qewton.backends.base import Backend, TensorType
+from qewton.backends.profile import Component, Scope
 from qewton.config.devices import CPU, Device
 
 if TYPE_CHECKING:
@@ -108,11 +109,30 @@ class Combination(Enum):
         if world == 1:
             return local
         constant = backend.grad.constant
-        whole = backend.parallel.all_reduce(constant(local))
+        with backend.profile.scope(Scope(Component.COMMUNICATION)):
+            whole = backend.parallel.all_reduce(constant(local))
         if self is Combination.MEAN:
             whole = whole / world
         weighted = local * (world if self is Combination.SUM else 1)
         return weighted + constant(whole - weighted)
+
+
+def gathered(backend: type[ComputingBackend], value: Any) -> list[Any]:
+    """`value` (any picklable object) of every rank, rank 0 first; every
+    rank calls it. For results after a run (e.g. measurements), not inside
+    one: it pickles and goes through the host."""
+    from qewton.config import dtypes as qd
+
+    world = backend.parallel.world()
+    if world == 1:
+        return [value]
+    data = np.frombuffer(pickle.dumps(value), dtype=np.uint8)
+    sizes = backend.parallel.all_gather(backend.build_tensor(np.asarray([data.size], dtype=np.int64), qd.Int64))
+    sizes = backend.to_numpy(sizes)
+    padded = np.zeros(int(sizes.max()), dtype=np.int32)
+    padded[: data.size] = data
+    every = backend.to_numpy(backend.parallel.all_gather(backend.build_tensor(padded, qd.Int32))).reshape(world, -1)
+    return [pickle.loads(row[:size].astype(np.uint8).tobytes()) for row, size in zip(every, sizes)]
 
 
 def agreed(backend: type[ComputingBackend], value: int) -> int:
