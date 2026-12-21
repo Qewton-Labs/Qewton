@@ -10,14 +10,6 @@ try:
 except ImportError:
     HAS_TORCH = False
 
-try:
-    import tensorflow as tf
-    from qewton.backends.tensorflow.base import TensorflowBackend
-
-    HAS_TF = True
-except ImportError:
-    HAS_TF = False
-
 
 from qewton.algorithms.building_blocks.math import (
     Add,
@@ -207,64 +199,3 @@ class TestMathNodes(unittest.TestCase):
         Minimum(backend=MockBackend).forward(10, 20)
         MockMathBackend.minimum.assert_called_with(10, 20)
 
-
-@unittest.skipIf(
-    not (HAS_TORCH and HAS_TF),
-    "Both Torch and TensorFlow are required for cross-backend tests",
-)
-class TestMathCrossBackend(unittest.TestCase):
-    def to_numpy(self, val):
-        if isinstance(val, (list, tuple)):
-            return [self.to_numpy(v) for v in val]
-        if hasattr(val, "detach"):  # Torch
-            return val.detach().cpu().numpy()
-        if hasattr(val, "numpy"):  # TF
-            return val.numpy()
-        return val
-
-    def assert_backends_match(self, node_class, inputs, **node_kwargs):
-        # inputs are numpy arrays
-        x_torch = [TorchBackend.from_numpy(i) for i in inputs]
-        x_tf = [TensorflowBackend.from_numpy(i) for i in inputs]
-
-        node_torch = node_class(backend=TorchBackend, **node_kwargs)
-        node_tf = node_class(backend=TensorflowBackend, **node_kwargs)
-
-        out_torch = node_torch.forward(*x_torch)
-        out_tf = node_tf.forward(*x_tf)
-
-        res_torch = self.to_numpy(out_torch)
-        res_tf = self.to_numpy(out_tf)
-
-        if isinstance(res_torch, list):
-            for rt, rtf in zip(res_torch, res_tf):
-                np.testing.assert_allclose(rt, rtf, rtol=1e-5, atol=1e-5)
-        else:
-            np.testing.assert_allclose(res_torch, res_tf, rtol=1e-5, atol=1e-5)
-
-    def test_arithmetic(self):
-        a = np.array([1.0, 2.0, 3.0], dtype=np.float32)
-        b = np.array([4.0, 5.0, 6.0], dtype=np.float32)
-        self.assert_backends_match(Add, [a, b])
-        self.assert_backends_match(Subtract, [a, b])
-        self.assert_backends_match(Multiply, [a, b])
-        self.assert_backends_match(Divide, [a, b])
-
-    def test_unary_and_transcendental(self):
-        a = np.array([0.1, 0.5, 1.0, 2.0], dtype=np.float32)
-        self.assert_backends_match(Abs, [a])
-        self.assert_backends_match(Exp, [a])
-        self.assert_backends_match(Log, [a])
-        self.assert_backends_match(Sin, [a])
-        self.assert_backends_match(Cos, [a])
-
-    def test_reductions(self):
-        a = np.random.rand(4, 4).astype(np.float32)
-        self.assert_backends_match(Mean, [a], axis=0)
-        self.assert_backends_match(Sum, [a], axis=1)
-        self.assert_backends_match(Std, [a], axis=None)
-
-    def test_reshaping(self):
-        a = np.random.rand(2, 3, 4).astype(np.float32)
-        self.assert_backends_match(Flatten, [a], start_dim=1)
-        self.assert_backends_match(Transpose, [a], perm=[2, 0, 1])

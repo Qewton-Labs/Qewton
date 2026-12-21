@@ -1,9 +1,9 @@
 from typing import Annotated
 
-from qewton.backends import DEFAULT_DL_BACKEND, TensorType, DeepLearningBackend
+from qewton.backends import TensorType, DeepLearningBackend
 from qewton.backends.base import Backend
 from qewton.graphs.nodes import Node, NodeState
-from qewton.config.data_configurations import DataConfiguration as DC
+from qewton.config.data_configurations import DataConfiguration as DC, DynamicDataConfiguration
 from qewton.config.errors import StructureUnknown
 from qewton.config.axes import (
     EllipsisAxes,
@@ -12,6 +12,7 @@ from qewton.config.axes import (
     FeatureAxes,
     MinimumDim,
 )
+from qewton.backends.selection import backend_or_in_use
 
 # The following classes represent basic mathematical operations.
 # They are designed to work with different operations and one only needs to pass
@@ -30,7 +31,7 @@ class BroadcastingNode(Node[TensorType]):
     Subclasses declare each port with an ellipsis of its own; an input may
     also be a Python scalar, which the backends convert themselves."""
 
-    def relate(self, x: DC, y: DC) -> DC:
+    def relate(self, x: DynamicDataConfiguration, y: DynamicDataConfiguration) -> DC:
         return x.broadcast(y)
 
 
@@ -245,8 +246,9 @@ class Power(BroadcastingNode[TensorType]):
         self,
         power: float | None = None,
         name=None,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(name, backend=backend)
         self.power = power
         if power is not None:
@@ -559,7 +561,7 @@ class Dot(Node[TensorType]):
     ) -> Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(1,)))]:
         return self.backend.math.sum(x * y, axis=-1, keepdims=True)
 
-    def relate(self, x: DC, y: DC) -> DC:
+    def relate(self, x: DynamicDataConfiguration, y: DynamicDataConfiguration) -> DC:
         return x.drop(-1).broadcast(y.drop(-1)).unsqueeze(-1)
 
 
@@ -577,9 +579,10 @@ class Norm(Node[TensorType]):
         ord: float | str = 2,
         name: str | None = None,
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.ord = ord
         super().__init__(name, state, backend, **kwargs)
 
@@ -604,9 +607,10 @@ class Inner(Node[TensorType]):
         keepdims: bool = False,
         name: str | None = None,
         state: NodeState = NodeState.FIXED,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         **kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.keepdims = keepdims
         super().__init__(name, state, backend, **kwargs)
 
@@ -617,7 +621,7 @@ class Inner(Node[TensorType]):
     ) -> Annotated[TensorType, DC(EllipsisAxes())]:
         return self.backend.math.sum(x * y, axis=-1, keepdims=self.keepdims)
 
-    def relate(self, x: DC, y: DC) -> DC:
+    def relate(self, x: DynamicDataConfiguration, y: DynamicDataConfiguration) -> DC:
         joint = x.drop(-1).broadcast(y.drop(-1))
         return joint.unsqueeze(-1) if self.keepdims else joint
 
@@ -636,19 +640,20 @@ class ReductionNode(Node[TensorType]):
         name=None,
         axis: None | int | tuple[int, ...] = None,
         keepdims=False,
-        backend: type[DeepLearningBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[DeepLearningBackend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.axis = axis
         self.keepdims = keepdims
         super().__init__(name=name, backend=backend)
 
-    def relate(self, x: DC) -> DC:
+    def relate(self, x: DynamicDataConfiguration) -> DC:
         """Without keepdims the reduced dims are dropped, with keepdims they
         have size 1; without an axis every dim is reduced."""
         if self.axis is None:
             if not self.keepdims:
                 return DC(dtype=x.dtype, element_dtype=x.element_dtype)
-            if ... in x.resolve().shape:
+            if ... in x.shape:
                 raise StructureUnknown(f"The dims of {x} are not known yet.")
             axes = tuple(range(len(x.shape)))
         else:
@@ -708,12 +713,13 @@ class Transpose(Node[TensorType]):
     def __init__(
         self,
         perm: list | None = None,
-        backend=DEFAULT_DL_BACKEND,
+        backend=None,
     ):
+        backend = backend_or_in_use(backend)
         self.perm = perm if perm is not None else [1, 0]
         super().__init__(name=None, backend=backend)
 
-    def relate(self, x: DC) -> DC:
+    def relate(self, x: DynamicDataConfiguration) -> DC:
         return x.permute(self.perm)
 
     def forward(

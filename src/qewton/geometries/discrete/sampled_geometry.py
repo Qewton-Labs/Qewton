@@ -5,6 +5,7 @@ import numpy as np
 from qewton.geometries.discrete.mesh import Mesh
 
 from qewton.backends import TensorType
+from qewton.backends.selection import backend_of
 from qewton.geometries.base import DiscreteGeometry, Geometry, Structure
 
 
@@ -47,12 +48,9 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
         super().__init__(
             shape=(n_points,), variable=geometry.variable, backend=geometry.backend
         )
-
-    def __deepcopy__(self, memo):
-        """Return this object itself instead of a copy."""
-        # Shared, sampler-owned state: copies of a DataConfiguration must
-        # keep referencing the object the sampler updates.
-        return self
+        # The points are a discretization of `geometry`, as the library's
+        # other discretizations record it.
+        self.discretization_of = geometry
 
     @property
     def discretization_points(self) -> TensorType:
@@ -76,7 +74,14 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
                 vertices of a product mesh. Its factors are exposed as
                 `factors`, and its cells are only built when `mesh` is
                 accessed.
+
+        Points of a function being traced (e.g. a compiled training step,
+        `ComputingBackend.is_traced`) are not kept: the geometry keeps the
+        points of the last run that computed them.
         """
+        backend = backend_of(points)
+        if backend is not None and backend.is_traced(points):
+            return
         self._current_points = points
         self._current_cells = cells
         self._current_product = product
@@ -109,7 +114,11 @@ class SampledGeometry(DiscreteGeometry[TensorType]):
         return self._current_product.subproduct(factors)
 
     def to_numpy(self) -> None:
-        """Convert the current points and cells to numpy arrays in place."""
+        """Convert the current points and cells to numpy arrays in place;
+        a second call changes nothing (the values of one run may be drawn
+        more than once)."""
+        if self._is_numpy:
+            return
         if self._current_points is not None:
             self._current_points = self.backend.to_numpy(self._current_points)
         if self._current_cells is not None:

@@ -53,7 +53,7 @@ class ProductGeometry(Geometry[TensorType]):
                 factors.append(geometry)
         return factors
 
-    def create_mesh(
+    def _create_mesh(
         self,
         max_vertex_distance: float | dict[Variable, float] | None = None,
         device: Device = cpu,
@@ -100,7 +100,7 @@ class ProductGeometry(Geometry[TensorType]):
             " boundary geometries by hand."
         )
 
-    def sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
+    def _sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
         """Raise, since grids on products are built from product samplers.
 
         Raises:
@@ -111,7 +111,7 @@ class ProductGeometry(Geometry[TensorType]):
     def _get_volume(self):
         return self.geometry_a.volume() * self.geometry_b.volume()
 
-    def contains(self, points):
+    def _contains(self, points):
         """Check for every point whether it lies inside both factors.
 
         Args:
@@ -138,7 +138,7 @@ class ProductGeometry(Geometry[TensorType]):
             [self.geometry_a.bounding_box(), self.geometry_b.bounding_box()]
         )
 
-    def sample_random_uniform(
+    def _sample_random_uniform(
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
         """Sample random points in both factors and concatenate them.

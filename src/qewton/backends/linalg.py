@@ -3,7 +3,7 @@ from abc import abstractmethod
 from qewton.backends.base import Backend, TensorType
 
 
-class LinAlgBackend(Backend[TensorType]):
+class LinAlgBackend(Backend[TensorType], protocol=True):
     """A Backend that implements linear algebra stuff such as
     matrix system solving, eigendecomposition, etc.
     """
@@ -21,7 +21,7 @@ class LinAlgBackend(Backend[TensorType]):
     @staticmethod
     @abstractmethod
     def norm(
-        x: TensorType, order: str | int = "fro", axis=None, keepdims=False
+        x: TensorType, order: str | int | None = None, axis=None, keepdims=False
     ) -> TensorType:
         pass
 

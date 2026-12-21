@@ -11,7 +11,7 @@ from qewton.config import (
     GeometryAxes,
     Variable,
 )
-from qewton.geometries.base import Geometry
+from qewton.geometries.base import PlaceholderGeometry
 
 
 def test_save_and_load_variable_leaf(tmp_path):
@@ -44,8 +44,8 @@ def test_save_and_load_variable_tree(tmp_path):
     assert len(loaded_variable.children) == 2
     assert loaded_variable.children[0].dim == 2
     assert loaded_variable.children[1].dim == 3
-    assert loaded_variable.children[0].parent is loaded_variable
-    assert loaded_variable.children[1].parent is loaded_variable
+    x = loaded_variable.children[0]
+    assert x.children[0].parent is x and x.children[0].quantity is x
 
 
 def test_save_and_load_axes_with_ellipsis(tmp_path):
@@ -77,7 +77,7 @@ def test_save_and_load_batch_axes(tmp_path):
 
 
 def test_save_and_load_geometry_axes(tmp_path):
-    geometry = Geometry(
+    geometry = PlaceholderGeometry(
         variable=Variable(
             name="domain",
             children=[Variable(name="x", dim=2), Variable(name="y", dim=3)],
@@ -98,9 +98,9 @@ def test_save_and_load_geometry_axes(tmp_path):
     assert loaded_geometry_axes.geometry.variable.dim == 5
     assert loaded_geometry_axes.geometry.variable.children[0].dim == 2
     assert loaded_geometry_axes.geometry.variable.children[1].dim == 3
+    x = loaded_geometry_axes.geometry.variable.children[0]
     assert (
-        loaded_geometry_axes.geometry.variable.children[0].parent
-        is loaded_geometry_axes.geometry.variable
+        x.children[0].parent is x
     )
 
 
@@ -121,9 +121,8 @@ def test_save_and_load_feature_axes(tmp_path):
     assert loaded_feature_axes.variables.dim == 3
     assert loaded_feature_axes.variables.children[0].dim == 2
     assert loaded_feature_axes.variables.children[1].dim == 1
-    assert (
-        loaded_feature_axes.variables.children[0].parent is loaded_feature_axes.variables
-    )
+    x = loaded_feature_axes.variables.children[0]
+    assert x.children[0].parent is x
 
 
 def test_save_and_load_empty_data_configuration(tmp_path):
@@ -163,7 +162,7 @@ def test_save_and_load_data_configuration_with_feature_axes(tmp_path):
 
 
 def test_save_and_load_data_configuration_with_batch_geometry_feature_axes(tmp_path):
-    geometry = Geometry(
+    geometry = PlaceholderGeometry(
         variable=Variable(name="domain", children=[Variable(name="x", dim=2)]),
         shape=(24, 12),
     )
@@ -202,7 +201,7 @@ def test_save_and_load_data_configuration_with_batch_geometry_feature_axes(tmp_p
 
 
 def test_save_and_load_data_configuration_with_ellipsis_and_multiple_axes(tmp_path):
-    geometry = Geometry(shape=(10, 20))
+    geometry = PlaceholderGeometry(shape=(10, 20))
     feature_axes = FeatureAxes(
         variable=Variable(
             name="state",

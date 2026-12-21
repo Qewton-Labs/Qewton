@@ -9,14 +9,38 @@ heading names the requirements it serves.
 
 A node can take part in several graphs and at several places of one graph,
 with different connections and sizes. The graph therefore keeps the
-matched configuration and the value of every port per place; ports and
-nodes hold neither. A node occurs twice in one graph through `node.copy()`,
+value of every port per place and a `Matching` (see `config`) with the
+configuration of every port per place; ports and nodes hold neither. A node occurs twice in one graph through `node.copy()`,
 which shares its weights.
 
 ### Removing matches again from the declarations (SU1)
 
 Merging cannot be undone. Removing or replacing a node or an edge matches
 the graph again from the unchanged static configurations.
+
+A connection that fails does the same: a merge may have bound sizes
+before it found the contradiction, so every way of adding an edge
+restores the nodes and edges from before and matches again. Otherwise the
+failed connection would still constrain the graph without an edge, and a
+later valid connection would fail naming a node that is not connected.
+Like removing, this matches without the refinements of a setup; the next
+`setup` matches anew.
+
+### Inferred sizes follow the connections (SU1, PL3)
+
+A size inferred from a connection is stored in its HyperParameter
+(`HyperParameter.infer`). When a part of the graph is gone (an edge or node
+removed or replaced, a connection that failed), that size may have lost
+its source; kept, it would bind the node to a connection that no longer
+exists, and the node could only be connected to that size again. Matching
+again therefore first opens the inferred HyperParameters of the nodes not
+built yet (`HyperParameter.reopen`) and infers them anew from the remaining
+connections. A built node keeps them: its weights depend on them.
+
+`setup` does not open them: nothing is gone, and a node used in several
+graphs may have its size from another graph. Removing in one graph can
+still open a size inferred in another one; that graph infers it again when
+it is matched next.
 
 ### One incoming edge per input port
 
@@ -45,6 +69,122 @@ Inferring them from the tensors of a direct call would bypass matching
 and could disagree with other places, so a direct call before it is built
 raises.
 
+## Plans and runs
+
+### Steps as functions (RU1)
+
+A `Step` (`plan.py`) is one evaluation of a node at its place: the node,
+the places its inputs read and its outputs write. A `Plan` is the steps of
+a graph in order, inner graphs of GraphNodes inserted at their places.
+`plan.evaluate(given, mode)` runs the steps as a function of given values
+and returns all values without storing anything; `plan.of(owners)` is the
+plan of some nodes. The graph evaluates its plan and keeps the values of
+the last run. One capability serves derivatives (a path replayed as a
+function), compiled runs (a region as a function) and later control flow
+(an inner graph as a function).
+
+### Derivatives differentiate paths (RU2)
+
+Planning turns every differential operator into a `DerivativeStep` with
+its *path* (`Plan.between(x, u)`, the steps between the places of x and u)
+and its resolved mode. Evaluating it gives f: x → u, a replay of the path
+on the current values, which the backend differentiates (backends
+DECISIONS); a derivative on the path of another one replays through its
+own f (nested derivatives). Models need no gradient tracking of their own,
+so graphs are built the same for PINNs. Checks when planning raise
+`ValueError`: u depends on x; a mode that replays has only `REPLAYABLE`
+nodes on its path; x is floating; a node that `DIFFERENTIATES_INPUTS`
+itself uses a backend that differentiates values.
+
+### Node properties and regions (RU3)
+
+What a node declares about itself is one register, `Node.properties`, a
+set of `NodeProperty`; each property knows how a GraphNode gets it from
+its inner nodes (`TRACEABLE`, `REPLAYABLE`: every inner node; `STATEFUL`,
+`DIFFERENTIATES_INPUTS`, `REVERSE_ONLY`, `RANDOM`: any).
+
+| Property | Meaning | Default |
+|---|---|---|
+| `TRACEABLE` | runs inside `jit`/`tf.function`: no Python decisions on values, no foreign library | yes |
+| `REPLAYABLE` | may run again on the same inputs with the same result and no effect | yes |
+| `STATEFUL` | changes state of its own; the state is an explicit input and output of the run | no |
+| `DIFFERENTIATES_INPUTS` | differentiates its outputs with respect to its inputs itself | no |
+| `REVERSE_ONLY` | derivatives through it run in reverse mode only (its own rule) | no |
+| `RANDOM` | draws random numbers | no |
+
+The plan groups its steps into *regions*: maximal runs of `TRACEABLE`
+steps of one backend run as one function compiled by the backend; other
+steps run one by one between them. Steps without inputs (parameters, data
+nodes) run first and are inputs of the regions, never constants traced
+into them, as their values change between runs. Regions are used in
+compiled runs only (`run(compiled=True)`); a run reported node by node
+runs step by step. A compiled region returns only the values read after it
+and those kept (`keep`), so the compiler fuses the rest; `value_of` on a
+value not kept raises instead of returning a stale one. Nodes keep no
+values computed in a run (a node's cache would hold a traced value).
+
+### Keys and steps of runs (RU4)
+
+Nodes that draw (`RANDOM`) get a number from their place (the names of the
+GraphNodes around them and their own) and run in
+`keyed(fold_in(run key, number))`. The run of step n in a phase has the
+key `fold_in(fold_in(key(seed), phase), n)`; the key is a value of the run
+at a place of its own, so compiled regions read it as an input and replays
+draw again what the run drew. The *step*, not the evaluation, is the unit
+of repetition: all evaluations of an L-BFGS step (line search too) see
+one batch and one key, and phases count apart, so validation shifts no
+training keys. `graph.seed(seed)` sets the seed (else drawn at the first
+run, on the host); seed and steps are saved with the graph.
+
+### States are explicit (RU5)
+
+Values a run changes are held by a `StateNode`, the counterpart of the
+`ParameterNode`: a run, not the optimizer, sets a new value. A node that
+changes a state declares which output carries the new value of which
+input (`Updates("running_mean")` in the output's annotation); such a node
+is `STATEFUL` and stays `REPLAYABLE`, since the state is an explicit input.
+Each change has its own place; a later step reading the same StateNode
+reads the latest. After a run the graph assigns each StateNode the value
+of its last place; replays and failed runs change nothing. Training binds
+the states like the parameters and passes them from one evaluation to the
+next. Saving format 3: older files keep running statistics in
+ParameterNodes; `BatchNorm.upgrade` moves them.
+
+### GraphNodes that run as one step (RU6)
+
+A `FusedGraphNode` computes what its inner graph computes with a fused
+implementation (`fused_forward`, e.g. `FunctionalLinear` as one `addmm`).
+The inner graph stays its decomposition: matched, shown and saved like
+every GraphNode's, so saved models keep their structure; with `fused =
+False` (after planning anew) the inner steps run in place and their values
+can be looked at. A `Vectorized` node runs its inner graph on its own, per
+member. `value_of` reads the value of a port inside a GraphNode that ran
+as one step from its inner graph: there after an uncompiled run, None for
+a fused one, and an error after a compiled run, whose traced values are
+gone.
+
+### Every value stays readable (RU7)
+
+A frontend shows the values of all ports after a run, e.g. inner
+activations after a validation. A run that needs no derivatives
+(`run(constant=True)`, as the validation callbacks run) keeps every value
+as a constant of its backend instead of dropping values: memory is freed
+without losing any value.
+
+### Control flow on graph level (RU8, future)
+
+Nodes that choose between inner graphs (`Cond`) or repeat one (`Loop`,
+`Scan`) will be one step whose inner graphs are evaluated as functions
+under a backend primitive (torch Python `if`/`for`, JAX `lax.cond`/
+`lax.scan`/`while_loop`, TF `tf.cond`/`tf.while_loop`). Matching merges the
+outputs of all branches into one configuration and the carried outputs of
+a body with its carried inputs; the tracker gets functions in the style of
+`lax.cond`. Derivatives across a loop: reverse mode needs a fixed number
+of iterations; a derivative inside a body with respect to a value outside
+is a total derivative through the iterations (forward mode carries the
+tangent). Decisions on Python values (hyperparameters, the iteration of
+training) change the plan instead.
+
 ## Setup
 
 ### `setup` belongs to the library, nodes implement `build` (SU2)
@@ -67,10 +207,9 @@ own.
 
 ## Visualization
 
-### Reference data in `Graph.visualize` is matched by Variable identity
-Plain reference data must be built from the exact same `Variable` instance
-as the visualized port; a reference port only needs a structurally equal
-Variable. Matching by name would silently accept unrelated quantities. The
+### Reference data in `Graph.visualize` is matched by Variable
+Reference data must be described by a Variable equal to the one of the
+visualized port (name, dim and children, see `config/DECISIONS.md`). The
 model is evaluated at the reference's own points, so no interpolation is
 needed for the comparison.
 

@@ -345,16 +345,24 @@ class Marker3DArtist(PlotlyArtist):
 
 
 class BarArtist(PlotlyArtist):
-    """Draws a BarResult as a ``go.Bar``."""
+    """Draws a BarResult as a ``go.Bar``: from its start (``base``), along
+    x for horizontal bars."""
 
     @classmethod
     def traces(cls, result, cell, theme) -> list:
         """See :meth:`PlotlyArtist.traces`."""
         x, y = result.positions.T
+        start = np.zeros(len(x)) if result.start is None else result.start
+        if result.horizontal:
+            x = x - start
+        else:
+            y = y - start
         return [
             go.Bar(
                 x=x,
                 y=y,
+                base=start,
+                orientation="h" if result.horizontal else "v",
                 # No outline: Plotly's template would draw one.
                 marker=dict(_mapped_colors(result, theme), line=dict(width=0)),
                 opacity=result.opacity,

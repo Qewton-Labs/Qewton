@@ -39,3 +39,26 @@ barycenter ordering) instead of graphviz, which would add a system
 binary. Qewton graphs are mostly chains with a few composites, for which
 this suffices. Node categories are an enum, assigned by an explicit table
 of node classes.
+
+## Graph cards fit their text, edges go around cards
+
+Cards look like those of Qewton's graph editor: the title in small
+capitals, port names in rows below it if shown, Computer Modern
+throughout. The layout measures every text (`text_outlines`) and sizes
+the cards to it, so a card is no wider than its text needs and text never
+leaves its card. An edge takes the direct curve unless that passes
+another card of its level; then `routing` finds the shortest way through
+the corners of the cards, grown by a clearance, and smooths it (the
+editor's routing, without its memory of earlier courses). Edge labels
+are the editor's configuration labels (`labels`): one thin frame per axes
+with its sizes, tagged Ω, 𝓕, 𝓑 or by its variables, so
+`[GeometryAxes([16]), FeatureAxes([2])]` reads `Ω 16 × 𝓕 2`; the hover
+keeps the long form. Texts, frames and courses are part of the
+`GraphLayoutResult`, so renderers draw them without knowing any sizes.
+
+As in the editor, the ports of a side are stacked a row (`PORT_ROW`)
+apart, and the nearest port keeps `PORT_CLEARANCE` from a card's top and
+bottom: a notch reaching into a rounded corner, or into the next notch,
+breaks the card's outline. Both constants hold the themes' notch and
+corner radii. Clusters come outer before inner, so a renderer drawing
+them in order draws a nested frame on top of the one around it.

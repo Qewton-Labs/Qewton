@@ -1,9 +1,10 @@
 from __future__ import annotations
 from typing import Callable
 import inspect
-from copy import deepcopy
 
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import InputPort, Node, NodeState, OutputPort, Port
+from qewton.backends.selection import backend_or_in_use, use_backend
 from qewton.graphs.graphs import Graph
 from qewton.backends import Backend, TensorType
 from qewton.optim.base import EvaluationPhase
@@ -75,8 +76,7 @@ class GraphNode(Node[TensorType]):
                 if self.configs_defined_in_forward:
                     port_config = in_forward_ports[i].data_configuration
                 else:
-                    # Its own copy: inner ports may share one declared object.
-                    port_config = deepcopy(p.data_configuration)
+                    port_config = p.data_configuration
                 self._input_ports.append(
                     InputPort(
                         data_configuration=port_config,
@@ -100,8 +100,7 @@ class GraphNode(Node[TensorType]):
                 if self.configs_defined_in_forward:
                     port_config = out_forward_ports[i].data_configuration
                 else:
-                    # Its own copy: inner ports may share one declared object.
-                    port_config = deepcopy(p.data_configuration)
+                    port_config = p.data_configuration
                 self._output_ports.append(
                     OutputPort(
                         data_configuration=port_config,
@@ -130,12 +129,12 @@ class GraphNode(Node[TensorType]):
         for edge in self._graph.edges_from_outside:
             if edge.from_port.node is self:
                 edge.from_port.update_static_data_configuration(
-                    deepcopy(edge.to_port.data_configuration)
+                    edge.to_port.data_configuration
                 )
         for edge in self._graph.edges_to_outside:
             if edge.to_port.node is self:
                 edge.to_port.update_static_data_configuration(
-                    deepcopy(edge.from_port.data_configuration)
+                    edge.from_port.data_configuration
                 )
 
     def _without_inner_graph(self) -> None:
@@ -192,6 +191,25 @@ class GraphNode(Node[TensorType]):
     def inner_graph(self):
         return self._graph
 
+    def seen_inside(self, port, config):
+        """The configuration `config` of `port` of this node at its place as
+        the inner graph sees it at the boundary: the same by default (a
+        `Vectorized` node removes the member axis)."""
+        return config
+
+    @property
+    def runs_inner_steps(self) -> bool:
+        """Whether a graph containing this node runs the steps of the inner
+        graph in its place (True), or this node as one step."""
+        return True
+
+    @property
+    def properties(self) -> frozenset[NodeProperty]:
+        """The properties the inner nodes give this node (see
+        :meth:`NodeProperty.of_container`)."""
+        inner = [] if self._graph is None else list(self._graph.nodes)
+        return frozenset(prop for prop in NodeProperty if prop.of_container(inner))
+
     @property
     def hyperparameters(self) -> list[HyperParameter]:
         """
@@ -205,6 +223,14 @@ class GraphNode(Node[TensorType]):
         for node in self._graph.nodes:
             hp_list.extend(node.hyperparameters)
         return hp_list
+
+    @property
+    def state_nodes(self) -> list:
+        """The StateNodes of the inner graph, at any depth."""
+        found = []
+        for node in self._graph.nodes:
+            found.extend(n for n in node.state_nodes if n not in found)
+        return found
 
     @property
     def trainable_parameters(self) -> _TrainableParameterBase:
@@ -235,7 +261,8 @@ class GraphNode(Node[TensorType]):
         Subclasses override this method only to declare the data
         configurations of their ports with ``typing.Annotated``; the body
         stays ``return super().forward(...)``. Inside a graph, the steps of
-        the inner graph run in place of this node instead.
+        the inner graph run in place of this node instead (see
+        :attr:`runs_inner_steps`).
 
         Args:
             *args: The values of the input ports, in order.
@@ -252,7 +279,7 @@ class GraphNode(Node[TensorType]):
             self.require_known_sizes()
         inputs = dict(zip(self.input_ports, args))
         inputs.update({self.get_input_port(key): value for key, value in kwargs.items()})
-        outputs = self._graph.evaluate(inputs, self.output_ports, self.mode)
+        outputs = self._graph.evaluate(inputs, self.output_ports, self.mode, self.step)
         if len(outputs) == 1:
             return outputs[0]
         return tuple(outputs)
@@ -315,6 +342,11 @@ class GraphNode(Node[TensorType]):
             node.set_mode(new_mode)
         return super().set_mode(new_mode)
 
+    def set_step(self, step: int | None):
+        for node in self._graph.nodes:
+            node.set_step(step)
+        return super().set_step(step)
+
     def reset(self):
         """Make this node and every node of its inner graph unbuilt (see
         :meth:`Node.reset`)."""
@@ -338,7 +370,8 @@ class GraphNode(Node[TensorType]):
         # for zooming into the graph and modifying stuff
 
     def _build_graph_from_function(self, function, backend):
-        graph, input_ports, output_ports = Graph.from_function(function)
+        with use_backend(backend):
+            graph, input_ports, output_ports = Graph.from_function(function)
         outer_input_ports, outer_output_ports = Node._build_ports(function, self)
 
         # Outputs that are integers are automatically mapped to the
@@ -357,7 +390,7 @@ class GraphNode(Node[TensorType]):
             for p in output_ports:
                 outer_output_ports.append(
                     OutputPort(
-                        deepcopy(p.data_configuration),
+                        p.data_configuration,
                         self,  # type: ignore
                         name=p.name,
                     )
@@ -383,6 +416,48 @@ class GraphNode(Node[TensorType]):
         return total_bytes
 
 
+class FusedGraphNode(GraphNode):
+    """A GraphNode with a fused implementation that computes the same as its
+    inner graph, e.g. an affine map as one matrix product with bias
+    (`addmm`) instead of a product and a sum.
+
+    The inner graph is the node's decomposition: it is matched, shown and
+    saved like that of every GraphNode. Runs use the fused implementation
+    (:meth:`fused_forward`), as one step inside a graph; with `fused` set to
+    False they run the inner graph, e.g. to look at its intermediate values.
+    Each subclass is tested to compute the same both ways.
+
+    Attributes:
+        fused (bool): Whether runs use the fused implementation. Defaults to
+            True. A graph containing the node follows a change once it plans
+            anew (:meth:`Graph.setup`); until then it computes the same values
+            the other way.
+    """
+
+    fused: bool = True
+
+    @property
+    def runs_inner_steps(self) -> bool:
+        return not self.fused
+
+    def forward(self, *args, **kwargs):
+        """The fused implementation if `fused`, else the inner graph (see
+        :meth:`GraphNode.forward`)."""
+        if self.fused:
+            self._graph.remember({})  # no values inside
+            return self.fused_forward(*args, **kwargs)
+        return super().forward(*args, **kwargs)
+
+    def fused_forward(self, *args, **kwargs):
+        """The outputs computed at once from the inputs, equal to those of
+        the inner graph.
+
+        Raises:
+            NotImplementedError: Always; subclasses implement it.
+        """
+        raise NotImplementedError(f"{type(self).__name__} declares no fused implementation.")
+
+
 class FromFunctionNode(GraphNode):
     """
     A GraphNode that is constructed by analyzing the signature and execution
@@ -394,16 +469,18 @@ class FromFunctionNode(GraphNode):
     Args:
         function (Callable): The function to analyze for building the graph.
         name (str, optional): The name of this node. Defaults to "FromFunctionNode".
-        backend (type[Backend[TensorType]], optional): The backend type for tensor
-            operations. Defaults to Backend.
+        backend (type[Backend[TensorType]], optional): The backend of this node
+            and of every node created while `function` is traced. Defaults to
+            the backend in use.
     """
 
     def __init__(
         self,
         function: Callable,
         name="FromFunctionNode",
-        backend: type[Backend[TensorType]] = Backend,
+        backend: type[Backend[TensorType]] | None = None,
     ) -> None:
+        backend = backend_or_in_use(backend)
         graph, input_ports_dict, output_ports_dict = self._build_graph_from_function(
             function, backend=backend
         )
@@ -420,11 +497,13 @@ class TrackedNode(FromFunctionNode):
 
     Args:
         name (str, optional): The name of this node. Defaults to "TrackedNode".
-        backend (type[Backend[TensorType]], optional): The backend type for tensor
-            operations. Defaults to Backend.
+        backend (type[Backend[TensorType]], optional): The backend of this node
+            and of every node created while `forward` is traced. Defaults to
+            the backend in use.
     """
 
-    def __init__(self, name="TrackedNode", backend: type[Backend[TensorType]] = Backend):
+    def __init__(self, name="TrackedNode", backend: type[Backend[TensorType]] | None = None):
+        backend = backend_or_in_use(backend)
         super().__init__(self.forward, name=name, backend=backend)
 
     def unfreeze(self):

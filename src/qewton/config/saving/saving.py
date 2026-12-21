@@ -46,10 +46,6 @@ class Serializer:
         # object is freed (e.g. a temporary one made only to be saved).
         self._added: list = []
 
-        from qewton.backends import BACKEND_DICT
-
-        self.backend_dict = BACKEND_DICT
-
     def add_objects(self, parent_obj, objects: list) -> list[int]:
         """Adds a list of objects to the serialization dictionary,
         assigning each a unique index. The index depends on the internal
@@ -140,28 +136,25 @@ class Serializer:
                     SavingKeys.KEY_MODULE: obj.__class__.__module__,
                     SavingKeys.KEY_VALUES: obj.value,
                 }
-            elif any(
-                isinstance(obj, cls.default_dtype) for cls in self.backend_dict.values()
-            ):
-                # If the object is a backend tensor, save it as a parameter file
+            elif (backend := _backend_of(obj)) is not None:
+                # a tensor of a backend: saved by it in a parameter file
                 param_extension = f"parameter_{self.file_counter}"
                 param_path = self.parameter_path / param_extension
                 self.file_counter += 1
-                # Save the tensor using the appropriate backend
-                backend_key = None
-                for backend_key, backend_cls in self.backend_dict.items():
-                    if isinstance(obj, backend_cls.default_dtype):
-                        backend_cls.save_data(obj, path=param_path)  # type: ignore
-                        break
+                backend.save_data(obj, path=param_path)  # type: ignore
                 self.id_dictionary[obj_id] = {
                     SavingKeys.KEY_TYPE: SavingKeys.KEY_BACKEND_PARAMETER,
-                    SavingKeys.KEY_CLASS: backend_key,
+                    SavingKeys.KEY_CLASS: _backend_name(backend),
                     SavingKeys.KEY_VALUES: param_extension,
                 }
 
-            if obj_id not in self.id_dictionary:
-                raise TypeError(f"Object of type {type(obj)} is not serializable. \
-                    This object belongs to {type(parent_obj)}.")
+            # No case above serialized the object: it is still in the
+            # dictionary as itself.
+            if self.id_dictionary[obj_id] is obj:
+                raise TypeError(
+                    f"Object of type {type(obj)} is not serializable. "
+                    f"This object belongs to {type(parent_obj)}."
+                )
 
         return index_mapping
 
@@ -181,12 +174,15 @@ class Serializer:
         for k, v in self.id_dictionary.items():
             saving_dict[self._id_idx_mapping[k]] = v
 
+        # Build the text before opening the file, so a failing dump does not
+        # leave an empty data file behind.
+        data_text = json.dumps(saving_dict, indent=4)
         if self.compress:
             with gzip.open(self.path / SavingKeys.FILE_DATA, "wt", encoding="utf-8") as f:
-                f.write(json.dumps(saving_dict, indent=4))
+                f.write(data_text)
         else:
             with open(self.path / SavingKeys.FILE_DATA, "w", encoding="utf-8") as f:
-                f.write(json.dumps(saving_dict, indent=4))
+                f.write(data_text)
 
         # Save some general configuration data to a separate JSON file in the
         # temporary directory
@@ -312,41 +308,13 @@ class Serializable(Protocol):
             setattr(self, k, serializer.id_to_obj[v])
 
 
-class JsonSerializable(Serializable):
-    """A Serializable saved as its plain JSON data: `to_dict` gives the data, and the
-    class method `from_dict` makes the object from it again. For immutable value
-    objects, which are made whole when loaded and hold no other saved objects."""
+def _backend_of(obj: Any):
+    from qewton.backends import backend_of  # imported late: backends import config
 
-    def to_dict(self) -> dict[str, Any]:
-        """The object as plain JSON data."""
-        raise NotImplementedError
+    return backend_of(obj)
 
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Any:
-        """The object stored by `to_dict`."""
-        raise NotImplementedError
 
-    def save(self, serializer: Serializer) -> None:
-        """Adds the object to `serializer` with its JSON data (see `to_dict`)."""
-        serializer.add_objects(self, [])
-        serializer.set_serialization_data(
-            id(self),
-            {
-                SavingKeys.KEY_TYPE: SavingKeys.KEY_SERIALIZABLE,
-                SavingKeys.KEY_CLASS: self.__class__.__name__,
-                SavingKeys.KEY_MODULE: self.__class__.__module__,
-                SavingKeys.KEY_VALUES: self.to_dict(),
-            },
-        )
+def _backend_name(backend) -> str:
+    from qewton.backends import name_of
 
-    @classmethod
-    def construct_new_object(cls, serializer: Deserializer, data_config: dict) -> Any:
-        """The object made whole from its JSON data (see `from_dict`)."""
-        return cls.from_dict(data_config[SavingKeys.KEY_VALUES])
-
-    def ready_to_load(self, serializer: Deserializer, data_config: dict) -> bool:
-        """Always ready: the object depends on no other saved object."""
-        return True
-
-    def load(self, serializer: Deserializer, data_config: dict) -> None:
-        """Does nothing: `construct_new_object` made the object whole."""
+    return name_of(backend)

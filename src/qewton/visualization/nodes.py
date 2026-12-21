@@ -1,10 +1,12 @@
-from qewton.backends import Backend, DEFAULT_DL_BACKEND, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.config.axes import EllipsisAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.dtypes import Number
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import GraphAwareNode, NodeState
 from qewton.visualization.auto import auto_plot
 from qewton.visualization.figure import Figure
+from qewton.backends.selection import backend_or_in_use
 
 
 class PlotNode(GraphAwareNode[TensorType]):
@@ -24,7 +26,12 @@ class PlotNode(GraphAwareNode[TensorType]):
     exists - narrowing it upfront isn't possible, so an incompatible
     connection is only ever caught at forward() time, via auto_plot's/the
     underlying Plot's own validation.
+
+    Drawing is an effect outside the computation: the node has no
+    properties (it is neither `TRACEABLE` nor `REPLAYABLE`).
     """
+
+    properties: frozenset[NodeProperty] = frozenset()
 
     # TODO: enhance this for dash apps etc later
     ellipsis_axes = EllipsisAxes()
@@ -35,9 +42,10 @@ class PlotNode(GraphAwareNode[TensorType]):
         show: bool = True,
         save_path: str | None = None,
         name: str | None = None,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
         **plot_kwargs,
     ) -> None:
+        backend = backend_or_in_use(backend)
         self.plot_type = plot_type
         self.show = show
         self.save_path = save_path

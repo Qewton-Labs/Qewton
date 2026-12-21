@@ -19,12 +19,6 @@ grid can be sliced without being built as a product; a curvilinear grid is
 no product of point sets and has no factors. A point filter is no product
 either and stays with the grid; its factors have none.
 
-## `SampledGeometry` is shared, not copied
-`SampledGeometry.__deepcopy__` returns the object itself. Data configurations
-are deep-copied (e.g. a node's dynamic configuration from its static one),
-and every copy must keep referencing the object that the owning sampler
-updates in each forward pass.
-
 ## Mesh availability is checked via the `mesh` attribute
 Code that needs a mesh (e.g. plotting) checks `getattr(geometry, "mesh", None) is not None`
 instead of the geometry's class. A `SampledGeometry` exposes a mesh only when
@@ -50,6 +44,16 @@ geometry still compute correctly, without changing the geometry:
   device: points are brought there and the result is moved back. Since that
   transfer can be costly, it issues a `DeviceTransferWarning` suggesting
   `to(device)`.
+
+## Public methods in the base class, implementations in the geometries
+
+`Geometry` and `BoundaryGeometry` define `sample_random_uniform`,
+`sample_grid`, `contains`, `normal` and `create_mesh`; a concrete geometry
+implements `_sample_random_uniform`, `_sample_grid`, `_contains`, `_normal`
+and `_create_mesh`. The public methods run the implementations on the
+device of the call (the `device` argument, or that of the points for
+`contains`): a backend computing elsewhere by default (TensorFlow, on its
+first GPU) is told so once per call (backends DECISIONS, "Placement of computations").
 
 ## Samplers mesh their own geometry
 A `PointSampler` meshes its geometry for visualization and caches the mesh

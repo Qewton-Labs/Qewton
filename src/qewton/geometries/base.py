@@ -2,6 +2,7 @@
 and :class:`BoundaryGeometry`."""
 
 from __future__ import annotations
+from abc import abstractmethod
 from collections.abc import Iterable
 from enum import Enum, auto
 from types import EllipsisType
@@ -14,6 +15,7 @@ from qewton.config.variables import Variable
 from qewton.config.devices import Device, cpu
 from qewton.config.saving.saving import Serializable
 from qewton.backends.base import ComputingBackend, TensorType
+from qewton.backends.selection import backend_or_in_use
 from qewton.backends import DEFAULT_DL_BACKEND
 from qewton.geometries.markers import Marker
 
@@ -63,6 +65,9 @@ class Geometry(Serializable, Generic[TensorType]):
             equations built from it take; defaults to the class name.
 
     Attributes:
+        name (str or None): A name given to the geometry, e.g. a TeX formula
+            such as ``\\Gamma`` or ``\\partial\\Omega``; None until set.
+            Not set by the library itself, a boundary starts without one.
         variable (Variable): The variable that belongs to this geometry.
         name (str): The name of the geometry; see :meth:`named`.
         dim (int or None): The dimension, taken from `variable` if it is not
@@ -94,21 +99,26 @@ class Geometry(Serializable, Generic[TensorType]):
         variable: Variable | None = None,
         dim: int | None = None,
         shape: tuple[int | None, ...] | EllipsisType = ...,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         name: str | None = None,
     ):
         self._name: str | None = None
         if name is not None:
             self.name = name
-        self.variable = variable if variable is not None else Variable()
+        self.variable = variable if variable is not None else Variable.empty()
+        self.name: str | None = None
         self._dim = dim
+        # a tuple, also where the shape of a tensor is an object of its
+        # library (TensorFlow's TensorShape)
+        if shape is not ... and not isinstance(shape, int):
+            shape = tuple(shape)
         self.shape: tuple[int | None, ...] | EllipsisType = shape
         if variable is not None and dim is not None:
             assert variable.dim == dim
         self.regions = {}
         self._user_volume = None
         self.boundary_object: BoundaryGeometry | None = None
-        self.backend = backend
+        self.backend = backend_or_in_use(backend)
         self._device: Device | str = cpu
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
@@ -185,7 +195,7 @@ class Geometry(Serializable, Generic[TensorType]):
         """
         return self.backend.to(data, device)
 
-    def _transfer(self, data, device: Device | str, warn: bool = True):
+    def _moved_to(self, data, device: Device | str, warn: bool = True):
         """`data` (e.g. points or a result) moved to `device`.
 
         Used by discrete geometries, which compute on their own device: points
@@ -208,10 +218,12 @@ class Geometry(Serializable, Generic[TensorType]):
         or scalar tensors, on this geometry's device."""
         return self.backend.build_tensor([float(b) for b in bounds], device=self.device)
 
-    @staticmethod
-    def _device_of(points) -> Device | str:
-        """The device of `points`, the CPU for data without one."""
-        return getattr(points, "device", cpu)
+    def _device_of(self, points) -> Device:
+        """The device of `points`: that of a tensor of this geometry's
+        backend, the CPU for other data (e.g. lists)."""
+        if isinstance(points, self.backend.default_dtype):
+            return self.backend.device_of(points)
+        return cpu
 
     @property
     def boundary(self) -> BoundaryGeometry:
@@ -330,14 +342,20 @@ class Geometry(Serializable, Generic[TensorType]):
                     p_s == s or s is None
                 ), f"Default shape {self.shape} does not match provided points"
 
-        dis_geo = DiscreteGeometry(
+        from qewton.geometries.discrete.point_cloud import PointCloud
+
+        # The given points as a plain point set of this geometry's variable.
+        dis_geo = PointCloud(
             variable=self.variable,
-            dim=self.dim,
-            shape=shape,
             discretization_points=discretization_points,
+            backend=self.backend,
         )
         dis_geo.discretization_of = self
         return dis_geo
+
+    #: Whether this geometry consists of given points (and cells), so that
+    #: nothing discretizes it further.
+    is_discrete = False
 
     def is_discretization_of(
         self, other_geometry: Geometry  # pylint: disable=unused-argument
@@ -367,6 +385,16 @@ class Geometry(Serializable, Generic[TensorType]):
         Raises:
             NotImplementedError: If the geometry does not support meshing.
         """
+        with self.backend.on(device):
+            return self._create_mesh(
+                max_vertex_distance=max_vertex_distance, device=device
+            )
+
+    def _create_mesh(
+        self, max_vertex_distance: float | None = None, device: Device = cpu
+    ):
+        """:meth:`create_mesh`, computing on `device`; implemented by the
+        geometries that can be meshed."""
         raise NotImplementedError()
 
     def set_region(self, name, description):
@@ -437,6 +465,14 @@ class Geometry(Serializable, Generic[TensorType]):
         Returns:
             TensorType: The sampled points, shape ``(n_points, dim)``.
         """
+        with self.backend.on(device):
+            return self._sample_random_uniform(n_points, device=device)
+
+    def _sample_random_uniform(
+        self, n_points: int, device: Device | str = cpu
+    ) -> TensorType:
+        """:meth:`sample_random_uniform`, computing on `device`; implemented
+        by every geometry that can be sampled."""
         raise NotImplementedError()
 
     def sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
@@ -449,6 +485,12 @@ class Geometry(Serializable, Generic[TensorType]):
         Returns:
             TensorType: The sampled points, shape ``(n_points, dim)``.
         """
+        with self.backend.on(device):
+            return self._sample_grid(n_points, device=device)
+
+    def _sample_grid(self, n_points: int, device: Device | str = cpu) -> TensorType:
+        """:meth:`sample_grid`, computing on `device`; implemented by every
+        geometry that can be sampled on a grid."""
         raise NotImplementedError()
 
     def __and__(self, other):
@@ -489,10 +531,29 @@ class Geometry(Serializable, Generic[TensorType]):
             TensorType: Boolean tensor of shape ``(n_points, 1)``, ``True``
                 where the point lies inside.
         """
+        with self.backend.placed((points,)):
+            return self._contains(points)
+
+    def _contains(self, points):
+        """:meth:`contains`, computing on the device of the points;
+        implemented by every concrete geometry."""
         raise NotImplementedError()
 
+    @classmethod
+    def construct_new_object(cls, serializer, data_config: dict) -> Any:
+        """See :meth:`Serializable.construct_new_object`. Files of format
+        version 1 hold a placeholder as `Geometry`, abstract since: it loads
+        as a :class:`PlaceholderGeometry`."""
+        target = PlaceholderGeometry if cls is Geometry else cls
+        return target.__new__(target)
+
+    @abstractmethod
     def bounding_box(self):
         """Compute the axis-aligned bounds of the geometry.
+
+        Every concrete geometry implements it, which also makes `Geometry`
+        itself abstract: a geometry is always of a concrete kind; an unknown
+        one is a :class:`PlaceholderGeometry`.
 
         Returns:
             TensorType: Tensor of length ``2 * dim`` of the form
@@ -545,8 +606,20 @@ class Geometry(Serializable, Generic[TensorType]):
                 computed volume.
         """
         if self._user_volume is None:
-            return self._get_volume()
+            return float(self._get_volume())
         return self._user_volume
+
+
+class PlaceholderGeometry(Geometry[TensorType]):
+    """Stands in for a geometry not known yet, e.g. of geometry axes
+    declared only by their shape; it has a shape but no extent.
+
+    Args:
+        variable, dim, shape, backend: As for :class:`Geometry`.
+    """
+
+    def bounding_box(self):
+        raise ValueError("A placeholder geometry has no extent.")
 
 
 class Structure(Enum):
@@ -632,15 +705,18 @@ class DiscreteGeometry(Geometry[TensorType]):
         :meth:`axis_coordinates` for :attr:`Structure.GRID`.
     """
 
+    is_discrete = True
+
     def __init__(
         self,
         shape: tuple[int, ...],
         variable: Variable | None = None,
         dim: int | None = None,
         discretization_points: TensorType | None = None,
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         name: str | None = None,
     ):
+        backend = backend_or_in_use(backend)
         super().__init__(
             variable=variable, dim=dim, shape=shape, backend=backend, name=name
         )
@@ -648,17 +724,33 @@ class DiscreteGeometry(Geometry[TensorType]):
         self.discretization_points = discretization_points
         self.point_filter: TensorType | None = None
 
+    @classmethod
+    def construct_new_object(cls, serializer, data_config: dict) -> Any:
+        """See :meth:`Serializable.construct_new_object`. Files of format
+        version 1 hold plain point sets as `DiscreteGeometry`, abstract since:
+        they load as a :class:`~qewton.geometries.discrete.point_cloud.PointCloud`."""
+        from qewton.geometries.discrete.point_cloud import PointCloud
+
+        target = PointCloud if cls is DiscreteGeometry else cls
+        return target.__new__(target)
+
+    # Every kind of discrete geometry says how its points are connected,
+    # which also makes `DiscreteGeometry` itself abstract; a plain set of
+    # points is a PointCloud.
     @property
+    @abstractmethod
     def structure(self) -> Structure:
-        return Structure.POINTS
+        """How the points are connected."""
 
     @property
+    @abstractmethod
     def topological_dim(self) -> int:
-        return 0
+        """Dimension of the cells: 0 for points, 1 for curves, ..."""
 
     @property
+    @abstractmethod
     def cells(self) -> np.ndarray | None:
-        return None
+        """Point indices per cell; None for points without cells."""
 
     @property
     def boundary_cells(self) -> np.ndarray:
@@ -837,13 +929,19 @@ class BoundaryGeometry(Geometry[TensorType]):
         Returns:
             TensorType: The normal vectors, shape ``(n_points, dim)``.
         """
+        with self.backend.on(device):
+            return self._normal(points, device=device)
+
+    def _normal(self, points, device: Device | str = cpu) -> TensorType:
+        """:meth:`normal`, computing on `device`; implemented by every
+        boundary."""
         raise NotImplementedError()
 
     def sample_grid(
         self,
         n_points: int,
         device: Device | str = cpu,
-        include_normals: bool = False,  # pylint: disable=unused-argument
+        include_normals: bool = False,
     ) -> TensorType | tuple[TensorType, TensorType]:
         """Sample grid points on the boundary.
 
@@ -857,13 +955,22 @@ class BoundaryGeometry(Geometry[TensorType]):
             TensorType or tuple of TensorType: The points, or
                 ``(points, normals)`` if `include_normals` is ``True``.
         """
-        return super().sample_grid(n_points)
+        with self.backend.on(device):
+            return self._sample_grid(
+                n_points, device=device, include_normals=include_normals
+            )
+
+    def _sample_grid(
+        self, n_points: int, device: Device | str = cpu, include_normals: bool = False
+    ) -> TensorType | tuple[TensorType, TensorType]:
+        """:meth:`sample_grid`, computing on `device`."""
+        raise NotImplementedError()
 
     def sample_random_uniform(
         self,
         n_points: int,
         device: Device | str = cpu,
-        include_normals: bool = False,  # pylint: disable=unused-argument
+        include_normals: bool = False,
     ) -> TensorType | tuple[TensorType, TensorType]:
         """Sample uniformly distributed random points on the boundary.
 
@@ -877,7 +984,16 @@ class BoundaryGeometry(Geometry[TensorType]):
             TensorType or tuple of TensorType: The points, or
                 ``(points, normals)`` if `include_normals` is ``True``.
         """
-        return super().sample_random_uniform(n_points)
+        with self.backend.on(device):
+            return self._sample_random_uniform(
+                n_points, device=device, include_normals=include_normals
+            )
+
+    def _sample_random_uniform(
+        self, n_points: int, device: Device | str = cpu, include_normals: bool = False
+    ) -> TensorType | tuple[TensorType, TensorType]:
+        """:meth:`sample_random_uniform`, computing on `device`."""
+        raise NotImplementedError()
 
 
 ####################################

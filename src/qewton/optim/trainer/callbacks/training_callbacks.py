@@ -1,14 +1,29 @@
 """Callbacks that evaluate graphs and functions or cache data during
 training."""
 
+from contextlib import ExitStack
 from typing import Any, Callable
 
+from qewton.backends import resolve_backend
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.training_controllers import TrainerState, OptimizationPhase
+from qewton.optim.trainer.training_step import NodeIterations
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs.graphs import Graph
 from qewton.constraints.base import Constraint
 from qewton.data.dataloaders.base import DataNode
+
+
+def _with_constant_parameters(state: TrainerState):
+    """The context in which the parameters of the current optimization
+    phase are constants (``grad.constant``): an evaluation keeps no
+    derivatives with respect to them (e.g. autograd graphs in torch)."""
+    phase = state.current_optimization_phase
+    parameters = None if phase is None else phase.parameters
+    if parameters is None:
+        return ExitStack()
+    values = parameters.values()
+    return parameters.bound([resolve_backend(value).grad.constant(value) for value in values])
 
 
 def _record_losses(state: TrainerState, phase: EvaluationPhase, entries) -> None:
@@ -31,7 +46,13 @@ class GraphEvalCallback(Callback):
     Every `evaluation_interval` steps, all graphs are run in
     `evaluation_phase` and the loss of each constraint is stored in
     ``state.losses[evaluation_phase]`` under the constraint name. In the
-    training phase the losses include the constraint weights.
+    training phase the losses include the constraint weights. The step of
+    the runs (see :meth:`Graph.run`) is the trainer's iteration, so all
+    evaluations of one optimization step (e.g. of L-BFGS) see the same
+    batches and random numbers. The parameters are constants in these runs
+    (``grad.constant``): they keep no derivatives with respect to them; the
+    graphs keep the values of the runs as constants (``Graph.run``), so the
+    memory of derivatives computed in them is freed after the run.
 
     Args:
         graphs: The graphs to run.
@@ -41,6 +62,9 @@ class GraphEvalCallback(Callback):
         evaluation_interval (int, optional): The number of steps between
             evaluations. Defaults to 1.
         priority (int, optional): The priority of this callback. Defaults to 0.
+        compiled (bool, optional): Whether the graphs run compiled, keeping
+            only the losses of the constraints (see :meth:`Graph.run`).
+            Defaults to False.
 
     Attributes:
         graphs (set of Graph): The graphs to run.
@@ -57,12 +81,14 @@ class GraphEvalCallback(Callback):
         constraints: list[Constraint] | set[Constraint],
         evaluation_interval=1,
         priority=0,
+        compiled: bool = False,
     ) -> None:
         super().__init__(priority)
         self.graphs = graphs
         self.evaluation_phase = evaluation_phase
         self.evaluation_interval = evaluation_interval
         self.constraints = constraints
+        self.compiled = compiled
 
     def _graph_of(self, constraint: Constraint) -> Graph:
         """The graph among `graphs` that contains `constraint`."""
@@ -82,8 +108,15 @@ class GraphEvalCallback(Callback):
             ValueError: If two different constraints have the same name.
         """
         if phase_idx % self.evaluation_interval == 0:
-            for graph in self.graphs:
-                graph.run(self.evaluation_phase)
+            with _with_constant_parameters(state):
+                for graph in self.graphs:
+                    graph.run(
+                        self.evaluation_phase,
+                        compiled=self.compiled,
+                        keep=[c.loss_port for c in self.constraints if c in graph.nodes],
+                        step=state.iteration,
+                        constant=True,
+                    )
 
             _record_losses(
                 state,
@@ -106,9 +139,15 @@ class GraphEvalCallback(Callback):
 class FunctionEvalCallback(Callback):
     """Callback that records the values of functions as losses.
 
-    Every `evaluation_interval` steps, each function is called with the
-    step index and the trainer state, and its result is stored in
-    ``state.losses[evaluation_phase]`` under the function's name.
+    Every `evaluation_interval` steps, the nodes are set to the mode of
+    `evaluation_phase` (e.g. batch norms normalize by the batch and update
+    their running statistics in `TRAIN` only) and to the trainer's
+    iteration as step (:meth:`~qewton.graphs.nodes.Node.set_step`), then
+    each function is called with the step index and the trainer state, and
+    its result is stored in ``state.losses[evaluation_phase]`` under the
+    function's name. The functions draw random numbers from a key of
+    `seed`, the phase and the iteration (``random.keyed``), so all
+    evaluations of one optimization step (e.g. of L-BFGS) draw the same.
 
     Args:
         functions: The functions to evaluate.
@@ -116,12 +155,19 @@ class FunctionEvalCallback(Callback):
         evaluation_interval (int, optional): The number of steps between
             evaluations. Defaults to 1.
         priority (int, optional): The priority of this callback. Defaults to 0.
+        nodes (list[Node], optional): The nodes the functions evaluate.
+            Defaults to none.
+        seed (int | None, optional): The seed of the keys the functions
+            draw from in the backends of `nodes`. None (default) draws it
+            from the backend's generator at the first evaluation, so
+            `set_seed` determines it.
 
     Attributes:
         functions (list of callable): The functions to evaluate.
         evaluation_phase (EvaluationPhase): The phase the values are recorded
             for.
         evaluation_interval (int): The number of steps between evaluations.
+        nodes (list[Node]): The nodes set to the mode of the phase.
     """
 
     def __init__(
@@ -130,11 +176,15 @@ class FunctionEvalCallback(Callback):
         evaluation_phase: EvaluationPhase,
         evaluation_interval=1,
         priority=0,
+        nodes: list | None = None,
+        seed: int | None = None,
     ) -> None:
         super().__init__(priority)
         self.functions = functions
         self.evaluation_phase = evaluation_phase
         self.evaluation_interval = evaluation_interval
+        self.nodes = nodes or []
+        self.iterations = NodeIterations(self.nodes, evaluation_phase, seed)
 
     def training_step(self, phase_idx: int, state: TrainerState):
         """Evaluate the functions and record their values, if the step is
@@ -148,10 +198,12 @@ class FunctionEvalCallback(Callback):
             ValueError: If two different functions have the same name.
         """
         if phase_idx % self.evaluation_interval == 0:
+            with self.iterations.at(state.iteration), _with_constant_parameters(state):
+                values = [fn(phase_idx, state) for fn in self.functions]
             _record_losses(
                 state,
                 self.evaluation_phase,
-                ((fn.__name__, fn, fn(phase_idx, state)) for fn in self.functions),
+                ((fn.__name__, fn, value) for fn, value in zip(self.functions, values)),
             )
 
 

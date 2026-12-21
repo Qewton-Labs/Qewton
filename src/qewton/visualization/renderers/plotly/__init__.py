@@ -8,10 +8,10 @@ from plotly import graph_objects as go
 from plotly.subplots import make_subplots
 
 from qewton.visualization.axes import Selector, SliderAxis, TimeAxis
+from qewton.visualization.plots.graph.result import GraphLayoutResult
 from qewton.visualization.plots.result import (
     ArrowResult,
     BarResult,
-    GraphLayoutResult,
     HeatmapResult,
     ImageResult,
     LineResult,

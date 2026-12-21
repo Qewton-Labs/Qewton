@@ -1,26 +1,17 @@
-import inspect
 import pytest
 
 from qewton.config.saving.callables import save, load
-from qewton.backends.base import ComputingBackend
 from qewton.geometries.continuous.domains_2d.circle import Circle
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.geometries.discrete.grid_geometry import GridGeometry
 from qewton.geometries.discrete.point_cloud import PointCloud
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
 from qewton.config.variables import Variable
+from backend_registry import BACKENDS
 
 
-def all_subclasses(cls):
-    result = []
-    for sub_cls in cls.__subclasses__():
-        if not inspect.isabstract(sub_cls) and hasattr(sub_cls, "math"):
-            result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(ComputingBackend)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

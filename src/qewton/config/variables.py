@@ -6,62 +6,43 @@ from qewton.config.saving.saving import Serializable
 
 
 class Variable(Serializable):
-    """A named quantity or coordinate, e.g. the output u of a function or the
-    space coordinate x, compared by name and dim; the order of children matters.
+    """A named quantity of the data, e.g. ``u`` with 1 or ``x`` with 2
+    components; ports and axes refer to it by identity, not by name.
 
-    A variable with an integer dim above 1 gets its own components as children
-    (x_1, x_2 for x). A product such as `x * t` is a composite variable whose
-    children are the variables it is made of.
+    A Variable of several dims has a child per dim (`<name>_<i>`), or the
+    given children in order. Combining Variables (`x * t`) gives a composite
+    named after its parts. The placeholder for "no variable" is
+    :meth:`empty`, the only Variable without a name.
+
+    Variables are values: two are equal if their names, dims and children
+    are (``==``), and copies are equal to the original. Composing them
+    (``u * p``) builds a new Variable and leaves its parts unchanged; the
+    order of the children matters.
 
     Args:
-        name: The name.
-        dim: The number of components, a tuple for values with several axes (a
-            matrix), or None if unknown.
-        children: The variables it is composed of, if it is a composite.
-        parent: The variable it is part of.
+        name: The name of the quantity; required and not empty.
+        dim: The number of dims (one child per dim), a tuple for several
+            axes, or None for a dim given by the children or open.
+        children: The parts of a composite, in order.
+        parent: The composite this Variable is a part of.
 
-    Attributes:
-        name (str or None): The name.
-        dim (int, tuple of int or None): The number of components, or the
-            shape of a value with several axes.
-        children (list of Variable): Its own components, or the variables it is
-            composed of.
-        parent (Variable or None): The variable it is part of; a variable's
-            first product also becomes its parent.
-        is_composite (bool): Whether it is composed of other variables, as x * t
-            is; its own components do not make it composite.
-        quantities (list of Variable): The distinct quantities it bundles, in
-            order: [u, p] for u * p, [x] for x and [x_1] for its component x_1.
-        quantity (Variable): The quantity it is part of: x for its component
-            x_1, else itself.
-        value_shape (tuple of int or None): The shape of one value: () for dim
-            1, (n,) for dim n, the dim for a tuple; None for an unknown dim.
-            Unlike `shape`, a scalar has no axis.
+    Raises:
+        ValueError: If the name is empty, or dims and children disagree.
     """
-
-    def __deepcopy__(self, memo):
-        # Variables are objects with reference identity, not names (the
-        # same principle that makes Scale an object rather than a string
-        # key) - two ports/configs are "the same quantity" exactly when
-        # they share one Variable instance. Every node's dynamic
-        # DataConfiguration is a deepcopy of its static one
-        # (Node.copy_data_config_of_port), so without this, a caller who
-        # deliberately passes the same Variable to two different nodes
-        # would still see two different (deep-copied) objects looking back
-        # from each node's own dynamic config - silently defeating any
-        # identity-based comparison. Exempted from copying instead, the
-        # same way SampledGeometry.__deepcopy__ already exempts itself for
-        # an analogous reason.
-        return self
 
     def __init__(
         self,
-        name: str | None = None,
+        name: str,
         dim: int | tuple[int, ...] | None = None,
         children: list[Variable] | None = None,
         parent: Variable | None = None,
     ):
-        self.name = name
+        if not name:
+            raise ValueError(
+                "A Variable needs a name; Variable.empty() is the placeholder "
+                "for no variable."
+            )
+        self.name: str | None = name
         self.parent = parent
 
         if children is None:
@@ -86,8 +67,6 @@ class Variable(Serializable):
             overall_dim = 0
             c_dim_is_none = False
             for child in children:
-                if child.parent is None:
-                    child.parent = self
                 if isinstance(child.dim, tuple):
                     raise ValueError("Children cannot have multiple axes.")
                 if isinstance(child.dim, int):
@@ -113,8 +92,15 @@ class Variable(Serializable):
                 self.children = []
 
     @classmethod
-    def empty(cls):
-        return cls()
+    def empty(cls) -> Variable:
+        """The placeholder for "no variable", e.g. of a geometry without one:
+        no name, no dims, no children (see :attr:`is_empty`)."""
+        placeholder = cls.__new__(cls)
+        placeholder.name = None
+        placeholder.parent = None
+        placeholder.dim = None
+        placeholder.children = []
+        return placeholder
 
     @staticmethod
     def _component_name(name: str | None, index: int) -> str:
@@ -237,12 +223,7 @@ class Variable(Serializable):
         if not isinstance(other, Variable):
             # Not a composition: let the other operand handle it, e.g. t * u.
             return NotImplemented
-        new_var = Variable(name=f"({self.name}, {other.name})", children=[self, other])
-        if self.parent is None:
-            self.parent = new_var
-        if other.parent is None:
-            other.parent = new_var
-        return new_var
+        return Variable(name=f"({self.name}, {other.name})", children=[self, other])
 
     __add__ = __mul__
 
@@ -266,7 +247,7 @@ class Variable(Serializable):
         children = []
         name = "("
         if len(data) == 0:
-            return cls()
+            return cls.empty()
         for k, v in data.items():
             if isinstance(v, (int, tuple)):
                 children.append(Variable(name=k, dim=v))

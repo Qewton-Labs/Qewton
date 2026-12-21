@@ -72,6 +72,7 @@ from .array_operations import (
     Squeeze,
     Unsqueeze,
     ConcatVariables,
+    AsVariable,
     ConcatNode,
     SetItem,
     Reshape,
@@ -81,7 +82,7 @@ from .array_operations import (
     ReshapeAtDim,
 )
 from .derivatives import (
-    GradientTracking,
+    DifferentialOperator,
     Gradient,
     Laplacian,
     NormalDerivative,

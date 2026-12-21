@@ -5,15 +5,16 @@ from qewton.algorithms.dl_models.deeponet.merge_nodes import DefaultMerger
 from qewton.algorithms.dl_models.fcn import FCN
 from qewton.algorithms.building_blocks.array_operations import Flatten
 from qewton.algorithms.building_blocks.activation_functions import ReLU
-from qewton.backends import DEFAULT_DL_BACKEND, ComputingBackend, TensorType
+from qewton.backends import ComputingBackend, TensorType
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import Graph
 from qewton.config.variables import Variable
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
-from qewton.config.data_configurations import DataConfiguration
+from qewton.config.data_configurations import DataConfiguration, DynamicDataConfiguration
 from qewton.config.axes import AxesDim, EllipsisAxes, BatchAxes
 from qewton.config.dtypes import Number
+from qewton.backends.selection import backend_or_in_use
 
 
 class FCNDeepONet(DeepONet[TensorType]):
@@ -108,12 +109,13 @@ class FCNDeepONet(DeepONet[TensorType]):
         output_strategy: DefaultMerger.MERGE_TYPES = "split",
         activations: type[Node] | HyperParameter = ReLU,
         name="FCNDeepONet",
-        backend: type[ComputingBackend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[ComputingBackend[TensorType]] | None = None,
         **kwargs,
     ):
         # The points of a branch sample (e.g. sensors) and of a trunk sample
         # (where the output is evaluated) are independent; the output has
         # the points of the trunk.
+        backend = backend_or_in_use(backend)
         self.branch_points = EllipsisAxes()
         self.trunk_points = EllipsisAxes()
         self.batch_axes = BatchAxes(None)
@@ -197,10 +199,12 @@ class FCNDeepONet(DeepONet[TensorType]):
 
         return merge_node, branch_net, trunk_net
 
-    def relate(self, branch: DataConfiguration, trunk: DataConfiguration) -> None:
+    def relate(
+        self, branch: DynamicDataConfiguration, trunk: DynamicDataConfiguration
+    ) -> None:
         """The branch network takes a branch sample flattened: all its dims
         but the batch dim have `branch_size` values together."""
-        branch.flatten(1).dim(-1).merge(AxesDim(self.branch_size))
+        branch.flatten(1).merge_dim(-1, AxesDim(self.branch_size))
 
     def build(self) -> None:
         """Rebuild branch, trunk and merge node for the current

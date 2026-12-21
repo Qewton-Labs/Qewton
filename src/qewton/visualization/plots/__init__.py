@@ -10,8 +10,12 @@ from .result import (
     ArrowResult,
     ParallelCoordinatesResult,
     ParallelDimension,
+)
+from .graph.result import (
     NodeCategory,
     PortLayout,
+    TextLayout,
+    LabelFrame,
     NodeLayout,
     ClusterBox,
     EdgeLayout,
@@ -29,6 +33,6 @@ from .data import (
     VectorPlot,
     drawable_geometry,
 )
-from .table import TablePlot, ParallelCoordinatesPlot, TableHeatMap, TableScatter
+from .table import TablePlot, ParallelCoordinatesPlot, TableBar, TableHeatMap, TableLine, TableScatter
 from .geometry import GeometryPlot
 from .graph import GraphPlot

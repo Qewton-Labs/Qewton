@@ -10,17 +10,26 @@ from qewton.config.variables import Variable
 
 from qewton.constraints.weight_functions import ConstraintWeightFunction
 from qewton.graphs.control_nodes.wrapper_node import FunctionWrappingNode
+from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.graphs import Graph
 
 from qewton.graphs.control_nodes.graph_node import GraphNode, FromFunctionNode
 
-from qewton.backends import DEFAULT_DL_BACKEND, Backend, TensorType
+from qewton.backends import Backend, TensorType
 from qewton.constraints.base import ConstraintObjective
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.nodes import Node
 
 from qewton.constraints.base import Constraint
+from qewton.backends.selection import backend_or_in_use
+
+
+class AutogradResidual(FunctionWrappingNode):
+    """The residual of a `PINNConstraint` that is not tracked: a function that
+    differentiates its inputs with the library's autograd itself."""
+
+    properties = frozenset({NodeProperty.DIFFERENTIATES_INPUTS})
 
 
 class PINNConstraint(Constraint, GraphNode):
@@ -52,10 +61,14 @@ class PINNConstraint(Constraint, GraphNode):
             weight factor. If ``None``, the constraint is always active.
         track_residual: If ``True``, the residual function is traced into a
             graph
-            (:class:`~qewton.graphs.control_nodes.graph_node.FromFunctionNode`);
-            otherwise it is called directly as an opaque function
-            (:class:`~qewton.graphs.control_nodes.wrapper_node.FunctionWrappingNode`).
-            Ignored if `residual` is a node.
+            (:class:`~qewton.graphs.control_nodes.graph_node.FromFunctionNode`),
+            whose differential operators differentiate through it; otherwise
+            it is called directly as opaque code that differentiates its inputs
+            with the library's autograd
+            (:class:`~qewton.graphs.control_nodes.wrapper_node.FunctionWrappingNode`
+            declaring ``DIFFERENTIATES_INPUTS``). Opaque code without
+            derivatives (e.g. a Dirichlet condition) is passed as a
+            ``FunctionWrappingNode`` instead. Ignored if `residual` is a node.
         objective: Whether the constraint is minimized or maximized.
         evaluated_in_mode: The evaluation phase in which the constraint is
             evaluated.
@@ -81,8 +94,9 @@ class PINNConstraint(Constraint, GraphNode):
         track_residual: bool = True,
         objective: ConstraintObjective = ConstraintObjective.MINIMIZE,
         evaluated_in_mode: EvaluationPhase = EvaluationPhase.ALWAYS,
-        backend: type[Backend[TensorType]] = DEFAULT_DL_BACKEND,
+        backend: type[Backend[TensorType]] | None = None,
     ):
+        backend = backend_or_in_use(backend)
         self.track_residual = track_residual
         if name is None:
             name = getattr(residual, "__name__", "<lambda>")
@@ -90,13 +104,13 @@ class PINNConstraint(Constraint, GraphNode):
                 name = "PINNConstraint"
 
         if reduction is None:
-            reduction = MSN()
+            reduction = MSN(backend=backend)
         # construct residual node
         if isinstance(residual, Node):
             self.residual_node = residual
         else:
             assert callable(residual)
-            node_cls = FromFunctionNode if track_residual else FunctionWrappingNode
+            node_cls = FromFunctionNode if track_residual else AutogradResidual
             self.residual_node = node_cls(residual, backend=backend)
 
             sig = inspect.signature(residual).parameters.values()

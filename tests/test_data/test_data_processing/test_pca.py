@@ -1,7 +1,6 @@
-import inspect
 import pytest
 
-from qewton.backends.base import ComputingBackend, DeepLearningBackend
+from qewton.backends.base import DeepLearningBackend
 from qewton.config.devices import cpu, cuda, cuda_available
 from qewton.data.dataloaders.base import DataNode
 from qewton.data.data_processing.pca import PCANode, InversePCANode
@@ -9,19 +8,11 @@ from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import OutputPort, NodeState
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.axes import BatchAxes, AxesDim, EllipsisAxes
+from backend_registry import BACKENDS
 
 
-def all_subclasses(cls):
-    """Recursively get all subclasses of a class."""
-    result = []
-    for sub_cls in cls.__subclasses__():
-        if not inspect.isabstract(sub_cls) and hasattr(sub_cls, "math"):
-            result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(ComputingBackend)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 
 

@@ -6,7 +6,7 @@ import pytest
 
 pd = pytest.importorskip("pandas")
 
-from qewton.optim.tuner.results.analyzer import TuningAnalyzer  # noqa: E402
+from qewton.analyzers import TuningAnalyzer  # noqa: E402
 from qewton.optim.tuner.results.tune_results import TuneResultCollector  # noqa: E402
 from qewton.visualization import (
     FacetAxis,

@@ -1,24 +1,17 @@
 import pytest
 
+from qewton.backends import resolve_backend
 from qewton.algorithms.dl_models.deeponet.deeponet_fcn import FCNDeepONet
-from qewton.backends.base import DeepLearningBackend
 from qewton.config.devices import cpu, cuda, cuda_available
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, OutputPort
+from backend_registry import DL_BACKENDS
 
 
-def all_subclasses(cls):
-    """Recursively get all subclasses of a class."""
-    result = []
-    for sub_cls in cls.__subclasses__():
-        result.append(sub_cls)
-        result.extend(all_subclasses(sub_cls))
-    return result
 
 
-BACKENDS = all_subclasses(DeepLearningBackend)
 devices = [cpu, cuda(0)] if cuda_available() else [cpu]
 
 
@@ -26,7 +19,7 @@ class Values(Node):
     """A node providing a fixed value."""
 
     def __init__(self, value):
-        super().__init__(name="values")
+        super().__init__(name="values", backend=resolve_backend(value))
         self.value = value
         self._output_ports = [
             OutputPort(DataConfiguration.of_value(value), node=self, name="out")
@@ -54,7 +47,7 @@ def evaluated(model, device, *values):
     return graph.value_of(model.output_ports[0])
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_fcn_deeponet_initialization_single_output(backend):
     model = FCNDeepONet(
         trunk_input=2,
@@ -74,7 +67,7 @@ def test_fcn_deeponet_initialization_single_output(backend):
     assert len(model.output_ports) == 1
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_fcn_deeponet_initialization_with_variable_output(backend):
     output_var = Variable("u", 3)
     model = FCNDeepONet(
@@ -94,7 +87,7 @@ def test_fcn_deeponet_initialization_with_variable_output(backend):
     assert model.output_ports[0].data_configuration.feature_axes.variables is output_var
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_fcn_deeponet_eval_single_output(backend, device):
     model = FCNDeepONet(
@@ -117,7 +110,7 @@ def test_fcn_deeponet_eval_single_output(backend, device):
     assert output.shape[2] == 1
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 @pytest.mark.parametrize("output_strategy", ["split", "split_branch", "split_trunk"])
 def test_fcn_deeponet_eval_multi_output_strategies(backend, device, output_strategy):
@@ -141,7 +134,7 @@ def test_fcn_deeponet_eval_multi_output_strategies(backend, device, output_strat
     assert output.shape == (6, 3, 4)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("device", devices)
 def test_fcn_deeponet_setup_rebuilds_a_reset_model(backend, device):
     model = FCNDeepONet(
@@ -183,7 +176,7 @@ def test_fcn_deeponet_setup_rebuilds_a_reset_model(backend, device):
     assert graph.value_of(model.output_ports[0]).shape == (4, 3, 3)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 def test_fcn_deeponet_can_not_be_called_before_its_branch_size_is_known(backend):
     model = FCNDeepONet(
         trunk_input=2, branch_input=1, output=1, trunk_hidden_neurons=4,
@@ -194,7 +187,7 @@ def test_fcn_deeponet_can_not_be_called_before_its_branch_size_is_known(backend)
         model(backend.math.zeros((2, 3, 1)), backend.math.zeros((2, 3, 2)))
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", DL_BACKENDS)
 @pytest.mark.parametrize("output_strategy", ["split", "split_branch", "split_trunk"])
 def test_fcn_deeponet_branch_and_trunk_with_their_own_points(backend, output_strategy):
     model = FCNDeepONet(
