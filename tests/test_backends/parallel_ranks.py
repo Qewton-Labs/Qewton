@@ -63,4 +63,10 @@ def sleeps(backend):
     time.sleep(600)
 
 
+def sleeps_after_writing_its_pid(backend, directory: str):
+    with open(os.path.join(directory, f"rank{backend.parallel.rank()}"), "w") as file:
+        file.write(str(os.getpid()))
+    time.sleep(600)
+
+
 # endregion

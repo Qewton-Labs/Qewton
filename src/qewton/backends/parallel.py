@@ -5,10 +5,12 @@ starts the processes the same way for all of them."""
 from __future__ import annotations
 
 import multiprocessing as mp
+import multiprocessing.connection
 import os
 import pickle
 import queue
 import socket
+import threading
 import time
 import traceback
 from abc import abstractmethod
@@ -46,7 +48,9 @@ class ParallelBackend(Backend[TensorType], protocol=True):
         Args:
             rank: This process's number in the world, from 0.
             world: The number of processes.
-            coordinator: `host:port` where rank 0 waits for the others.
+            coordinator: `host:port` where rank 0 waits for the others;
+                a backend may use the ports after it too, one per rank
+                (TensorFlow's workers).
         """
 
     @staticmethod
@@ -232,13 +236,18 @@ class _RemoteTraceback(Exception):
         return self.args[0]
 
 
-def _rank(backend, payload: bytes, rank: int, world: int, coordinator: str, gpu: str, results) -> None:
-    """The process of `rank`: starts the runtime of `backend`, runs the
-    function of `payload` and reports to `results` (rank, error, value).
-    `payload` is unpickled after the start: its values may be values of the
-    backend, and JAX starts its runtime only before its first value."""
+def _rank(backend, receiver, rank: int, world: int, coordinator: str, gpu: str, results) -> None:
+    """The process of `rank`: receives the pickled function and arguments
+    from `receiver`, starts the runtime of `backend`, runs the function and
+    reports to `results` (rank, error, value). The payload is unpickled
+    after the start: its values may be values of the backend, and JAX
+    starts its runtime only before its first value. The rank ends when the
+    controller does, also when it is killed."""
     os.environ["CUDA_VISIBLE_DEVICES"] = gpu
+    threading.Thread(target=_end_with, args=(mp.parent_process(),), daemon=True).start()
     try:
+        payload = receiver.recv_bytes()
+        receiver.close()
         backend.parallel.start(rank, world, coordinator)
         results.put((rank, None, _dumps(_called(payload))))
     except BaseException as error:  # reported to the controller, which raises it
@@ -252,6 +261,17 @@ def _rank(backend, payload: bytes, rank: int, world: int, coordinator: str, gpu:
     backend.parallel.stop()
 
 
+def _send(sender, payload: bytes) -> None:
+    """Sends `payload` through `sender` and closes it; a rank that ended
+    before reading it is reported by the controller's watch of the ranks."""
+    try:
+        sender.send_bytes(payload)
+    except OSError:
+        pass
+    finally:
+        sender.close()
+
+
 def _called(payload: bytes) -> Any:
     """What the function of `payload` returns for its arguments. Nothing of
     them outlives the call, so the rank can stop its runtime (torch's NCCL
@@ -260,10 +280,27 @@ def _called(payload: bytes) -> Any:
     return function(*args)
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def _end_with(controller) -> None:
+    """Ends this process once `controller`, its parent, has ended."""
+    mp.connection.wait([controller.sentinel])
+    os._exit(1)
+
+
+def _free_ports(count: int) -> int:
+    """The first of `count` consecutive ports free on this machine."""
+    while True:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            first = probe.getsockname()[1]
+        if first + count > 65536:
+            continue
+        try:
+            for port in range(first, first + count):
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        return first
 
 
 def run_on_ranks(
@@ -304,15 +341,23 @@ def run_on_ranks(
     world = len(devices)
     gpus = ["" if isinstance(device, CPU) else str(device.index) for device in devices]
     payload = _dumps((function, args))
-    coordinator = f"127.0.0.1:{_free_port()}"
+    coordinator = f"127.0.0.1:{_free_ports(len(devices))}"
     context = mp.get_context("spawn")
     results = context.Queue()
+    # the payload goes through a pipe of its own, not with the process: a
+    # rank that ends before reading it then breaks the pipe, where the
+    # start of a process would wait for it forever
+    receivers, senders = zip(*(context.Pipe(duplex=False) for _ in range(world)))
     ranks = [
-        context.Process(target=_rank, args=(backend, payload, rank, world, coordinator, gpus[rank], results), daemon=True)
+        context.Process(
+            target=_rank, args=(backend, receivers[rank], rank, world, coordinator, gpus[rank], results), daemon=True
+        )
         for rank in range(world)
     ]
-    for process in ranks:
+    for process, receiver, sender in zip(ranks, receivers, senders):
         process.start()
+        receiver.close()
+        threading.Thread(target=_send, args=(sender, payload), daemon=True).start()
     deadline = None if timeout is None else time.monotonic() + timeout
     values: dict[int, Any] = {}
     try:

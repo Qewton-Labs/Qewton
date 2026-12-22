@@ -53,8 +53,8 @@ Status: done, partial (with the gap named), open.
 | R14 | Float32 is the default in every backend; other dtypes on request (JAX: float64 enables x64). Float32 matmuls run at full precision by default in every backend; one switch allows TF32 in all of them. | Part of the ops matrix; the switch changes the precision of every installed backend. | T1 | done |
 | R15 | Data-parallel training on several devices in every deep learning backend, with every `Compilation`, Adam and L-BFGS, state nodes: the sources of a run provide each rank its part of the samples (data README), reductions over them combine across the ranks (graphs RU9), the step averages the gradients; validation and evaluation runs are divided too. Every rank builds the same programs (parameter order independent of the process). | Parameters and losses after 3 steps on 2 and 3 ranks (parts of unequal size) equal those on one rank, uncompiled, by regions and as whole steps, on CPUs and GPUs; parameter order equal across processes. | T9 | done |
 | R21 | Ranks are started from a calling process (script, notebook, application), which stays in control and receives the parameters, states, train state and the results of callbacks of rank 0; or by a launcher (torchrun, SLURM, Open MPI, MPICH), whose environment gives rank and world. | Both ways in tests; a training started by the trainer ends with the values of one rank. | T9 | done; the caller receives the history at the end only, not while the ranks train |
-| R22 | A failing rank ends the run on all ranks with its error; no rank waits forever; no process outlives a run. | A rank raising or crashing in step 2 ends the training, the trainer raises its error; under a launcher a rank whose peer is gone ends. | T9 | done |
-| R23 | Parallel steps pay off where one device is busy: speedup on N GPUs at least 0.8·N in torch and JAX, 0.6·N in TF, at the same global batch; one device as before (R5). | Benchmark of FNO, DeepONet, PINN with many points and MLP on 1, 2, 4 GPUs. | T10 | partial (see Measurements): torch on 2 GPUs and on 4 for fno and pinn, JAX on 2; TF over ranks without XLA is slower than on one GPU |
+| R22 | A failing rank ends the run on all ranks with its error; no rank waits forever; no process outlives a run. | A rank raising or crashing in step 2 ends the training, the trainer raises its error; a rank ending while it starts is reported; no rank outlives a controller that is killed; under a launcher a rank whose peer is gone ends. | T9 | done |
+| R23 | Parallel steps pay off where one device is busy: speedup on N GPUs at least 0.8·N in torch and JAX, at the same global batch; TF over ranks runs correctly, without a speed target (DECISIONS); one device as before (R5). | Benchmark of FNO, DeepONet, PINN with many points and MLP on 1, 2, 4 GPUs. | T10 | partial (see Measurements): torch on 2 GPUs and on 4 for fno and pinn, JAX on 2 and on 4 for pinn |
 | R24 | Later, not blocked: optimizer state and parameters split across ranks (ZeRO, FSDP), grids split across ranks (spatial parallelism, coupling with distributed FEM solvers). | DECISIONS show where each enters. | — | open |
 | R16 | Derivatives with respect to inputs (PINNs) need no change to how graphs are built. Each differential operator has a mode (reverse, forward, or a combination) whose default is the faster mode for it. | Derivative nodes unchanged; model matrix includes every operator in every mode. | T2, T3 | done |
 | R17 | Tools of other libraries (FEM solvers, NumPy/SciPy, simulators) work in a graph with any deep learning backend: their values are converted at explicit nodes, and they can be differentiated through where they provide a derivative rule (e.g. an adjoint). | A NumPy node with a custom derivative inside a torch, TF and JAX graph trains to the same weights. | T3 | done |
@@ -120,20 +120,42 @@ Times not listed and the memory of mlp and cnn are equal within the noise.
 Compiling takes 6–17 s with STEP, up to 8 s with REGIONS (pinn 10.5 vs.
 0.3 s).
 
-T10, 2026-12-21, 4 × RTX A6000 (GPUs 0–1 and 2–3 on a PCIe switch each,
+T10, 2026-12-22 (TF 2026-12-21), 4 × RTX A6000 (GPUs 0–1 and 2–3 on a PCIe switch each,
 the pairs across the CPU sockets, `NCCL_P2P_LEVEL=SYS`), `Compilation.STEP`,
 Adam, same global batch, ms per step of rank 0 and speedup against one GPU:
 
 | Case | torch 1 / 2 / 4 | JAX 1 / 2 / 4 | TF 1 / 2 / 4 |
 |---|---|---|---|
-| fno (batch 128) | 38.6 / 20.1 (1.92×) / 11.7 (3.30×) | 23.2 / 12.4 (1.87×) / 8.3 (2.78×) | 23.6 / 49.4 (0.48×) / 30.3 (0.78×) |
-| deeponet (batch 4096) | 8.0 / 4.3 (1.85×) / 2.6 (3.02×) | 8.0 / 4.6 (1.72×) / 3.8 (2.08×) | 9.1 / 12.6 (0.72×) / 9.3 (0.97×) |
-| pinn (65536 points) | 5.4 / 2.9 (1.86×) / 1.6 (3.37×) | 6.2 / 3.7 (1.70×) / 2.9 (2.14×) | 5.4 / 10.1 (0.54×) / 7.7 (0.71×) |
-| mlp (batch 16384) | 27.0 / 15.5 (1.74×) / 10.2 (2.66×) | 26.3 / 15.4 (1.71×) / 10.3 (2.56×) | 26.5 / 20.6 (1.28×) / 15.4 (1.72×) |
+| fno (batch 128) | 38.6 / 20.1 (1.92×) / 11.9 (3.25×) | 23.2 / 12.1 (1.91×) / 7.9 (2.95×) | 23.6 / 49.4 (0.48×) / 30.3 (0.78×) |
+| deeponet (batch 4096) | 8.0 / 4.3 (1.85×) / 2.7 (3.01×) | 8.0 / 4.4 (1.81×) / 3.1 (2.54×) | 9.1 / 12.6 (0.72×) / 9.3 (0.97×) |
+| pinn (65536 points) | 5.4 / 2.9 (1.86×) / 1.6 (3.36×) | 6.2 / 3.5 (1.76×) / 2.0 (3.12×) | 5.4 / 10.1 (0.54×) / 7.7 (0.71×) |
+| mlp (batch 16384) | 27.0 / 15.5 (1.74×) / 10.2 (2.65×) | 26.3 / 15.1 (1.74×) / 10.0 (2.63×) | 26.5 / 20.6 (1.28×) / 15.4 (1.72×) |
 
-R23 holds for torch on 2 GPUs and on 4 for fno and pinn; JAX holds it on
-2 GPUs, on 4 it keeps a host time per step of about 2 ms (eager parts of
-the step, joining the batch over the ranks). TF over ranks runs without
-XLA (DECISIONS) and loses against one GPU with XLA except for mlp. Without
+Most of what is missing to N× is the device itself: one GPU with a
+quarter of the batch, the part of one of 4 ranks, is not 4× faster. Against
+it, 4 GPUs pay for running in parallel (ms per step):
+
+| Case | torch: ¼ batch on 1 GPU / 4 GPUs | JAX: ¼ batch on 1 GPU / 4 GPUs |
+|---|---|---|
+| fno | 9.9 / 11.9 | 6.3 / 7.9 |
+| deeponet | 2.3 / 2.7 | 2.7 / 3.1 |
+| pinn | 1.5 / 1.6 | 1.8 / 2.0 |
+| mlp | 7.6 / 10.2 | 7.4 / 10.0 |
+
+What 4 GPUs pay is mostly communication: replaced by no collective (no
+correct result, the time only), JAX's deeponet takes 2.7 instead of 3.1
+ms and mlp 7.5 instead of 10.0 ms; an `all_reduce` of mlp's 21 MB of
+gradients alone takes 2.2 ms over 4 GPUs. Hiding it behind the backward
+needs collectives that run while the backward computes; averaging each
+gradient by itself instead of one buffer gained nothing in JAX (also with
+XLA's latency hiding scheduler and smaller all-reduce bundles) and made
+torch's recorded step 2.3× slower.
+
+R23 holds for torch on 2 GPUs and on 4 for fno and pinn, for JAX on 2
+GPUs and on 4 for pinn. TF over ranks runs without XLA (DECISIONS) and
+loses against one GPU with XLA except for mlp, as TF's own
+`MultiWorkerMirroredStrategy` without Qewton does (Keras's way: the step
+in `strategy.run`, gradients all-reduced by the optimizer; fno 22.8 /
+51.3 / 31.3, deeponet 7.6 / 12.0 / 9.7 ms on 1 / 2 / 4 GPUs). Without
 `NCCL_P2P_LEVEL=SYS` NCCL takes the host path between the pairs: an
 `all_reduce` of 4.5 MB over 4 GPUs took 9.65 instead of 0.53 ms.

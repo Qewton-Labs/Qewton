@@ -471,9 +471,8 @@ inside:
 | Backend | `Compilation.STEP` over ranks |
 |---|---|
 | torch | the collectives are part of the compiled gradient and recorded in the step's CUDA graph with NCCL (Inductor and NCCL checked on RTX A6000); the rank is part of the generator seed of the recording, so every rank draws its own numbers |
-| JAX | the step (and L-BFGS's evaluation) runs in `shard_map` over one device per rank (`OverRanks`), each value the rank's block of an array over the ranks, joined along its
-first axis without a copy (a scalar as a block of one); shape-type checks are off, as cotangents made inside derivatives do not carry the type of varying values |
-| TF | the step runs in the rank's replica (`strategy.run` in `tf.function`) without XLA: collectives inside XLA functions crash the process (TF 2.20, NCCL; GPUs of compute capability 6.1 and 8.6) |
+| JAX | the step (and L-BFGS's evaluation) runs in `shard_map` over one device per rank (`OverRanks`), each array the rank's block of an array over the ranks, joined along its first axis without a copy, each scalar the rank's own of a replicated value (results keep their scalars apart, as their layout is fixed before tracing); values the last call returned or got go in as the arrays they were, as joining one costs about 0.5 ms of host time and making a scalar of a block of one as much; shape-type checks are off, as cotangents made inside derivatives do not carry the type of varying values |
+| TF | the step runs in the rank's replica (`strategy.run` in `tf.function`) without XLA: collectives inside XLA functions crash the process (TF 2.20, NCCL; GPUs of compute capability 6.1 and 8.6), also in TF's own `MultiWorkerMirroredStrategy` without Qewton; Keras turns XLA off under a distribution strategy for this reason and all-reduces the gradients once per step with the same collectives (each about 1–2 ms, torch's 0.1 ms). TF over ranks is kept correct but not tuned further: XLA-compiled plan regions between the collectives would gain (fno on 2 GPUs 47 → 25 ms) but still lose against one GPU and need a step that runs regions inside STEP for one backend only; TF is used to bring in existing TF code as nodes, where torch and JAX serve training on several GPUs |
 
 A batch that does not divide by N gives parts of unequal size. torch and
 TF trace or record each rank's own step. JAX compiles one program for all
@@ -485,6 +484,16 @@ XLA orders independent collectives by a cost model of the shapes, so
 differing shapes may order them differently and hang.
 
 ### Failures (R22)
+
+`run_on_ranks` sends a rank its function and arguments through a pipe of
+its own after the rank started, not as arguments of the process:
+starting a process writes its arguments into a pipe whose reading end
+the controller still holds, so a rank that ends while it starts (e.g. a
+script without `if __name__ == "__main__"`, which each rank runs again)
+would leave the controller waiting forever. A rank ends when the
+controller ends, also when it is killed. TF's workers listen on the
+ports after the coordinator's, one per rank, so all of them are taken
+free.
 
 A rank reports its result or its error before it stops its runtime
 (stopping waits for the other ranks in JAX). torch's NCCL cannot end

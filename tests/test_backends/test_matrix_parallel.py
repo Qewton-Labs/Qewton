@@ -131,6 +131,71 @@ def test_a_failing_rank_ends_all_ranks(failure):
     assert time.monotonic() - start < 100
 
 
+CONTROLLER = textwrap.dedent(
+    """
+    import sys
+    from parallel_ranks import sleeps_after_writing_its_pid
+    from qewton.backends.parallel import run_on_ranks
+    from qewton.backends.torch.base import TorchBackend
+    from qewton.config.devices import cpu
+
+    run_on_ranks(sleeps_after_writing_its_pid, [cpu, cpu], TorchBackend, args=(TorchBackend, sys.argv[1]))
+    """
+)
+
+
+def test_no_rank_outlives_a_controller_that_is_killed(tmp_path):
+    here = os.path.dirname(__file__)
+    controller = subprocess.Popen(
+        [sys.executable, "-c", CONTROLLER, str(tmp_path)],
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join([here, os.environ.get("PYTHONPATH", "")])),
+    )
+    try:
+        files = [tmp_path / f"rank{rank}" for rank in range(2)]
+        deadline = time.monotonic() + 200
+        while not all(file.exists() and file.read_text() for file in files):
+            assert time.monotonic() < deadline and controller.poll() is None
+            time.sleep(0.5)
+        pids = [int(file.read_text()) for file in files]
+        controller.terminate()
+        controller.wait(timeout=60)
+        deadline = time.monotonic() + 30
+        while any(_alive(pid) for pid in pids) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        assert not any(_alive(pid) for pid in pids)
+    finally:
+        controller.kill()
+
+
+UNGUARDED = textwrap.dedent(
+    """
+    from qewton.backends.parallel import run_on_ranks
+    from qewton.backends.torch.base import TorchBackend
+    from qewton.config.devices import cpu
+
+    # no `if __name__ == "__main__"`: each rank runs this script again while
+    # it starts and ends before it reads its payload (more than a pipe holds)
+    run_on_ranks(print, [cpu, cpu], TorchBackend, args=(b"x" * 10_000_000,))
+    """
+)
+
+
+def test_a_rank_that_ends_while_it_starts_is_reported(tmp_path):
+    script = tmp_path / "unguarded.py"
+    script.write_text(UNGUARDED)
+    run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=300)
+    assert run.returncode != 0
+    assert "without a result" in run.stderr
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 # endregion
 
 # region: started by a launcher
@@ -188,9 +253,9 @@ LAUNCHED = textwrap.dedent(
 @pytest.mark.slow
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
 def test_ranks_started_by_a_launcher_communicate(backend):
-    from qewton.backends.parallel import _free_port
+    from qewton.backends.parallel import _free_ports
 
-    port = str(_free_port())
+    port = str(_free_ports(2))
     tests = os.path.dirname(os.path.dirname(__file__))
     ranks = [
         subprocess.Popen(
@@ -246,9 +311,9 @@ ENDS_WITHOUT_PEER = {
 @pytest.mark.slow
 @pytest.mark.parametrize("backend", _slow_beyond_torch(DL_BACKEND_PARAMS))
 def test_a_rank_whose_peer_is_gone_does_not_wait_forever(backend):
-    from qewton.backends.parallel import _free_port
+    from qewton.backends.parallel import _free_ports
 
-    port = str(_free_port())
+    port = str(_free_ports(2))
     tests = os.path.dirname(os.path.dirname(__file__))
     ranks = [
         subprocess.Popen(
