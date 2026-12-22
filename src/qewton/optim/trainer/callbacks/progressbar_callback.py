@@ -9,7 +9,7 @@ class ProgressBarCallback(Callback):
 
     The training loss is read (waiting for the step on the device) only
     when the bar is drawn anew, at most about ten times per second, and
-    shown from the next drawing on."""
+    shown from the next drawing on. Only the main process shows it."""
 
     def __init__(self, priority=-100) -> None:
         super().__init__(priority)
@@ -30,10 +30,11 @@ class ProgressBarCallback(Callback):
         self.progress_bar = tqdm(
             total=state.current_optimization_phase.max_iterations.value,
             desc="Optimization Phase " + str(self.phase_counter),
+            disable=not state.is_main_process,
         )
 
     def on_train_step_end(self, state: TrainerState):
-        if self.progress_bar.update(1):
+        if self.progress_bar.update(1) and not self.progress_bar.disable:
             self.progress_bar.set_postfix({"loss": state.total_train_loss}, refresh=False)
 
     def on_optimization_phases_end(self, state: TrainerState):

@@ -10,7 +10,9 @@ from qewton.backends.transfer import CompletedTransfer, Transfer
 from qewton.config.axes import BatchAxes, AxesDim
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.dtypes import Int64
+from qewton.backends.parallel import agreed
 from qewton.config.saving.loading import Deserializer
+from qewton.config.saving.saving import Transient, persistent_state
 from qewton.data.dataloaders.base import DataNode
 from qewton.data.datasets import DataSet
 from qewton.graphs.nodes import NodeState, OutputPort, InputPort
@@ -84,6 +86,9 @@ class DataLoader(DataNode[TensorType]):
             training split has fewer samples than one batch.
     """
 
+    #: What it holds on its device; started anew on another device.
+    _on_device = Transient(factory=lambda: LoaderDeviceState())
+
     def __init__(
         self,
         data_set: DataSet,
@@ -119,13 +124,8 @@ class DataLoader(DataNode[TensorType]):
         self.test_permutation = []
         self._permutation_splits = {}
         self._phase_data_sets = {}
-        # per phase: the position in its split, the batch started ahead and
-        # the step of the last batch with the batch
+        # per phase: the position in its split
         self._progress: dict[EvaluationPhase, int] = {}
-        self._next_batches: dict[EvaluationPhase, _StartedBatch] = {}
-        self._last_batches: dict[EvaluationPhase, tuple[int, Any]] = {}
-        self._placed_splits: dict[EvaluationPhase, Any] = {}
-        self._step_positions: dict = {}
         if self.data_set.data_set_loaded:
             self._setup_iteration()
 
@@ -202,9 +202,7 @@ class DataLoader(DataNode[TensorType]):
         phases (Train, Val, Test).
         """
         self._progress = {}
-        self._next_batches = {}
-        self._last_batches = {}
-        self._placed_splits = {}
+        self._on_device = LoaderDeviceState()
         self._set_permutation()
         self._split_permutation()
 
@@ -279,20 +277,20 @@ class DataLoader(DataNode[TensorType]):
         split_indices = self._permutation_splits[self.mode]
         if len(split_indices) == 0:
             return
-        last = self._last_batches.get(self.mode)
+        last = self._on_device.last_batches.get(self.mode)
         if self.step is not None and last is not None and last[0] == self.step:
             return last[1]
         start = self._batch_start(split_indices)
         started = self._start_batch(start)
-        self._batch_done(split_indices, start + len(started.indices))
+        self._batch_done(split_indices, start + self._size_from(split_indices, start))
         # the next batch starts before this one is waited for: a transfer
         # that waits for the device's queue (TensorFlow) then waits only for
         # the steps before this one
-        self._next_batches[self.mode] = self._start_batch(self._progress[self.mode])
+        self._on_device.next_batches[self.mode] = self._start_batch(self._progress[self.mode])
         batch = started.transfer.result()
         batch = tuple(batch) if len(batch) > 1 else batch[0]
         if self.step is not None:
-            self._last_batches[self.mode] = (self.step, batch)
+            self._on_device.last_batches[self.mode] = (self.step, batch)
         return batch
 
     def _batch_start(self, split_indices: np.ndarray) -> int:
@@ -341,13 +339,18 @@ class DataLoader(DataNode[TensorType]):
         (varying); advances the position as :meth:`forward` does."""
         split_indices = self._permutation_splits[self.mode]
         start = self._batch_start(split_indices)
-        size = min(self.current_batch_size, len(split_indices) - start)
+        size = self._size_from(split_indices, start)
+        part = self._part_of(size)
         order = self._order_on_device()
         self._batch_done(split_indices, start + size)
         device = self.backend.device_of(order)
         return tuple(self._phase_data_sets[self.mode].arrays), (
-            order, self._position(start, device), self._positions(size, device)
+            order, self._position(start + part.start, device), self._positions(part.stop - part.start, device)
         )
+
+    def _size_from(self, split_indices: np.ndarray, start: int) -> int:
+        """The size of the batch of the split from `start` over all ranks."""
+        return min(self.current_batch_size, len(split_indices) - start)
 
     def forward_in_step(self, fixed: tuple, varying: tuple):
         """The batch gathered from the data arrays at the positions of the
@@ -365,23 +368,25 @@ class DataLoader(DataNode[TensorType]):
         if isinstance(order, np.ndarray):
             device = self.backend.device_of(self._phase_data_sets[self.mode].arrays[0])
             order = self.backend.build_tensor(order, dtype=Int64, device=device)
-            self._placed_splits[self.mode] = order
+            self._on_device.placed_splits[self.mode] = order
         return order
 
     def _position(self, start: int, device):
         """`start` on `device`, made once per start (a copy to the device
         each step would wait for the device in some backends)."""
         key = ("start", start, device)
-        if key not in self._step_positions:
-            self._step_positions[key] = self.backend.build_tensor(start, dtype=Int64, device=device)
-        return self._step_positions[key]
+        positions = self._on_device.positions
+        if key not in positions:
+            positions[key] = self.backend.build_tensor(start, dtype=Int64, device=device)
+        return positions[key]
 
     def _positions(self, size: int, device):
         """0, ..., size - 1 on `device`, made once per size."""
         key = ("range", size, device)
-        if key not in self._step_positions:
-            self._step_positions[key] = self.backend.math.arange(size, dtype=Int64, device=device)
-        return self._step_positions[key]
+        positions = self._on_device.positions
+        if key not in positions:
+            positions[key] = self.backend.math.arange(size, dtype=Int64, device=device)
+        return positions[key]
 
     def _restart_split(self, split_indices: np.ndarray) -> None:
         self._progress[self.mode] = 0
@@ -391,16 +396,19 @@ class DataLoader(DataNode[TensorType]):
                 self._phase_rngs[self.mode] = np.random.default_rng(order)
             self._phase_rngs[self.mode].shuffle(split_indices)
             # splits are views of one permutation: every order changed
-            self._placed_splits = {}
+            self._on_device.placed_splits = {}
 
     def _start_batch(self, start: int) -> "_StartedBatch":
         """The batch of the current split from position `start`: the one
         the phase started before if it has the same data set and indices,
         else a new one."""
-        stop = start + self.current_batch_size
-        indices = self._permutation_splits[self.mode][start:stop].copy()
+        split_indices = self._permutation_splits[self.mode]
+        stop = start + self._size_from(split_indices, start)
+        part = self._part_of(stop - start)
+        stop, start = start + part.stop, start + part.start
+        indices = split_indices[start:stop].copy()
         data_set = self._phase_data_sets[self.mode]
-        started = self._next_batches.pop(self.mode, None)
+        started = self._on_device.next_batches.pop(self.mode, None)
         if (
             started is not None
             and started.data_set is data_set
@@ -417,36 +425,46 @@ class DataLoader(DataNode[TensorType]):
     def _placed_split(self):
         """The order of the current split placed by its data set (see
         `DataSet.placed_indices`), once per order."""
-        if self.mode not in self._placed_splits:
+        placed = self._on_device.placed_splits
+        if self.mode not in placed:
             data_set = self._phase_data_sets[self.mode]
             order = self._permutation_splits[self.mode]
-            self._placed_splits[self.mode] = data_set.placed_indices(order)
-        return self._placed_splits[self.mode]
+            placed[self.mode] = data_set.placed_indices(order)
+        return placed[self.mode]
+
+    @property
+    def sample_axes(self) -> BatchAxes:
+        return self.batch_axes
+
+    def provide_part(self, rank: int, world: int) -> None:
+        """As :meth:`DataNode.provide_part`; the ranks agree on the orders
+        (those of rank 0), so their parts make up every batch."""
+        super().provide_part(rank, world)
+        seed = agreed(self.backend, self._order_seed)
+        if seed != self._order_seed:
+            self._order_seed = seed
+            self._rng = np.random.default_rng(seed)
+            self._phase_rngs = {}
+            if self.data_set.data_set_loaded:
+                self._setup_iteration()
 
     def to(self, device):
         """Move the loader to `device`: what was started or placed on the
-        device before (the next batch, the placed orders, the batch of the
-        last step, the positions of a batch) is dropped and made anew on the
+        device before (`LoaderDeviceState`) is dropped and made anew on the
         new device."""
         if device != self._device:
-            self.__dict__.update(_empty_device_state())
+            self._on_device = LoaderDeviceState()
         super().to(device)
 
-    def __getstate__(self):
-        # a started batch is bound to its device stream and is started anew;
-        # placed orders are placed anew
-        return {**self.__dict__, **_empty_device_state()}
-
     def _collect_serializable_attributes(self) -> tuple[list, list]:
-        # As for pickling, what is bound to the device is not saved. The
-        # splits are split from the order again on load: saved, they would
-        # be loaded as copies, no longer views of one order.
-        state = self.__getstate__()
-        del state["_permutation_splits"]
         # A numpy Generator can not be saved: the states of the bit
         # generators are, so a loaded loader shuffles on where this one
         # stopped. They are saved as JSON text, since a dict is only filled
         # after load() is called.
+        state = persistent_state(self)
+        # The splits are split from the order again on load: saved, they
+        # would be loaded as copies, no longer views of one order.
+        del state["_permutation_splits"]
         state["_rng"] = json.dumps(self._rng.bit_generator.state)
         state["_phase_rngs"] = json.dumps(
             [
@@ -487,11 +505,22 @@ class DataLoader(DataNode[TensorType]):
         return False
 
 
-def _empty_device_state() -> dict:
-    """The state of a DataLoader bound to its device, empty: the started
-    next batches, the batches of the last steps, the placed orders and the
-    positions of a batch."""
-    return {"_next_batches": {}, "_last_batches": {}, "_placed_splits": {}, "_step_positions": {}}
+class LoaderDeviceState:
+    """What a DataLoader holds on its device, per phase: the batch started
+    ahead (`next_batches`), the batch of the last step with its step
+    (`last_batches`), the order of its split placed by its data set
+    (`placed_splits`); and positions of a batch on the device
+    (`positions`). Bound to the device and its streams, it is neither saved
+    nor copied: a copy (pickled, e.g. for another process) starts empty."""
+
+    def __init__(self) -> None:
+        self.next_batches: dict[EvaluationPhase, _StartedBatch] = {}
+        self.last_batches: dict[EvaluationPhase, tuple[int, Any]] = {}
+        self.placed_splits: dict[EvaluationPhase, Any] = {}
+        self.positions: dict[tuple, Any] = {}
+
+    def __reduce__(self):
+        return LoaderDeviceState, ()
 
 
 def _generator(state: dict) -> np.random.Generator:

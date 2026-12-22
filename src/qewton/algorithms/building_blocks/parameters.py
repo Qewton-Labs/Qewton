@@ -8,6 +8,7 @@ from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.parameters.trainable_parameters import TrainableParameters
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.axes import AxesDim, EllipsisAxes, FeatureAxes
+from qewton.config.saving.saving import Transient
 from qewton.graphs.nodes import Node, NodeState
 from qewton.backends.selection import backend_or_in_use
 from qewton.config import dtypes as qd
@@ -45,6 +46,9 @@ class ParameterNode(Node[TensorType]):
     #: they differ from the keys of runs (`Graph.run_key`).
     INITIAL_VALUES = 0x494E4954
 
+    #: The device it was moved to; a loaded node holds its values on the CPU.
+    _device = Transient(None)
+
     def __init__(
         self,
         shape: tuple[int | HyperParameter, ...],
@@ -68,7 +72,6 @@ class ParameterNode(Node[TensorType]):
         # number of GraphNodes between the node and the graph that gave it.
         self._initial_key: tuple[int, int] | None = None
         self._initial_depth = -1
-        self._device = None
         self.backend: DeepLearningBackend
         super().__init__(name, state=NodeState.UNINITIALIZED, backend=backend)
         self.output = self.output_ports[0]
@@ -77,7 +80,7 @@ class ParameterNode(Node[TensorType]):
         super().load(serializer, data_config)
         # files saved before keyed initial values: their values are drawn
         for attribute, value in (("init", XavierNormal()), ("fans", Fans()), ("dtype", qd.Float32),
-                                 ("_initial_key", None), ("_initial_depth", -1), ("_device", None)):
+                                 ("_initial_key", None), ("_initial_depth", -1)):
             self.__dict__.setdefault(attribute, value)
 
     def build(self) -> None:

@@ -2,9 +2,11 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from enum import Enum
+from math import prod
 from typing import Any, NamedTuple
 
 from qewton.backends.base import Backend, TensorType
+from qewton.backends.profile import Component, Scope
 
 
 class Compilation(Enum):
@@ -50,11 +52,15 @@ class RunInputs(NamedTuple):
             they live on the host (torch, portable keys), else the data the
             step derives them from (see `random.fold_data`).
         All are nested lists of arrays.
+        equal_parts: Whether the values the step divides across the ranks
+            of a parallel run have the same shapes on every rank; true on
+            one rank.
     """
 
     fixed: list
     varying: list
     keys: list
+    equal_parts: bool = True
 
 
 class StepFunction(ABC):
@@ -71,6 +77,35 @@ class StepFunction(ABC):
     def __call__(self, values: list, states: list, inputs: RunInputs) -> tuple[dict, list, list]:
         """The losses by name, the parameter values and the states after
         the step (see `OptimBackend.step_function`)."""
+
+    @staticmethod
+    def averaged(gradients: list, backend: type) -> list:
+        """`gradients` averaged over the ranks of a parallel run, as one
+        flat buffer per dtype (a buffer of mixed dtypes would turn real
+        gradients complex): every rank then makes the same update. The
+        losses of a run over several ranks combine their reductions with
+        the derivative times the number of ranks (`Combination.combine`),
+        so the average is the gradient of the losses over all samples. On
+        one rank, `gradients` themselves."""
+        world = backend.parallel.world()
+        if world == 1 or not gradients:
+            return gradients
+        math = backend.math
+        by_dtype: dict = {}
+        for index, gradient in enumerate(gradients):
+            by_dtype.setdefault(backend.dtype_of(gradient), []).append(index)
+        averaged = list(gradients)
+        for indices in by_dtype.values():
+            shapes = [math.shape(gradients[i]) for i in indices]
+            flat = math.concatenate([math.reshape(gradients[i], (-1,)) for i in indices])
+            with backend.profile.scope(Scope(Component.COMMUNICATION)):
+                flat = backend.parallel.all_reduce(flat) / world
+            start = 0
+            for i, shape in zip(indices, shapes):
+                size = prod(shape)
+                averaged[i] = math.reshape(flat[start:start + size], shape)
+                start += size
+        return averaged
 
     def traced(self, function: Callable) -> Callable:
         """`function`, counting each of its runs in Python in

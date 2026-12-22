@@ -187,17 +187,19 @@ def _qewton_case(case: str, sizes: dict, backend, device):
     raise ValueError(f"Unknown case {case!r}.")
 
 
-def qewton_trainer(case: str, backend_name: str, compiled, steps: int, callbacks: list):
-    """The Qewton training of a case on the first GPU: `steps` Adam (or
-    L-BFGS) steps with `callbacks`."""
+def qewton_trainer(case: str, backend_name: str, compiled, steps: int, callbacks: list, placement=None,
+                   sizes: dict | None = None):
+    """The Qewton training of a case: `steps` Adam (or L-BFGS) steps with
+    `callbacks`, on `placement` (default the first GPU), with `sizes`
+    (default those of `CASES`)."""
     import qewton
     from native_steps import LBFGS
 
     backend = qewton.backends.backend_named(backend_name)
     qewton.backends.set_seed(0)
-    device = qewton.cuda(0)
+    placement = qewton.cuda(0) if placement is None else placement
     with qewton.backends.use_backend(backend):
-        graph, constraint = _qewton_case(case, CASES[case], backend, device)
+        graph, constraint = _qewton_case(case, sizes or CASES[case], backend, placement.local_device)
     if case.endswith("-lbfgs"):
         options = {key: value for key, value in LBFGS.items() if key != "lr"}
         phase = qewton.optim.OptimizationPhase(
@@ -206,7 +208,7 @@ def qewton_trainer(case: str, backend_name: str, compiled, steps: int, callbacks
     else:
         phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(backend=backend), 1e-3, steps)
     # validation only at step 0, before the measurement: native code does not validate
-    return qewton.optim.GraphBasedTrainer([phase], [graph], [constraint], callbacks=callbacks, device=device,
+    return qewton.optim.GraphBasedTrainer([phase], [graph], [constraint], callbacks=callbacks, device=placement,
                                           enable_logging=False, compile=compiled, validation_interval=steps + 1,
                                           save_path=str(Path(os.environ.get("TMPDIR", "/tmp")) / "qewton_bench"))
 

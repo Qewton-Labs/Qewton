@@ -1,4 +1,6 @@
+from collections.abc import Callable
 from enum import Enum
+import inspect
 from typing import Any, Protocol, runtime_checkable
 from pathlib import Path
 import json
@@ -203,26 +205,72 @@ class Serializer:
         logger.info("Saving completed")
 
 
+class Transient:
+    """An attribute of a `Serializable` that is not saved: where and how a
+    run computes (e.g. a device) or what a run leaves behind (e.g. a cache,
+    the mode of the run). Saved is what an object is and what a training
+    has reached.
+
+    Declared as a class attribute, `point_cache = Transient(None)`. An
+    object that has not set the attribute, e.g. a loaded one, has its
+    default; `factory` makes a default of its own for every object (e.g.
+    `dict`).
+
+    Args:
+        default: The value of an object that has not set the attribute.
+        factory: Makes that value for every object instead.
+    """
+
+    def __init__(self, default: Any = None, factory: Callable[[], Any] | None = None):
+        self._default = default
+        self._factory = factory
+        self._name = ""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._name = name
+
+    def __get__(self, obj: Any, owner: type | None = None) -> Any:
+        if obj is None:
+            return self
+        try:
+            return obj.__dict__[self._name]
+        except KeyError:
+            value = self._default if self._factory is None else self._factory()
+            obj.__dict__[self._name] = value
+            return value
+
+    def __set__(self, obj: Any, value: Any) -> None:
+        obj.__dict__[self._name] = value
+
+
+def is_transient(cls: type, name: str) -> bool:
+    """Whether `cls` declares its attribute `name` as `Transient`."""
+    return isinstance(inspect.getattr_static(cls, name, None), Transient)
+
+
+def persistent_state(obj: Any) -> dict:
+    """The attributes of `obj` that are saved: all but those its class
+    declares `Transient`."""
+    return {key: value for key, value in obj.__dict__.items() if not is_transient(type(obj), key)}
+
+
 @runtime_checkable
 class Serializable(Protocol):
     """A protocol that defines the interface for serializable objects.
     Any class that implements this protocol should provide methods
     for saving and loading its state.
     By default, it collects all attributes in the object's __dict__
-    for serialization.
+    for serialization, except those its class declares `Transient`.
     """
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
         """
         Collects all attributes of the object that should be serialized.
-        By default, it collects all attributes in the object's __dict__.
+        By default, all attributes in the object's __dict__ but the
+        `Transient` ones.
         """
-        self_args = []
-        self_keys = []
-        for k, v in self.__dict__.items():
-            self_args.append(v)
-            self_keys.append(k)
-        return self_keys, self_args
+        state = persistent_state(self)
+        return list(state), list(state.values())
 
     def save(self, serializer: Serializer) -> None:
         """The save method is responsible for serializing the object's state.
@@ -305,7 +353,8 @@ class Serializable(Protocol):
             return  # No attributes to set
 
         for k, v in data_config[SavingKeys.KEY_SELF_ARGS].items():
-            setattr(self, k, serializer.id_to_obj[v])
+            if not is_transient(type(self), k):  # files saved before it was declared
+                setattr(self, k, serializer.id_to_obj[v])
 
 
 def _backend_of(obj: Any):

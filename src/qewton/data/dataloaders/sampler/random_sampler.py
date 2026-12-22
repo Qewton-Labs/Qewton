@@ -29,14 +29,28 @@ class RandomUniformSampler(PointSampler):
         return self.forward()
 
     def sample_points(self):
+        return self._sample(self.batch_size)
+
+    def _batch_of_part(self):
+        """Drawn on the fly, only the rank's part of the points (from the
+        key of the rank); else as the base class."""
+        if self.created_cache or self.mesh_mode or self._active_discretization is not None:
+            return super()._batch_of_part()
+        part = self._part_of(self.batch_size)
+        points, normals = self._sample(part.stop - part.start)
+        self.sampled_geometry.set_current_discretization(points, None)
+        return (points, normals) if self.compute_normals else points
+
+    def _sample(self, n_points: int):
+        """`n_points` points (and normals) drawn uniformly, filtered."""
         if self.filter_fn is None:
-            return self._internal_sampling(self.batch_size)
+            return self._internal_sampling(n_points)
         # with filtering
         points = self.backend.math.empty((0, self.geometry.dim), device=self._device)
         normals = self.backend.math.empty((0, self.geometry.dim), device=self._device)
-        current_n = self.batch_size
+        current_n = n_points
         total_sampled_points = 0
-        while len(points) < self.batch_size:
+        while len(points) < n_points:
             total_sampled_points += current_n
             new_points, new_normals = self._internal_sampling(current_n)
             filter_fulfilled = self._evaluate_filter(new_points)
@@ -49,15 +63,15 @@ class RandomUniformSampler(PointSampler):
                 )
             # Sample enough for the missing points at the acceptance rate so
             # far, ten times more while no point was accepted yet.
-            missing = self.batch_size - len(points)
+            missing = n_points - len(points)
             if len(points) == 0:
                 current_n = 10 * current_n
             else:
                 current_n = int(1.1 * missing * total_sampled_points / len(points))
             current_n = int(max(min(1.0e6, current_n), 100))
         if self.compute_normals:
-            return points[: self.batch_size], normals[: self.batch_size]
-        return points[: self.batch_size], None
+            return points[:n_points], normals[:n_points]
+        return points[:n_points], None
 
     def _internal_sampling(self, n_points):
         """Samples random uniform points from the geometry."""

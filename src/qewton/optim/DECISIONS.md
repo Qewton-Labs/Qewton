@@ -57,3 +57,30 @@ host-bound (7.6 ms native eager, 1.19 ms as one recorded step).
   every backend; where it cannot run, the step runs as `REGIONS` with a
   warning naming the reason. `DataLoader(drop_last=True)` is the default, so training
   batches have one shape and compile once.
+
+## A training over several devices
+`GraphBasedTrainer(device=DataParallel([...]))` places its graphs over
+the devices (graphs RU9); the step averages the gradients (backends
+DECISIONS).
+
+- Called in one process, `run` starts the ranks (`run_on_ranks`); each
+  trains a copy of the trainer. Rank 0 returns its parameter and state
+  values as data on the CPU, its train state (without the running phase,
+  which holds the optimizer built in that process) and the results of its
+  callbacks (`Callback.result`); the trainer sets up its graphs on the
+  first device and takes them (`take_result`). Under a launcher the
+  trainer trains in its own process.
+- Every rank starts from the parameters of rank 0 (broadcast at the
+  start), so the ranks stay equal step by step.
+- Callbacks run on every rank, in the same order at the same steps: what
+  they compute communicates (a validation run combines its reductions,
+  gathering values gathers from every rank), and a collective one rank
+  leaves out waits forever. Decisions taken from their results are then
+  equal everywhere.
+- What acts outside the process happens once, and the objects acting
+  outside know it: loggers, the progress bar and the save directory ask
+  `TrainerState.is_main_process` (rank 0 of the optimizers' backend); the
+  main process chooses the directory, the ranks agree on it. A callback
+  author needs no rule of their own.
+- The trainer sets no timeout on its ranks: a training may take days. A
+  failing rank ends the training (backends DECISIONS).

@@ -13,6 +13,7 @@ import jaxlib
 from jax._src.core import trace_state_clean  # no public API tells whether JAX traces
 
 from qewton.backends.jax.device import get_jax_device
+from qewton.backends.jax.parallel import JaxParallelBackend, OverRanks
 from qewton.backends.profile import DeviceTrace, Event, MemoryStats, NamedScope, ProfileBackend, Scope
 from qewton.backends.xla_profile import Span, XlaProgram, events_of
 from qewton.config.devices import CUDA, Device
@@ -28,25 +29,37 @@ class JaxProgram:
     Args:
         function: The function.
         name: What it computes, e.g. ``"step"``.
+        over_ranks: Whether, on several ranks, the function runs over them
+            (:class:`~qewton.backends.jax.parallel.OverRanks`): a function
+            whose values combine across the ranks inside it (a whole
+            training step).
         options: Options of `jax.jit` (e.g. ``donate_argnums``).
     """
 
     _numbers = itertools.count()
 
-    def __init__(self, function: Callable, name: str, **options: Any) -> None:
+    def __init__(self, function: Callable, name: str, over_ranks: bool = False, **options: Any) -> None:
         @functools.wraps(function)
         def named(*args):
             return function(*args)
 
         named.__name__ = f"{name}_{next(self._numbers)}"
         self.module = f"jit_{named.__name__}"
-        self.jitted = jax.jit(named, **options)
+        self._over_ranks = (
+            OverRanks(named, options.get("static_argnums", ()))
+            if over_ranks and JaxParallelBackend.world() > 1
+            else None
+        )
+        self.jitted = jax.jit(named if self._over_ranks is None else self._over_ranks, **options)
 
     def __call__(self, *args):
+        if self._over_ranks is not None:
+            args = self._over_ranks.over_ranks(args)
         trace = JaxTrace.running
         if trace is not None and self.module not in trace.programs:
             trace.programs[self.module] = XlaProgram.from_text(self.jitted.lower(*args).compile().as_text())
-        return self.jitted(*args)
+        results = self.jitted(*args)
+        return results if self._over_ranks is None else self._over_ranks.own(results)
 
 
 class JaxTrace(DeviceTrace):

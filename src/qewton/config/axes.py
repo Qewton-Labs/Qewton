@@ -25,6 +25,12 @@ class Axes(Serializable):
     is_ellipsis = False
     #: Whether the kind of this axes (batch, geometry, features) is known.
     kind_known = False
+    #: Whether a node computes every element along axes it declares of this
+    #: kind on its own (the convention of the config README, "What a node
+    #: computes along its axes"): along batch axes and ellipses it does,
+    #: along geometry and feature axes, and axes of unknown kind, it may mix
+    #: elements.
+    elements_apart = False
     #: HyperParameters bound to this object; axes have none of their own.
     parameters: tuple = ()
 
@@ -176,6 +182,7 @@ class BatchAxes(Axes):
     """
 
     kind_known = True
+    elements_apart = True
 
 
 class GeometryAxes(Axes):
@@ -404,6 +411,7 @@ class EllipsisAxes(Axes):
     """
 
     is_ellipsis = True
+    elements_apart = True
 
     @property
     def is_open(self) -> bool:

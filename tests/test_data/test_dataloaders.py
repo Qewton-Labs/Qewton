@@ -228,6 +228,8 @@ def test_a_loaded_data_loader_shuffles_on_where_the_saved_one_stopped(tmp_path):
         loader.forward()
     save(loader, tmp_path / "loader")
     loaded = load(tmp_path / "loader")
+    # the mode is set by each run, not saved (config V3)
+    loaded.set_mode(EvaluationPhase.TRAIN)
 
     for _ in range(4):
         assert torch.equal(loaded.forward(), loader.forward())

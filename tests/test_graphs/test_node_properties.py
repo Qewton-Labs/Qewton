@@ -1,8 +1,10 @@
-"""What nodes declare about themselves: `Node.properties`.
+"""What nodes declare about themselves: `Node.properties` (in every mode)
+and `Node.properties_in` (in one mode).
 
-Every class that declares properties of its own is listed in DECLARED, so
-that a new declaration is a deliberate change of this table. Containers
-(GraphNodes) take their properties from their inner nodes.
+Every class that declares properties of its own is listed in DECLARED, and
+every class whose properties depend on the mode in IN_MODE, so that a new
+declaration is a deliberate change of these tables. Containers (GraphNodes)
+take their properties from their inner nodes.
 """
 
 from __future__ import annotations
@@ -20,10 +22,12 @@ from qewton.graphs.control_nodes.wrapper_node import FunctionWrappingNode
 from qewton.graphs.graphs import Graph
 from qewton.graphs.node_properties import DEFAULT_PROPERTIES, NodeProperty
 from qewton.graphs.nodes import Node
+from qewton.optim.base import EvaluationPhase
 
 TRACEABLE, REPLAYABLE, STATEFUL = NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL
 REVERSE_ONLY, RANDOM = NodeProperty.REVERSE_ONLY, NodeProperty.RANDOM
-DIFFERENTIATES_INPUTS = NodeProperty.DIFFERENTIATES_INPUTS
+DIFFERENTIATES_INPUTS, MIXES_BATCH = NodeProperty.DIFFERENTIATES_INPUTS, NodeProperty.MIXES_BATCH
+TRAIN, VALIDATION, TEST = EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION, EvaluationPhase.TEST
 
 #: Class name -> the properties of its instances by default; "inner" for a
 #: container, "mode" where they depend on the mode of the node.
@@ -34,8 +38,19 @@ DECLARED = {
     "PlotNode": set(),
     "FunctionWrappingNode": set(),
     "AutogradResidual": {DIFFERENTIATES_INPUTS},
-    "FunctionalBatchNorm": {TRACEABLE, REPLAYABLE, STATEFUL},
+    "FunctionalBatchNorm": {TRACEABLE, REPLAYABLE, STATEFUL, MIXES_BATCH},
     "CustomDerivative": {TRACEABLE, REPLAYABLE, REVERSE_ONLY},
+    "GraphNode": "inner",
+}
+
+#: Class name -> its properties in each mode, for the classes whose
+#: properties depend on the mode; "inner" for a container.
+IN_MODE = {
+    "FunctionalBatchNorm": {
+        TRAIN: {TRACEABLE, REPLAYABLE, STATEFUL, MIXES_BATCH},
+        VALIDATION: {TRACEABLE, REPLAYABLE},
+        TEST: {TRACEABLE, REPLAYABLE},
+    },
     "GraphNode": "inner",
 }
 
@@ -70,6 +85,18 @@ def test_the_classes_declaring_properties_are_listed():
     assert declared == DECLARED
 
 
+def test_the_classes_with_properties_depending_on_the_mode_are_listed():
+    overriding = {cls.__name__ for cls in _node_classes() if "properties_in" in vars(cls)} - {"Node"}
+    assert overriding == set(IN_MODE)
+
+
+@pytest.mark.parametrize("mode", [TRAIN, VALIDATION, TEST])
+def test_batch_norm_mixes_its_batch_and_changes_its_state_in_training_only(mode):
+    expected = frozenset(IN_MODE["FunctionalBatchNorm"][mode])
+    assert FunctionalBatchNorm(dim=1).properties_in(mode) == expected
+    assert _graph_node_with(FunctionalBatchNorm(dim=1)).properties_in(mode) == expected
+
+
 def _graph_node_with(*nodes) -> GraphNode:
     graph = Graph()
     for node in nodes:
@@ -82,7 +109,7 @@ def _graph_node_with(*nodes) -> GraphNode:
     [
         ([], DEFAULT_PROPERTIES),
         ([FunctionWrappingNode(lambda x: x)], frozenset()),
-        ([FunctionalBatchNorm(dim=1)], frozenset({TRACEABLE, REPLAYABLE, STATEFUL})),
+        ([FunctionalBatchNorm(dim=1)], frozenset({TRACEABLE, REPLAYABLE, STATEFUL, MIXES_BATCH})),
     ],
     ids=["empty", "with_wrapped_function", "with_batch_norm"],
 )

@@ -3,6 +3,7 @@ from typing import Annotated
 from qewton.backends import TensorType, DeepLearningBackend
 from qewton.backends.base import Backend
 from qewton.graphs.nodes import Node, NodeState
+from qewton.backends.parallel import Combination
 from qewton.config.data_configurations import DataConfiguration as DC, DynamicDataConfiguration
 from qewton.config.errors import StructureUnknown
 from qewton.config.axes import (
@@ -441,8 +442,9 @@ class SVD(Node[TensorType]):
 
 
 class Dot(Node[TensorType]):
-    """Dot product node that computes the inner product of two vectors.
-    Has two input ports and one output port.
+    """The inner product of two vectors along the last axis, kept as an
+    axis of size 1; the leading axes broadcast, every element computed on
+    its own. Has two input ports and one output port.
     """
 
     dim_1 = AxesDim(None)
@@ -452,7 +454,7 @@ class Dot(Node[TensorType]):
         x: Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(dim_1,)))],
         y: Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(dim_1,)))],
     ) -> Annotated[TensorType, DC(EllipsisAxes(), FeatureAxes(shape=(1,)))]:
-        return self.backend.math.inner(x, y)
+        return self.backend.math.sum(x * y, axis=-1, keepdims=True)
 
     def relate(self, x: DynamicDataConfiguration, y: DynamicDataConfiguration) -> DC:
         return x.drop(-1).broadcast(y.drop(-1)).unsqueeze(-1)
@@ -528,6 +530,11 @@ class ReductionNode(Node[TensorType]):
     Supports axis specification and keepdims option.
     """
 
+    #: How its results over the parts of a dim divided across ranks combine
+    #: to its result over the whole dim; None if they do not (see
+    #: :class:`~qewton.graphs.splits.Splits`).
+    combination: Combination | None = None
+
     def __init__(
         self,
         name=None,
@@ -564,6 +571,8 @@ class Mean(ReductionNode[TensorType]):
     Has one input port and one output port.
     """
 
+    combination = Combination.MEAN
+
     def forward(
         self, x: Annotated[TensorType, DC(EllipsisAxes())]
     ) -> Annotated[TensorType, DC(EllipsisAxes())]:
@@ -574,6 +583,8 @@ class Sum(ReductionNode[TensorType]):
     """Sum reduction node that computes the total of input tensor elements along the specified axis.
     Has one input port and one output port.
     """
+
+    combination = Combination.SUM
 
     def forward(
         self, x: Annotated[TensorType, DC(EllipsisAxes())]

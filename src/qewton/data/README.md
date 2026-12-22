@@ -13,4 +13,6 @@ Integrates data sources and point samplers into the graph. It provides a standar
 2. **Graph**: Enable data loading to be a first-class citizen in the DAG, allowing for end-to-end pipelines from raw files to optimized models.
 3. **Metadata**: Ensure that the `DataConfiguration` (axes types, semantic meaning) is correctly associated with data from the moment it is loaded.
 
-See [DECISIONS.md](DECISIONS.md) for design decisions.
+In a run over several devices every source provides the part of the samples of its rank (graphs README, "Running").
+
+See [REQUIREMENTS.md](REQUIREMENTS.md) for requirements and [DECISIONS.md](DECISIONS.md) for design decisions.

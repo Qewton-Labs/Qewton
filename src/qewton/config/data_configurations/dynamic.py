@@ -306,7 +306,10 @@ def _broadcast_slots(aligned: list, matching) -> list:
     other one where one has size 1, else a dim of both. Axes that share
     aligned slots form a group whose dims end up in one axes: the one that
     holds all of them (of the input all dims come from, if both do; of known
-    kind before unknown), so that no axes is split."""
+    kind before unknown), so that no axes is split. A dim of size 1 that
+    the other dim replaces is not in the result, so it ties its axes to no
+    group (a per-channel weight `(1, C, 1, 1)` broadcast against
+    `(batch, channels, *grid)` keeps the batch and the grid axes)."""
     # Per slot: the dim of the first, of the second, of either (equal sizes)
     # or of both (a broadcast dim).
     takes = []
@@ -328,19 +331,26 @@ def _broadcast_slots(aligned: list, matching) -> list:
             i = group[i]
         return i
 
+    def kept(i, side):
+        """Whether the dim of `side` (0: mine, 1: theirs) at slot `i` is in
+        the result."""
+        return takes[i] != ("second", "first")[side]
+
     first_slot: dict = {}
-    for i, ((my_axes, _), (their_axes, _)) in enumerate(aligned):
-        for axes in (my_axes, their_axes):
-            j = first_slot.setdefault(id(axes), i)
-            group[root(i)] = root(j)
+    for i, pair in enumerate(aligned):
+        for side, (axes, _) in enumerate(pair):
+            if kept(i, side):
+                j = first_slot.setdefault(id(axes), i)
+                group[root(i)] = root(j)
     members: dict = {}
     for i in range(len(aligned)):
         members.setdefault(root(i), []).append(i)
     chosen = {}
     for slots in members.values():
-        mine = {id(aligned[i][0][0]) for i in slots}
-        theirs = {id(aligned[i][1][0]) for i in slots}
-        my_axes, their_axes = aligned[slots[0]][0][0], aligned[slots[0]][1][0]
+        mine = {id(aligned[i][0][0]) for i in slots if kept(i, 0)}
+        theirs = {id(aligned[i][1][0]) for i in slots if kept(i, 1)}
+        my_axes = next((aligned[i][0][0] for i in slots if kept(i, 0)), aligned[slots[0]][0][0])
+        their_axes = next((aligned[i][1][0] for i in slots if kept(i, 1)), aligned[slots[0]][1][0])
         my_spans, their_spans = len(mine) == 1, len(theirs) == 1
         from_second = all(takes[i] in ("second", "either") for i in slots) and any(
             takes[i] == "second" for i in slots

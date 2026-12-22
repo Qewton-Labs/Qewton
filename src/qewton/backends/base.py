@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from qewton.backends.random import RandomBackend
     from qewton.backends.transfer import TransferBackend
     from qewton.backends.profile import ProfileBackend
+    from qewton.backends.parallel import ParallelBackend
     from qewton.backends.precision import Float32Precision
 
 
@@ -135,6 +136,7 @@ class ComputingBackend(Backend[TensorType]):
     linalg: ClassVar[type[LinAlgBackend]]
     transfer: ClassVar[type[TransferBackend]]
     profile: ClassVar[type[ProfileBackend]]
+    parallel: ClassVar[type[ParallelBackend]]
 
     dtypes: ClassVar[DTypeTable]
 
@@ -147,6 +149,7 @@ class ComputingBackend(Backend[TensorType]):
             "linalg": cls.linalg,
             "transfer": cls.transfer,
             "profile": cls.profile,
+            "parallel": cls.parallel,
         }
 
     @staticmethod

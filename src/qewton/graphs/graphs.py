@@ -13,10 +13,10 @@ import numpy as np
 from qewton.config.axes import FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.matching import Matching
-from qewton.config.devices import Device
+from qewton.config.devices import DataParallel, Device
 from qewton.config.errors import DataConfigMismatchError, StructureUnknown
 from qewton.config.variables import Variable
-from qewton.config.saving.saving import Serializable
+from qewton.config.saving.saving import Serializable, Transient
 from qewton.graphs.nodes import (
     InputPort,
     Node,
@@ -30,6 +30,8 @@ from qewton.optim.parameters.trainable_parameters import TrainableParametersColl
 from qewton.graphs.edges import Edge
 from qewton.backends.selection import backend_of
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
+from qewton.graphs.splits import Splits
+from qewton.backends.parallel import agreed, gathered
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -113,17 +115,24 @@ class Graph(Serializable):
         self._seed: int | None = None
         self._runs: dict[EvaluationPhase, int] = {}
 
-    #: Rebuilt from the structure when needed, never saved.
-    _TRANSIENT = ("_matching", "_waiting", "_values", "_plan", "_inner_runs", "_kept")
-
-    def _collect_serializable_attributes(self) -> tuple[list, list]:
-        keys = [k for k in self.__dict__ if k not in self._TRANSIENT]
-        return keys, [self.__dict__[k] for k in keys]
+    # What a run leaves behind, rebuilt from the structure when needed.
+    mode = Transient(EvaluationPhase.ALWAYS)
+    _discretization = Transient(None)
+    _matching = Transient(factory=Matching)
+    _waiting = Transient(factory=list)
+    _values = Transient(factory=dict)
+    _plan = Transient(None)
+    _inner_runs = Transient(frozenset())
+    _kept = Transient(None)
+    _compiled = Transient(False)
+    #: What the last run divided across the ranks (None on one rank).
+    _run_splits = Transient(None)
+    # Where it runs (`to`): environment of a run.
+    _placement = Transient(None)
+    _splits = Transient(factory=dict)
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
-        self._matching, self._waiting, self._values, self._plan = Matching(), [], {}, None
-        self._inner_runs, self._kept = frozenset(), None
         # files saved before keys of runs
         self.__dict__.setdefault("_seed", None)
         self.__dict__.setdefault("_runs", {})
@@ -189,13 +198,14 @@ class Graph(Serializable):
         """The values of the last run, by place (see :meth:`remember`)."""
         return self._values
 
-    def remember(self, values: dict) -> None:
+    def remember(self, values: dict, splits: Splits | None = None) -> None:
         """Keep `values` (by place) as those of the last run, e.g. of a run
-        whose steps ran elsewhere; :meth:`value_of` gives None for the
-        others and for values of a function being traced
-        (`ComputingBackend.is_traced`), which are not kept."""
+        whose steps ran elsewhere, which divided `splits` across the ranks;
+        :meth:`value_of` gives None for the others and for values of a
+        function being traced (`ComputingBackend.is_traced`), which are not
+        kept."""
         self._values = {place: value for place, value in values.items() if not _is_traced(value)}
-        self._kept, self._compiled = None, False
+        self._kept, self._compiled, self._run_splits = None, False, splits
 
     def _invalidate(self) -> None:
         self._plan = None
@@ -309,6 +319,10 @@ class Graph(Serializable):
                 the node occurs at several places of this graph, e.g. a node
                 whose weights are shared by two copies (:meth:`Node.copy`).
 
+        After a run over several ranks (see :meth:`to`), a value holding a
+        rank's part of the samples is gathered from every rank, whole, on
+        every rank: every rank asks for it (a collective, through the host).
+
         Returns:
             Any: The value; None if it was not computed in the last run.
 
@@ -336,7 +350,17 @@ class Graph(Serializable):
                     f"The value of {port.name} of {port.node.name} was not kept by the last "
                     "compiled run; pass the port in `keep` of `run`, or run without compiling."
                 )
-        return value_at(self._values, place)
+        value = value_at(self._values, place)
+        splits = self._run_splits
+        if splits is None or value is None:
+            return value
+        path, source = place
+        axis = splits.axis_of((path, source.node), source)
+        if axis is None:
+            return value
+        backend = source.node.backend
+        parts = gathered(backend, backend.to_numpy(value))  # of unequal sizes: through the host
+        return backend.build_tensor(np.concatenate(parts, axis=axis), backend.dtype_of(value), backend.device_of(value))
 
     def place_of(self, port: Port, within=None) -> tuple:
         """The place whose value `port` has (see :meth:`value_of`): `(path, port)` of
@@ -1122,6 +1146,7 @@ class Graph(Serializable):
         value (see :meth:`_source`).
         """
         self._plan = None  # sources follow the nodes while planning
+        self._splits = {}
         self._rebuild(refine=True)
         inner_runs: set = set()
         steps = self._list_steps((), inner_runs)
@@ -1196,15 +1221,61 @@ class Graph(Serializable):
             kept = frozenset(self.place_of(port) for port in keep)
         self._kept = None
         step = self._step_of(mode, step)
+        splits = self.splits_in(mode)
         self._values = plan.evaluate(
             {**self._values, **self._keys_of(plan, mode, step), **(given or {})}, mode,
             node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
+            splits=splits,
         )
         self._kept = None if owners is not None else kept
         self._compiled = compiled
+        self._run_splits = splits
         if constant:
             self._values = {place: _constant(value) for place, value in self._values.items()}
         plan.assign_states(self._values)
+
+    def to(self, placement: Device | DataParallel) -> None:
+        """Place the nodes of this graph: on one device, or over several ranks.
+
+        Placed over several ranks (:class:`~qewton.config.devices.DataParallel`),
+        every rank computes on its own device; its sources provide the
+        rank's part of their samples, and reductions over them combine
+        across the ranks (:class:`~qewton.graphs.splits.Splits`), so that
+        every rank gets the results over all samples. The graph then runs
+        in every rank, as started by `run_on_ranks` or a launcher. A
+        placement is not saved.
+
+        Raises:
+            ValueError: If the number of ranks running differs from the
+                number of devices of the placement.
+        """
+        from qewton.data.dataloaders.base import DataNode
+
+        for node in self.nodes:
+            node.to(placement.local_device)
+        if placement.world > 1:  # the ranks draw from the keys of rank 0
+            for backend in {step.node.backend for step in self.plan.steps if isinstance(step.node, DataNode)}:
+                self._seed = agreed(backend, self.run_seed(backend))
+        for step in self.plan.steps:
+            if isinstance(step.node, DataNode):
+                parallel = step.node.backend.parallel
+                if parallel.world() != placement.world:
+                    raise ValueError(
+                        f"The graph is placed over {placement.world} devices but runs on "
+                        f"{parallel.world()} ranks; run it on ranks (`run_on_ranks` or a launcher)."
+                    )
+                step.node.provide_part(parallel.rank() if placement.world > 1 else 0, placement.world)
+        self._placement = placement
+        self._splits = {}
+
+    def splits_in(self, mode: EvaluationPhase) -> Splits | None:
+        """What a run in `mode` divides across the ranks (see `to`); None on
+        one rank."""
+        if self._placement is None or self._placement.world == 1:
+            return None
+        if mode not in self._splits:
+            self._splits[mode] = Splits.of(self, mode)
+        return self._splits[mode]
 
     def evaluate(
         self,
@@ -2026,14 +2097,16 @@ class Graph(Serializable):
     def collect_trainable_parameters(self):
         """Collect the trainable parameters of all nodes in this graph.
 
-        Nodes in state ``NodeState.FIXED`` contribute no parameters.
+        Nodes in state ``NodeState.FIXED`` contribute no parameters. The
+        order is the order of the nodes' `node_id`s, so it is the same in
+        every process holding a copy of the graph (e.g. one per device).
 
         Returns:
             TrainableParametersCollection: The trainable parameters of all
                 nodes.
         """
         params_collection = TrainableParametersCollection()
-        for node in self.nodes:
+        for node in sorted(self.nodes, key=lambda node: node.node_id):
             p = node._trainable_parameters  # pylint: disable=W0212
             if not p.empty:
                 params_collection.extend(p)

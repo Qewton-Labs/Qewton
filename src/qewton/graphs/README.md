@@ -79,12 +79,31 @@ graph.run(constant=True)                 # every value kept without derivative g
 A run evaluates the graph's plan, one flat list of steps (`graph.plan`);
 runs of the same `step=` repeat one evaluation (same batch, same random
 numbers). After a compiled run, `value_of` raises for a value the run did
-not keep. Nodes declare what they allow in `properties`
-(`NodeProperty`: `TRACEABLE`, `REPLAYABLE`, `STATEFUL`, `RANDOM`, ...); a
-step that is not traceable runs between the compiled parts. Values a run
+not keep. Nodes declare what they allow and do in `properties`
+(`NodeProperty`: `TRACEABLE`, `REPLAYABLE`, `STATEFUL`, `RANDOM`, ...),
+in one mode in `properties_in(mode)`; a step that is not traceable runs
+between the compiled parts. Values a run
 changes (e.g. running statistics) are held by `StateNode`s and assigned
 after the run. A `FusedGraphNode` runs as one fused step equal to its inner
 graph; `fused = False` runs the inner graph so its values can be looked
 at.
+
+A graph placed over several ranks runs in every rank (one process per
+device, started by `run_on_ranks` or a launcher); every rank gets the
+results over all samples:
+
+```python
+graph.to(DataParallel([cuda(0), cuda(1)]))   # graph.to(cuda(0)): one rank
+```
+
+Its sources provide the rank's part of their samples (of unequal size
+where the number of samples does not divide by the ranks), and reductions
+over them combine across the ranks. Planning raises where a node would need
+all samples (see `Splits`, and the config README, "What a node computes
+along its axes"). Compiled, a reduction that combines across the ranks
+runs apart from the compiled regions, its communication eagerly between
+them; no compiled region communicates. After such a run, `value_of` of
+a value that holds the rank's part of the samples gathers it whole from
+every rank (every rank asks for it), e.g. for a plot.
 
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

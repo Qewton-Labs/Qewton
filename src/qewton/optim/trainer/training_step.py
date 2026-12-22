@@ -108,7 +108,7 @@ class _GraphPart:
             self._split()
         train = EvaluationPhase.TRAIN
         host_keys = self.graph.run_keys(self.host, train, iteration)  # counts the run
-        self.host_values = self.host.evaluate(host_keys, train, step=iteration)
+        self.host_values = self.host.evaluate(host_keys, train, step=iteration, splits=self.graph.splits_in(train))
         fixed, varying = [], []
         for step in self.in_step:
             step.node.set_mode(train)
@@ -139,6 +139,7 @@ class _GraphPart:
             given[run_key_place(backend)] = key
         values = self.function.evaluate(
             given, EvaluationPhase.TRAIN, compiled=compiled_regions, keep=self.loss_places,
+            splits=self.graph.splits_in(EvaluationPhase.TRAIN),
         )
         self.function.assign_states(values)
         losses = {}
@@ -223,7 +224,9 @@ class GraphTrainingStep(TrainingStep):
     def inputs(self, iteration: int, phase_idx: int, state) -> RunInputs:
         fixed, varying, keys = zip(*(part.inputs(iteration) for part in self.parts))
         weights = [[self._weight(c, iteration) for c in part.constraints] for part in self.parts]
-        return RunInputs(list(fixed), [list(varying), weights], list(keys))
+        splits = [part.graph.splits_in(EvaluationPhase.TRAIN) for part in self.parts]
+        equal_parts = all(s is None or s.equal_parts for s in splits)
+        return RunInputs(list(fixed), [list(varying), weights], list(keys), equal_parts)
 
     def _losses(self, inputs: RunInputs) -> dict[str, Any]:
         losses = {}
@@ -236,7 +239,7 @@ class GraphTrainingStep(TrainingStep):
 
     def finish(self) -> None:
         for part in self.parts:
-            part.graph.remember(part.host_values)
+            part.graph.remember(part.host_values, part.graph.splits_in(EvaluationPhase.TRAIN))
 
 
 class NodeIterations:

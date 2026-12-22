@@ -2,6 +2,7 @@ import gc
 import inspect
 import itertools
 import math
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -12,7 +13,7 @@ import optax
 from qewton.backends.jax.math import JaxMathBackend
 from qewton.backends.lbfgs import LBFGS
 from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram
-from qewton.backends.optim import Compilation, OptimBackend, StepFunction, without_implementation
+from qewton.backends.optim import Compilation, OptimBackend, RunInputs, StepFunction, without_implementation
 from qewton.backends.profile import Component, Scope
 
 
@@ -58,7 +59,19 @@ def _total_of(losses_of: Callable) -> Callable:
         losses, new_states = losses_of([_like(r, v) for r, v in zip(reals, values)], states, inputs)
         return sum(losses.values()), (losses, jax.lax.stop_gradient(new_states))
 
-    return jax.value_and_grad(total, has_aux=True)
+    value_and_grad = jax.value_and_grad(total, has_aux=True)
+
+    def averaged(*args):
+        result, gradients = value_and_grad(*args)
+        return result, StepFunction.averaged(gradients, _jax())
+
+    return averaged
+
+
+def _jax() -> type:
+    from qewton.backends.jax.base import JaxBackend
+
+    return JaxBackend
 
 
 def _on_device_of(values: list):
@@ -68,18 +81,35 @@ def _on_device_of(values: list):
     return jax.default_device(next(iter(values[0].devices())))
 
 
+def _over_ranks(inputs: RunInputs) -> RunInputs | None:
+    """`inputs` for a step compiled over all ranks, which is one program
+    for every rank: None if the ranks' parts are of unequal size (their
+    shapes differ), with a warning; the step then runs eagerly."""
+    if inputs.equal_parts:
+        return inputs._replace(equal_parts=None)  # no array of the step
+    warnings.warn(
+        "A training batch does not divide into parts of equal size for the ranks: in JAX, "
+        "its steps run eagerly. A batch size divisible by the number of ranks keeps them compiled.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
+    return None
+
+
 class JaxStep(StepFunction):
     """A step of a `JaxOptimizer`: the gradient of the summed losses
     (`jax.value_and_grad`) and the optax update. Compiled, the whole step
     is one `jax.jit` function, with the parameter values and the optimizer
     state donated, so their buffers are reused; else the gradient runs
-    eagerly and the update compiled."""
+    eagerly and the update compiled. Over several ranks, the compiled step
+    is one program for all of them: a step whose ranks' parts are of
+    unequal size runs eagerly (see `RunInputs.equal_parts`)."""
 
     def __init__(self, optimizer: JaxOptimizer, losses_of: Callable, compiled: bool) -> None:
         super().__init__()
         self.optimizer = optimizer
         self._value_and_grad = _total_of(losses_of)
-        self._step = JaxProgram(self.traced(self._run), "step", donate_argnums=(0, 1)) if compiled else None
+        self._step = JaxProgram(self.traced(self._run), "step", over_ranks=True, donate_argnums=(0, 1)) if compiled else None
 
     def _run(self, values: list, state, states: list, inputs):
         return self._parts(values, state, states, inputs, self.optimizer.apply)
@@ -95,8 +125,9 @@ class JaxStep(StepFunction):
 
     def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
         optimizer = self.optimizer
-        if self._step is not None:
-            losses, values, optimizer.state, states = self._step(values, optimizer.state, states, inputs)
+        compiled = None if self._step is None else _over_ranks(inputs)
+        if compiled is not None:
+            losses, values, optimizer.state, states = self._step(values, optimizer.state, states, compiled)
         else:
             with _on_device_of(values):
                 losses, values, optimizer.state, states = self._parts(
@@ -108,14 +139,15 @@ class JaxLBFGSStep(StepFunction):
     """A step of torch's L-BFGS (:class:`~qewton.backends.lbfgs.LBFGS`): its
     loop runs on the host and calls the summed losses and their gradient as
     a function of the flat parameters, one `jax.jit` function when
-    compiled, so the line search traces nothing. Every evaluation starts
-    from the states of the previous one."""
+    compiled, so the line search traces nothing; eager in a step whose
+    ranks' parts are of unequal size (see `JaxStep`). Every evaluation
+    starts from the states of the previous one."""
 
     def __init__(self, optimizer: LBFGS, losses_of: Callable, compiled: bool) -> None:
         super().__init__()
         self.optimizer = optimizer
         self._value_and_grad = _total_of(losses_of)
-        self._evaluate = JaxProgram(self.traced(self._run), "evaluation") if compiled else self._eager
+        self._compiled = JaxProgram(self.traced(self._run), "evaluation", over_ranks=True) if compiled else None
 
     def _eager(self, flat: jax.Array, values: list, states: list, inputs):
         with _on_device_of(values):
@@ -129,9 +161,11 @@ class JaxLBFGSStep(StepFunction):
 
     def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
         last = {"states": states}
+        compiled = None if self._compiled is None else _over_ranks(inputs)
+        evaluate, inputs = (self._eager, inputs) if compiled is None else (self._compiled, compiled)
 
         def loss_and_grad(flat: jax.Array) -> tuple[float, jax.Array]:
-            total, gradient, last["losses"], last["states"] = self._evaluate(flat, values, last["states"], inputs)
+            total, gradient, last["losses"], last["states"] = evaluate(flat, values, last["states"], inputs)
             with JaxProfileBackend.scope(Scope(Component.WAIT)):  # the loss on the host
                 return float(total), gradient
 

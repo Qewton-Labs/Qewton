@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, get_origin
 
 # we trick the IDE to read type annotations as Annotated, while
 # at runtime, we use separate classes to make them hashable
@@ -262,9 +262,14 @@ _NUMBERS = (bool, int, float, complex)
 
 
 def _is_subtype(special: type, general: type) -> bool:
+    """Whether `special` is a subtype of `general`; a parameterized generic
+    (e.g. ``tuple[int, ...]``) is one of its plain class (``tuple``), and of
+    no other generic than itself."""
     if special in _NUMBERS and general in _NUMBERS:
         return _NUMBERS.index(special) <= _NUMBERS.index(general)
-    return issubclass(special, general)
+    if get_origin(general) is not None:
+        return False
+    return issubclass(get_origin(special) or special, general)
 
 
 def _is_tensor_class(dtype: Any) -> bool:

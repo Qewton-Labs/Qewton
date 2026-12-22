@@ -11,6 +11,7 @@ from qewton.backends.optim import Compilation, OptimBackend, RunInputs, StepFunc
 from qewton.backends.profile import Component, Scope
 from qewton.backends.torch.profile import TorchProfileBackend, TorchTrace, replay_scope, template_scope
 from qewton.backends.torch.grad import TorchGradBackend
+from qewton.backends.torch.parallel import TorchParallelBackend
 from qewton.backends.torch.random import TorchRandomBackend
 
 
@@ -118,6 +119,7 @@ class TorchStep(StepFunction):
                 current[:] = [state.detach() for state in new_states]
                 total = sum(last.values())
                 total.backward(inputs=_differentiated(values))
+                _average_gradients(values)
             return total
 
         if not self._lbfgs:
@@ -144,7 +146,9 @@ class TorchGraphStep(StepFunction):
       draws of the recording come from it (one generator for the step,
       where an eager step seeds it per node: the draws differ from those of
       the eager step, as determined by the keys); the generator is restored
-      afterwards.
+      afterwards. On several ranks the rank is part of the seed: a source
+      providing its rank's part of the samples draws its own, and so does
+      every other random node of the step.
 
     A recording is made per shape of the inputs and states (e.g. a smaller
     last batch gets its own); the recordings share one memory pool. To
@@ -249,6 +253,7 @@ class TorchGraphStep(StepFunction):
             losses, new_states = self.losses_of(values, states, inputs)
             total = sum(losses.values())
             total.backward(inputs=_differentiated(values))
+            _average_gradients(values)
         return {name: loss.detach() for name, loss in losses.items()}, [s.detach() for s in new_states], total.detach()
 
     def _update(self) -> None:
@@ -381,7 +386,7 @@ class TorchCompiledStep(TorchGraphStep):
                 )
                 return super()._evaluate(values, states, inputs)
             self._compiled_once = True
-            for value, gradient in zip(_differentiated(values), gradients):
+            for value, gradient in zip(_differentiated(values), StepFunction.averaged(list(gradients), _torch())):
                 if value.grad is None:
                     value.grad = gradient.clone()
                 else:
@@ -405,12 +410,15 @@ class _Recording:
 
 @contextlib.contextmanager
 def _seeded(device: torch.device, keys: list):
-    """The CUDA generator of `device` seeded from `keys` (none: as it is),
-    restored afterwards."""
+    """The CUDA generator of `device` seeded from `keys` (none: as it is)
+    and, on several ranks, the rank; restored afterwards."""
     if not keys:
         yield
         return
-    seed = hash(tuple(TorchRandomBackend.seed_of(key) for key in keys)) & (2**63 - 1)
+    seeds = tuple(TorchRandomBackend.seed_of(key) for key in keys)
+    if TorchParallelBackend.world() > 1:
+        seeds = (*seeds, TorchParallelBackend.rank())
+    seed = hash(seeds) & (2**63 - 1)
     generator = torch.cuda.default_generators[device.index if device.index is not None else torch.cuda.current_device()]
     state = generator.get_state()
     generator.manual_seed(seed)
@@ -441,6 +449,22 @@ class _Reset:
                 for k, t in state.items():
                     if isinstance(t, torch.Tensor):
                         t.copy_(saved[k]) if k in saved else t.zero_()
+
+
+def _torch() -> type:
+    from qewton.backends.torch.base import TorchBackend
+
+    return TorchBackend
+
+
+def _average_gradients(values: list) -> None:
+    """The gradients of `values` averaged over the ranks, in place
+    (`StepFunction.averaged`)."""
+    with_gradient = [value for value in _differentiated(values) if value.grad is not None]
+    averaged = StepFunction.averaged([value.grad for value in with_gradient], _torch())
+    for value, gradient in zip(with_gradient, averaged):
+        if gradient is not value.grad:
+            value.grad.copy_(gradient)
 
 
 def _differentiated(values: list) -> list:
