@@ -379,6 +379,154 @@ default reductions of constraints take the mean over all members, which
 scales a member's gradient by 1/members (Adam unaffected), and L-BFGS
 couples the members through one line search.
 
+## Several devices (R15, R21–R24)
+
+### One process per device (P6)
+
+Every device is a process, a *rank* of a *world* of N, in every backend.
+Each rank runs the same graphs on its local device; its values are plain
+values of the backend, its part of the data. Why not one process driving
+several devices:
+
+- torch has no fast way in one process (`DataParallel` is deprecated).
+- MPI-based solvers (FEniCSx) are one process per rank; coupling with them
+  (S8) then needs no second model.
+- Measured (FNO 64×64, global batch 128, 4 GPUs, ms per step): JAX loses
+  nothing against one process driving all GPUs (16.4 vs. 15.9); TF gains
+  (20.5 vs. 25.6, and steady: one process varied between 33 and 82 ms on 2
+  GPUs). Splits are stated explicitly, not left to the compiler: JAX's
+  GSPMD gathered the whole batch before every FFT (84.7 ms on 2 GPUs
+  against 52.0 on one).
+
+A rank sees only its own GPU (`CUDA_VISIBLE_DEVICES`, set before the
+library starts): its device is `cuda(0)` in every backend, and TF and JAX
+take no memory on other GPUs. Under a launcher it keeps entry `local_rank`
+of the GPUs the launcher left visible. Rank and world are read from the
+library, not held by Qewton.
+
+### Starting: a controller or a launcher (R21)
+
+- From a calling process, `run_on_ranks(function, devices, backend,
+  args)` starts N fresh processes (spawn) and stays in control; the caller
+  does not become a rank, as JAX cannot start its distributed runtime in a
+  process that has computed already. A rank starts the runtime before it
+  unpickles its function and arguments (they may hold values of the
+  backend). `cloudpickle`, when installed (extra `parallel`), carries
+  functions defined in a notebook. Data sets reach the ranks pickled.
+- From a launcher, every process runs the script and calls
+  `start(backend)`; rank and world come from the environment
+  (`RANK`/`WORLD_SIZE`, `SLURM_PROCID`/`SLURM_NTASKS`, `OMPI_COMM_WORLD_*`,
+  `PMI_*`), the coordinator from `MASTER_ADDR`/`MASTER_PORT` (default
+  `127.0.0.1:29500`).
+
+Rank 0 is the *main process*: what acts outside the process happens there
+(optim DECISIONS).
+
+### The `parallel` part
+
+A part of every `ComputingBackend` (NumPy is a world of one; FEM backends
+get the same part for their communicator): `start(rank, world,
+coordinator)`, `stop()`, `rank()`, `world()`, and the collectives
+`all_reduce` (sum, max, min), `all_gather(x, axis)`, `broadcast(x, root)`
+on values of the backend, eager outside compiled steps and traced inside
+them. `gathered(backend, obj)` gathers Python objects through them
+(pickled bytes), `agreed(backend, n)` makes the ranks take the value of
+the main process.
+
+| Backend | Runtime | Collectives |
+|---|---|---|
+| torch | `torch.distributed`; a rank on a GPU uses `cpu:gloo,cuda:nccl`, so values on the host communicate too | `torch.distributed` and its functional collectives; recorded in a step's CUDA graph |
+| JAX | `jax.distributed`, one local device per process | eager through the host (`multihost_utils`); in compiled steps `shard_map` collectives (`psum`, `all_gather`) |
+| TF | `MultiWorkerMirroredStrategy` (NCCL on GPUs, ring on CPUs) with the rank's GPU given explicitly (the cluster resolver counts no GPU unless told, and the replica ran on the CPU) | the replica context's `all_reduce`/`all_gather`; max, min and broadcast by gather; complex values as pairs of real and imaginary parts (TF's collectives take no complex dtypes) |
+
+Starting a rank takes 8–24 s on the CPU, mostly importing.
+
+### Combining reductions, averaging gradients
+
+A reduction over the divided dim (graphs RU9) combines across the ranks:
+forward the value over all ranks, backward the cotangent times N to the
+rank's own part, without a collective:
+
+    combined = weighted + const(whole − weighted)
+
+A sum has `weighted = N·local`; a mean of parts of sizes n_r has
+`whole = Σ n_r·mean_r / n` and `weighted = local·n_r·N / n`, its count sent
+in the same `all_reduce` as its values. The step then averages the
+gradients over the ranks (`StepFunction.averaged`, one flat buffer per
+dtype in the fixed parameter order; one buffer of mixed dtypes would turn
+the real gradients complex), as DDP, `MultiWorkerMirroredStrategy` and `pmean`
+do: every part of the data counts once, and loss terms every rank computes
+alike (a regularizer, a boundary term) count once too. Summing with an
+unscaled local derivative counted those N times; a collective's own
+derivative (torch `all_reduce`, JAX `psum`) sums the cotangent again and is
+not used. Every rank starts from the parameters of rank 0, so the ranks
+stay equal step by step, and host loops (L-BFGS's line search) decide
+equally.
+
+### Compiled steps over ranks
+
+Compiled by regions, a reduction that combines runs apart from the
+regions, its collective eagerly between them, and the gradient is averaged
+eagerly: no region communicates. A whole compiled step communicates
+inside:
+
+| Backend | `Compilation.STEP` over ranks |
+|---|---|
+| torch | the collectives are part of the compiled gradient and recorded in the step's CUDA graph with NCCL (Inductor and NCCL checked on RTX A6000); the rank is part of the generator seed of the recording, so every rank draws its own numbers |
+| JAX | the step (and L-BFGS's evaluation) runs in `shard_map` over one device per rank (`OverRanks`), each array the rank's block of an array over the ranks, joined along its first axis without a copy, each scalar the rank's own of a replicated value (results keep their scalars apart, as their layout is fixed before tracing); values the last call returned or got go in as the arrays they were, as joining one costs about 0.5 ms of host time and making a scalar of a block of one as much; shape-type checks are off, as cotangents made inside derivatives do not carry the type of varying values |
+| TF | the step runs in the rank's replica (`strategy.run` in `tf.function`) without XLA: collectives inside XLA functions crash the process (TF 2.20, NCCL; GPUs of compute capability 6.1 and 8.6), also in TF's own `MultiWorkerMirroredStrategy` without Qewton; Keras turns XLA off under a distribution strategy for this reason and all-reduces the gradients once per step with the same collectives (each about 1–2 ms, torch's 0.1 ms). TF over ranks is kept correct but not tuned further: XLA-compiled plan regions between the collectives would gain (fno on 2 GPUs 47 → 25 ms) but still lose against one GPU and need a step that runs regions inside STEP for one backend only; TF is used to bring in existing TF code as nodes, where torch and JAX serve training on several GPUs |
+
+A batch that does not divide by N gives parts of unequal size. torch and
+TF trace or record each rank's own step. JAX compiles one program for all
+ranks, which needs the same shapes on every rank, so a step whose parts
+differ (`RunInputs.equal_parts`, from the sources) runs eagerly, with a
+warning. Compiled with unequal shapes it ran correctly on 3 CPUs and 3
+GPUs, as every process compiled its own program; it is not relied on, as
+XLA orders independent collectives by a cost model of the shapes, so
+differing shapes may order them differently and hang.
+
+### Failures (R22)
+
+`run_on_ranks` sends a rank its function and arguments through a pipe of
+its own after the rank started, not as arguments of the process:
+starting a process writes its arguments into a pipe whose reading end
+the controller still holds, so a rank that ends while it starts (e.g. a
+script without `if __name__ == "__main__"`, which each rank runs again)
+would leave the controller waiting forever. A rank ends when the
+controller ends, also when it is killed. TF's workers listen on the
+ports after the coordinator's, one per rank, so all of them are taken
+free.
+
+A rank reports its result or its error before it stops its runtime
+(stopping waits for the other ranks in JAX). torch's NCCL cannot end
+while CUDA graphs that recorded its collectives live: a rank drops its
+function and arguments (the trainer with its recorded steps) and collects
+them before it stops. An error, a crash (an exit
+without result) or the timeout of `run_on_ranks` makes the controller end
+every rank and raise; a rank's error is raised with its traceback as
+cause. A rank that lost a crashed rank raises too (connection reset),
+often before the controller sees the crash: the crash, the cause, is
+raised then. A training has no timeout (it may take days). Under a
+launcher, a rank waiting for a rank whose process is gone ends by its
+library: torch with gloo at once, with NCCL after the timeout of `start`
+(10 min); TF in about 10 s; JAX by its coordination service, which ends
+the process. A rank that lives but never reaches a collective is excluded
+by equal decisions on every rank; torch alone ends it by its timeout.
+
+### Later stages (R24)
+
+| Stage | Divides | Enters at |
+|---|---|---|
+| ZeRO-1 | optimizer state | `step_function` only: each rank updates its part, then all-gather |
+| FSDP | dims of parameters | gathered before use as a redistribution; `step_function` reduce-scatters gradients |
+| Tensor parallelism | weight dims of single nodes | nodes declaring parallel versions |
+| Spatial parallelism, FEM coupling | geometry dims (grids, dofs of a partitioned geometry) | FEM nodes get their partition and the `parallel` part's communicator; explicit redistribution nodes where a sample split meets a domain split; a `POINTWISE` property for nodes that declare geometry axes but compute along them pointwise (graphs RU9); distributed FFT for an FNO over split grids |
+| Pipeline | steps of the plan on different ranks | deferred |
+
+A placement for these (a mesh of devices and which dims it divides over
+which of its axes) comes with the first stage beyond data parallelism;
+`DataParallel` is the placement of data parallelism.
+
 ## Future features checked against this design
 
 | Feature | Fits by |
@@ -391,7 +539,6 @@ couples the members through one line search.
 | Per-sample gradients | `vmap` over the gradient of one sample's loss |
 | Graph networks of different sizes (packed batches) | `segment_sum`/`scatter` in `math`, a packed axis in the configurations |
 | Recomputing activations to save memory | a `checkpoint(fn)` primitive, a flag of a GraphNode |
-| Data-parallel training (R15) | gradients reduced inside `optimization_step`/`step_function` (DDP, `tf.distribute`, JAX sharding); keys per rank by `fold_in` |
 | Mixed precision (R18) | the precision switch extended by a policy |
 | Export of a trained graph (ONNX, StableHLO, SavedModel) | a graph run is one function |
 

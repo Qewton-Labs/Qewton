@@ -10,6 +10,7 @@ from typing import Callable
 import numpy as np
 
 from qewton.config.devices import Device
+from qewton.config.saving.saving import Transient
 from qewton.data.dataloaders.base import DataNode
 from qewton.geometries.base import Geometry, BoundaryGeometry, vertex_distance_for
 from qewton.geometries.product import ProductGeometry
@@ -135,9 +136,16 @@ class PointSampler(DataNode[TensorType]):
         Subclasses must implement :meth:`sample_points`.
     """
 
+    # What sampling and plotting leave behind (`cache`, `set_mesh_mode`).
     geometry: BackendData[Geometry]
-    point_cache: BackendData[TensorType | None]
-    normal_cache: BackendData[TensorType | None]
+    point_cache: BackendData[TensorType | None] = Transient(None)
+    normal_cache: BackendData[TensorType | None] = Transient(None)
+    created_cache = Transient(False)
+    cache_idx = Transient(0)
+    _mesh_cache = Transient(factory=dict)
+    mesh_mode = Transient(False)
+    current_mesh_max_vertex_distance = Transient(None)
+    current_mesh_device = Transient(None)
 
     def __init__(
         self,
@@ -168,7 +176,6 @@ class PointSampler(DataNode[TensorType]):
         super().__init__(batch_size=n_points, name=name, state=state, backend=backend)
         self.backend: type[ComputingBackend[TensorType]] = backend
         self.sampled_geometry = SampledGeometry(self.geometry, n_points)
-        self._mesh_cache: dict[tuple, Geometry] = {}
 
         # clear automatically build ports; all outputs share the axes of the
         # sampled points, bound to the number of points:
@@ -182,11 +189,6 @@ class PointSampler(DataNode[TensorType]):
                 self.normal_name = normal_name
             self._build_port(self.normal_name)
 
-        self.point_cache: TensorType | None = None
-        self.normal_cache: TensorType | None = None
-        self.created_cache: bool = False
-        self.cache_idx: int = 0
-
         self.filter_fn = filter_fn
         self.filter_indices: list[tuple[slice, ...]] | list[list[int]] = []
         # build the indices
@@ -198,13 +200,14 @@ class PointSampler(DataNode[TensorType]):
                         self.geometry.variable.get_slice(var.annotation)  # type: ignore
                     )
 
-        self.mesh_mode = False  # used as a mode for plotting
-        self.current_mesh_max_vertex_distance = None
-        self.current_mesh_device: Device | str | None = None
         self._active_discretization: Geometry | None = None
         # The number of points to sample, kept while the sampler provides the
         # points of a mesh or of an active discretization instead.
         self._n_points_to_sample: int | None = None
+
+    @property
+    def sample_axes(self) -> GeometryAxes:
+        return self.points_axes
 
     @property
     def active_discretization(self) -> Geometry | None:
@@ -439,10 +442,29 @@ class PointSampler(DataNode[TensorType]):
                 ``(n_points, dim)`` and moved to the sampler's device; mesh
                 mode points are on the device set by `set_mesh_mode`.
 
+        In a run placed over several ranks (`provide_part`), only the
+        rank's part of the points of the batch: random samplers draw only
+        their part, from the key of their rank.
+
         Raises:
             NotImplementedError: If normals are requested together with
                 `active_discretization` or mesh mode.
         """
+        if self._part == (0, 1):
+            return self._batch_of_all_ranks()
+        return self._batch_of_part()
+
+    def _batch_of_part(self) -> TensorType | tuple[TensorType, TensorType | None]:
+        """The rank's part of the points (and normals) of one batch: its part
+        of the batch of all ranks, the same on every rank."""
+        points = self._batch_of_all_ranks()
+        if isinstance(points, tuple):
+            part = self._part_of(self.backend.math.shape(points[0])[0])
+            return tuple(value[part] for value in points)
+        return points[self._part_of(self.backend.math.shape(points)[0])]
+
+    def _batch_of_all_ranks(self) -> TensorType | tuple[TensorType, TensorType | None]:
+        """The points (and normals) of one batch over all ranks."""
         if self._active_discretization is not None:
             if self.compute_normals:
                 raise NotImplementedError(

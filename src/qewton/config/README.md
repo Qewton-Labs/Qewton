@@ -70,6 +70,31 @@ They reuse the input's objects and compute sizes with operation dims
 `BroadcastDim`, …), which solve for an operand where the answer is unique.
 `broadcast` makes size 1 and N compatible without merging them.
 
+## What a node computes along its axes
+
+Declarations also say along which axes a node mixes values. A node
+computes every element of its batch axes and of its ellipses on its own:
+the output there depends only on the input at the same position. Every
+axis along which it mixes values (convolves, transforms, normalizes,
+contracts) it declares as an explicit `GeometryAxes` or `FeatureAxes`.
+
+| Declared position | The node |
+|---|---|
+| `BatchAxes`, `EllipsisAxes` | computes each element on its own |
+| `GeometryAxes`, `FeatureAxes` | may mix values along it |
+| an axis it addresses by index (`axis` argument) | relates it in `relate`: dropped, merged or new there |
+
+Each axes class states this as `elements_apart` (axes of unknown kind
+count as mixing).
+
+A convolution therefore declares its grid as `GeometryAxes`, never under
+an ellipsis; a 1×1 convolution may leave it under the ellipsis. A node
+that mixes along its batch axes in a mode (batch normalization in
+training) has `NodeProperty.MIXES_BATCH` in its properties in that mode
+(`Node.properties_in`); it then mixes along every position it declares as
+`BatchAxes`. Splitting data across devices, derivatives at every point
+and evaluation in chunks rely on this.
+
 ## HyperParameters in configurations
 
 A size that fixes how a node is built is a `HyperParameter`; the dims of
@@ -100,5 +125,15 @@ member; the more special one is kept.
 
 Static configurations are saved with their dtypes; matched configurations
 are rebuilt when the loaded graph is matched.
+
+Devices, caches and the state of a run are not saved. An attribute of
+this kind is declared on its class, and a loaded object reads its
+default; a loaded object is on the CPU:
+
+```python
+class PointSampler(DataNode):
+    point_cache = Transient(None)
+    _mesh_cache = Transient(factory=dict)
+```
 
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

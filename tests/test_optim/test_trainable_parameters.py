@@ -39,3 +39,36 @@ def test_own_values_are_restored_when_the_run_fails():
     except RuntimeError:
         pass
     assert node().tolist() == [1.0, 2.0]
+
+
+_ORDER_IN_PROCESS = """
+import pickle, sys
+graph = pickle.load(sys.stdin.buffer)
+print([(group.node.name, tuple(group.parameters.shape)) for group in graph.collect_trainable_parameters()])
+"""
+
+
+def test_the_order_is_the_same_in_every_process_holding_a_copy():
+    """Copies of a graph in other processes (one per device) collect the
+    parameters in the same order, whatever the hashes there are."""
+    import os
+    import pickle
+    import subprocess
+    import sys
+
+    from qewton.algorithms.dl_models.fno import FNO
+    from qewton.backends import use_backend
+    from qewton.graphs.graphs import Graph
+
+    with use_backend(TorchBackend):
+        model = FNO(n_modes=(4, 4), in_channels=1, out_channels=1, hidden_channels=4, n_layers=2)
+        graph = Graph()
+        graph.add_node(model)
+        graph.setup()
+    data = pickle.dumps(graph)
+    orders = {
+        subprocess.run([sys.executable, "-c", _ORDER_IN_PROCESS], input=data, capture_output=True, check=True,
+                       env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout.decode().strip().splitlines()[-1]
+        for seed in (0, 1, 2)
+    }
+    assert len(orders) == 1

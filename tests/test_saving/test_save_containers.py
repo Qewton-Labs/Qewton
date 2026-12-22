@@ -42,6 +42,11 @@ def test_a_list_is_saved_and_loaded(tmp_path, shared):
     assert next(iter(second_.nodes)) is model_
 
 
+def test_a_value_that_can_not_be_saved_is_named_by_its_owner(tmp_path):
+    with pytest.raises(TypeError, match="object.*belongs to <class 'dict'>"):
+        save({"value": object()}, tmp_path / "p")
+
+
 def test_a_serializable_root_is_loaded_as_before(tmp_path, shared):
     _, first, _ = shared
     save(first, tmp_path / "p")

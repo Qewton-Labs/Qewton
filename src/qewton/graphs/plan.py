@@ -19,6 +19,7 @@ from qewton.graphs.nodes import InputPort, Node, Port
 from qewton.optim.base import EvaluationPhase
 
 if TYPE_CHECKING:
+    from qewton.graphs.splits import Splits
     from qewton.algorithms.building_blocks.derivatives import DifferentialOperator
 
 #: A port at a path of GraphNodes, `(path, port)`: where a value lives in a
@@ -160,7 +161,9 @@ class Plan:
     once their value is there. The steps are grouped into regions
     (`regions`); in a compiled evaluation a region of traceable steps runs
     as one function compiled by its backend, which returns only the values
-    read after it and those to keep.
+    read after it and those to keep. In a run over several ranks a step
+    that combines across them runs apart, between the compiled regions:
+    its communication runs eagerly, so no compiled region communicates.
 
     Args:
         steps: The steps in the order they are run.
@@ -184,14 +187,14 @@ class Plan:
         self.state_updates: dict[Node, Place] = {
             state: place for step in self.steps for place, state in step.states
         }
-        # for each region, the places the regions after it read
-        read: set[Place] = set()
-        read_after = []
-        for region in reversed(self.regions):
-            read_after.append(frozenset(read))
-            read.update(region.reads)
-        self._read_after: list[frozenset[Place]] = read_after[::-1]
-        self._compiled: dict[tuple[int, EvaluationPhase, tuple[Place, ...]], Callable] = {}
+        #: By the steps running apart, the regions and for each the places
+        #: the regions after it read.
+        self._layouts: dict[frozenset[Step], tuple[list[Region], list[frozenset[Place]]]] = {
+            frozenset(): (self.regions, _read_after(self.regions))
+        }
+        self._compiled: dict[tuple[Region, EvaluationPhase, tuple[Place, ...]], Callable] = {}
+        # of the evaluation running (`evaluate`)
+        self._splits: Splits | None = None
         self._parts: dict[frozenset[Node], Plan] = {}
 
     def assign_states(self, values: Mapping[Place, Any]) -> None:
@@ -288,6 +291,7 @@ class Plan:
         compiled: bool = False,
         keep: Iterable[Place] | None = None,
         step: int | None = None,
+        splits: Splits | None = None,
     ) -> dict[Place, Any]:
         """Run the steps on the given values.
 
@@ -303,6 +307,10 @@ class Plan:
                 returned besides those read by later steps; None returns all.
             step: The step of the run in its phase, set on every node
                 during the run (:meth:`~qewton.graphs.nodes.Node.set_step`).
+            splits: In a run over several ranks, what its nodes do with the
+                divided samples: sources draw their part from keys of their
+                rank, reductions combine across the ranks (see
+                :class:`~qewton.graphs.splits.Splits`).
 
         Returns:
             dict: `given` and the value of every output of the steps; in a
@@ -312,6 +320,7 @@ class Plan:
         for plan_step in self.steps:
             plan_step.node.set_step(step)
         try:
+            self._splits = splits
             return self._evaluate(dict(given), mode, on_node_done, compiled, keep)
         finally:
             for plan_step in self.steps:
@@ -328,13 +337,14 @@ class Plan:
                     on_node_done(step.owner, values)
             return values
         kept = None if keep is None else self._kept(keep)
-        for index, region in enumerate(self.regions):
+        regions, read_after = self._layout()
+        for region, after in zip(regions, read_after):
             if not region.compiled:
                 for step in region.steps:
                     self._run(step, values, mode, replaying=False)
                 continue
-            returned = region.writes if kept is None else self._returned(index, kept)
-            function = self._compiled_function(index, region, mode, returned)
+            returned = region.writes if kept is None else self._returned(region, after, kept)
+            function = self._compiled_function(region, mode, returned)
             outputs = function([value_at(values, place) for place in region.reads])
             for place in region.writes:
                 values.pop(place, None)  # no value of an earlier run stays
@@ -343,34 +353,53 @@ class Plan:
 
     def unkept(self, keep: Iterable[Place]) -> frozenset[Place]:
         """The places a compiled evaluation with `keep` returns no value for:
-        outputs of compiled regions that are neither read later nor kept."""
+        outputs of compiled regions that are neither read later nor kept
+        (in the regions of the last evaluation)."""
         kept = self._kept(keep)
         return frozenset(
             place
-            for index, region in enumerate(self.regions)
+            for region, after in zip(*self._layout())
             if region.compiled
             for place in region.writes
-            if place not in self._returned(index, kept)
+            if place not in self._returned(region, after, kept)
         )
+
+    def _layout(self) -> tuple[list[Region], list[frozenset[Place]]]:
+        """The regions of the evaluation (with the steps combining across
+        ranks apart) and for each the places the regions after it read."""
+        apart = frozenset(step for step in self.steps if self._combination(step) is not None)
+        if apart not in self._layouts:
+            regions = _regions_of(self.steps, apart)
+            self._layouts[apart] = (regions, _read_after(regions))
+        return self._layouts[apart]
+
+    def _combination(self, step: Step):
+        """How the outputs of `step` combine across the ranks of the
+        evaluation (:class:`~qewton.graphs.splits.Combining`); None if they
+        do not."""
+        if self._splits is None or not step.outputs:
+            return None
+        return self._splits.combining.get((step.outputs[0][0], step.node))
 
     def _kept(self, keep: Iterable[Place]) -> frozenset[Place]:
         """`keep` and the new values of states, which are assigned after a
         run."""
         return frozenset(keep) | frozenset(self.state_updates.values())
 
-    def _returned(self, index: int, kept: frozenset[Place]) -> tuple[Place, ...]:
-        """The places compiled region `index` returns: those read after it
-        and those `kept`."""
-        needed = self._read_after[index] | kept
-        return tuple(place for place in self.regions[index].writes if place in needed)
+    @staticmethod
+    def _returned(region: Region, read_after: frozenset[Place], kept: frozenset[Place]) -> tuple[Place, ...]:
+        """The places compiled `region` returns: those read after it
+        (`read_after`) and those `kept`."""
+        needed = read_after | kept
+        return tuple(place for place in region.writes if place in needed)
 
     def _compiled_function(
-        self, index: int, region: Region, mode: EvaluationPhase, returned: tuple[Place, ...]
+        self, region: Region, mode: EvaluationPhase, returned: tuple[Place, ...]
     ) -> Callable[[list], list]:
         """The region as a function from the values it reads to those it
         returns, compiled by its backend once per evaluation phase and
         returned places."""
-        key = (index, mode, returned)
+        key = (region, mode, returned)
         if key not in self._compiled:
 
             def run(inputs: list) -> list:
@@ -396,23 +425,33 @@ class Plan:
             if isinstance(step, DerivativeStep):
                 result = _differentiate(step, values, mode, replaying)
             else:
-                result = _call(step, values)
+                divided = self._splits is not None and step.outputs and (step.outputs[0][0], step.node) in self._splits.sources
+                result = _call(step, values, divided)
         outputs = (result,) if len(step.outputs) == 1 else (result if step.outputs else ())
+        combining = self._combination(step)
+        if combining is not None and not replaying:
+            backend = step.node.backend
+            count = backend.math.shape(value_at(values, step.sources[combining.input]))[combining.axis]
+            outputs = tuple(combining.combination.combine(value, backend, count) for value in outputs)
         for place, value in zip(step.outputs, outputs):
             if not replaying and place in self.tracked:
                 value = self.tracked[place].grad.track(value)
             values[place] = value
 
 
-def _call(step: Step, values: dict[Place, Any]) -> Any:
+def _call(step: Step, values: dict[Place, Any], divided: bool = False) -> Any:
     """The result of the node of `step`; a random node draws from its key
-    (if the run has a key)."""
+    (if the run has a key), with the rank folded in for a source providing
+    its part of the samples (`divided`)."""
     inputs = [value_at(values, place) for place in step.sources]
     key = None if step.random is None else values.get(run_key_place(step.node.backend))
     if key is None:
         return _run_node(step, values, inputs)
-    random = step.node.backend.random
-    with random.keyed(random.fold_in(key, step.random)):
+    backend = step.node.backend
+    key = backend.random.fold_in(key, step.random)
+    if divided:
+        key = backend.random.fold_in(key, backend.parallel.rank())
+    with backend.random.keyed(key):
         return _run_node(step, values, inputs)
 
 
@@ -449,23 +488,35 @@ def _differentiate(step: DerivativeStep, values: dict[Place, Any], mode: Evaluat
     return result
 
 
-def _regions_of(steps: tuple[Step, ...]) -> list[Region]:
+def _regions_of(steps: tuple[Step, ...], apart: frozenset[Step] = frozenset()) -> list[Region]:
     """The regions of `steps`. Steps without inputs (e.g. of parameters)
     come first and are never compiled: their values change between runs
     without any input changing, so they are inputs of compiled regions,
     not constants of them. For the same reason the steps of GraphNodes
-    running as one step with such nodes inside are not compiled."""
+    running as one step with such nodes inside are not compiled. The
+    steps `apart` run uncompiled, each in a region of its own."""
+    compilable = lambda step: _compilable(step) and step not in apart  # noqa: E731
     sourceless = [step for step in steps if _sourceless(step)]
     groups: list[list[Step]] = [sourceless] if sourceless else []
     for step in steps:
         if _sourceless(step):
             continue
-        if groups and _compilable(groups[-1][0]) == _compilable(step):
+        if groups and step not in apart and groups[-1][0] not in apart and compilable(groups[-1][0]) == compilable(step):
             groups[-1].append(step)
         else:
             groups.append([step])
     differentiated = _differentiated_steps(steps)
-    return [_region(tuple(group), differentiated) for group in groups]
+    return [_region(tuple(group), differentiated, compilable) for group in groups]
+
+
+def _read_after(regions: list[Region]) -> list[frozenset[Place]]:
+    """For each of `regions`, the places the regions after it read."""
+    read: set[Place] = set()
+    read_after = []
+    for region in reversed(regions):
+        read_after.append(frozenset(read))
+        read.update(region.reads)
+    return read_after[::-1]
 
 
 def _sourceless(step: Step) -> bool:
@@ -518,10 +569,10 @@ def _differentiated_steps(steps: tuple[Step, ...]) -> set[Step]:
     return found
 
 
-def _region(steps: tuple[Step, ...], differentiated: set[Step]) -> Region:
+def _region(steps: tuple[Step, ...], differentiated: set[Step], compilable: Callable[[Step], bool]) -> Region:
     backends = {step.node.backend for step in steps if issubclass(step.node.backend, ComputingBackend)}
     # compiled: traceable steps with inputs, of one backend
-    compiled = _compilable(steps[0]) and len(backends) == 1
+    compiled = compilable(steps[0]) and len(backends) == 1
     return Region(
         steps,
         compiled,

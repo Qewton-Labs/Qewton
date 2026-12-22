@@ -207,10 +207,39 @@ class TestDataLoaderPhaseBatchSizes:
             )
 
 
+def test_a_loaded_data_loader_shuffles_on_where_the_saved_one_stopped(tmp_path):
+    """The order and the reshuffles of each phase go on as in the saved
+    loader, and the splits stay parts of one order: a reshuffle of the
+    training split changes the order of all samples too."""
+    from qewton.config.saving.callables import load, save
+
+    X = Variable("x", 1)
+    data = torch.arange(10.0).reshape(10, 1)
+    config = DataConfiguration(BatchAxes(AxesDim(10)), FeatureAxes(X))
+    loader = DataLoader(
+        data_set=ArrayLikeDataSet(data, config, save_data=True),
+        batch_size=3,
+        splitting_ratio=(0.6, 0.4, 0.0),
+        shuffle_seed=3,
+    )
+    loader.set_mode(EvaluationPhase.TRAIN)
+    # a reshuffle (after 6 samples), and the next batch started ahead
+    for _ in range(3):
+        loader.forward()
+    save(loader, tmp_path / "loader")
+    loaded = load(tmp_path / "loader")
+    # the mode is set by each run, not saved (config V3)
+    loaded.set_mode(EvaluationPhase.TRAIN)
+
+    for _ in range(4):
+        assert torch.equal(loaded.forward(), loader.forward())
+    loaded.set_mode(EvaluationPhase.ALWAYS)
+    loader.set_mode(EvaluationPhase.ALWAYS)
+    assert torch.equal(loaded.forward(), loader.forward())
+
+
 def test_a_data_node_saves_and_loads_with_its_phase_batch_size(tmp_path):
-    """The batch size of the current phase refers back to its node; a
-    sampler (a DataLoader holds a numpy Generator and can not be saved yet)
-    shows that this round trip works."""
+    """The batch size of the current phase refers back to its node."""
     from qewton.config.saving.callables import load, save
     from qewton.data.dataloaders.sampler.random_sampler import RandomUniformSampler
     from qewton.geometries.continuous.domains_2d.rectangle import Rectangle

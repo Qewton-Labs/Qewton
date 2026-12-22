@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from qewton.backends import backend_of, resolve_backend
+from qewton.backends.parallel import agreed
 from qewton.backends.profile import Component, Scope
 from qewton.constraints.base import ConstraintObjective
 from qewton.optim.base import EvaluationPhase
@@ -38,17 +39,24 @@ class TrainerState:
     TrainerState is passed to callbacks and optimization phases so they can
     inspect and update the current training status.
 
+    In a training placed over several ranks every rank has its state; what
+    acts outside the process (files, logs, the progress display) happens in
+    the main process (rank 0) only, :attr:`is_main_process`.
+
     Args:
         save_path (str): Directory path used for saving callback output.
         enable_logging (bool, optional): Whether to record log history.
             Defaults to True.
         log_interval (int, optional): Number of iterations between log entries.
             Defaults to 100.
+        backend (optional): The backend whose ranks train (its `parallel`
+            part). Defaults to none: a training in one process.
     """
 
     def __init__(
-        self, save_path, enable_logging: bool = True, log_interval: int = 100
+        self, save_path, enable_logging: bool = True, log_interval: int = 100, backend=None
     ) -> None:
+        self.backend = backend
         self.current_optimization_phase: OptimizationPhase
         self.iteration: int = 0
 
@@ -133,8 +141,25 @@ class TrainerState:
         for k in self.losses[EvaluationPhase.TRAIN]:
             self.losses[EvaluationPhase.TRAIN][k] = None
 
+    def __getstate__(self):
+        # The running phase holds the optimizer built in this process; a
+        # state sent to another process carries what the training reached.
+        state = self.__dict__.copy()
+        state.pop("current_optimization_phase", None)
+        return state
+
+    @property
+    def is_main_process(self) -> bool:
+        """Whether this process acts outside: rank 0 of the backend's ranks,
+        or the only process."""
+        return self.backend is None or self.backend.parallel.rank() == 0
+
     def check_file_path(self, callbacks):
         """Validate the save path and create a unique directory when needed.
+
+        The main process chooses the directory (the save path, or with the
+        first free suffix ``_1``, ``_2``, ...) and creates it; every rank
+        gets the same path.
 
         Args:
             callbacks (list[Callback]): Registered callbacks that may save data.
@@ -143,15 +168,21 @@ class TrainerState:
             self.save_path = ""
             return
 
-        file_path = self.save_path
         counter = 0
-        while os.path.exists(file_path):
-            counter += 1
-            file_path = f"{self.save_path}_{counter}"
-            time.sleep(0.25)  # Avoid race conditions in multi-process scenarios
-
-        os.makedirs(file_path, exist_ok=True)
+        if self.is_main_process:
+            while os.path.exists(self._suffixed(counter)):
+                counter += 1
+                time.sleep(0.25)  # Avoid race conditions in multi-process scenarios
+        if self.backend is not None:
+            counter = agreed(self.backend, counter)
+        file_path = self._suffixed(counter)
+        if self.is_main_process:
+            os.makedirs(file_path, exist_ok=True)
         self.save_path = file_path
+
+    def _suffixed(self, counter: int) -> str:
+        """The save path with suffix `counter` (none for 0)."""
+        return self.save_path if counter == 0 else f"{self.save_path}_{counter}"
 
     def log_step(self):
         """Append the current loss snapshot to history if logging is enabled."""

@@ -12,7 +12,7 @@ import numpy as np
 
 from qewton.config.variables import Variable
 from qewton.config.devices import Device, cpu
-from qewton.config.saving.saving import Serializable
+from qewton.config.saving.saving import Serializable, Transient
 from qewton.backends.base import ComputingBackend, TensorType
 from qewton.backends.selection import backend_or_in_use
 from qewton.backends.moving import BackendData, moving
@@ -85,6 +85,7 @@ class Geometry(Serializable, Generic[TensorType]):
     """
 
     markers: BackendData[dict]
+    _device = Transient(cpu)
 
     def __init__(
         self,
@@ -107,23 +108,14 @@ class Geometry(Serializable, Generic[TensorType]):
         self._user_volume = None
         self.boundary_object: BoundaryGeometry | None = None
         self.backend = backend_or_in_use(backend)
-        self._device: Device | str = cpu
-
-    def _collect_serializable_attributes(self) -> tuple[list, list]:
-        # The device is stored as text ("cpu", "cuda:0"), which tensors and
-        # `to()` accept as well.
-        keys, values = super()._collect_serializable_attributes()
-        return keys, [
-            str(self.backend.get_device(value)) if key == "_device" else value
-            for key, value in zip(keys, values)
-        ]
 
     @property
     def device(self) -> Device | str:
         """The device holding this geometry's data. Only :meth:`to` changes it;
         methods called with points or a `device` on another device compute
-        there without moving the geometry."""
-        return getattr(self, "_device", cpu)
+        there without moving the geometry. A loaded geometry holds its data
+        on the CPU."""
+        return self._device
 
     def to(self, device: Device | str) -> Geometry:
         """Move this geometry's data to `device`.

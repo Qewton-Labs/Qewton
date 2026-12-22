@@ -18,8 +18,7 @@ from qewton.config.dtypes import Float32
 from qewton.algorithms.building_blocks.activation_functions import ReLU
 from qewton.algorithms.building_blocks.array_operations import Flatten, UnflattenLike
 from qewton.algorithms.building_blocks.creation import Identity
-from qewton.config.saving.loading import Deserializer
-from qewton.config.saving.saving import Serializer
+from qewton.config.saving.saving import Transient
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.graphs import Graph
@@ -51,7 +50,8 @@ class FunctionalConv(Node[TensorType]):
         backend = backend_or_in_use(backend)
         self.backend: type[DeepLearningBackend[TensorType]] = backend
         self.dim = dim
-        self.conv_fn = self._pick_conv_fn()
+        if dim not in (1, 2, 3):
+            raise ValueError(f"A convolution is implemented for dimension 1, 2 or 3, not {dim}.")
         self.stride = stride if isinstance(stride, tuple) else (stride,) * dim
         self.padding = padding if isinstance(padding, tuple) else (padding,) * dim
         self.dilation = dilation if isinstance(dilation, tuple) else (dilation,) * dim
@@ -94,13 +94,10 @@ class FunctionalConv(Node[TensorType]):
             self._declare_axes()
         super().upgrade(version)
 
-    def _pick_conv_fn(self):
-        if self.dim == 1:
-            return self.backend.nn.conv1d
-        elif self.dim == 2:
-            return self.backend.nn.conv2d
-        elif self.dim == 3:
-            return self.backend.nn.conv3d
+    @property
+    def conv_fn(self):
+        """The backend's convolution of the dimension."""
+        return (self.backend.nn.conv1d, self.backend.nn.conv2d, self.backend.nn.conv3d)[self.dim - 1]
 
     def x_data_config(self):
         return DC(
@@ -139,17 +136,6 @@ class FunctionalConv(Node[TensorType]):
             dilation=self.dilation,  # type: ignore
             groups=self.groups,
         )
-
-    def _collect_serializable_attributes(self) -> tuple[list, list]:
-        keys, args = super()._collect_serializable_attributes()
-        conv_fn_idx = keys.index("conv_fn")
-        keys.pop(conv_fn_idx)
-        args.pop(conv_fn_idx)
-        return keys, args
-
-    def load(self, serializer: Deserializer, data_config: dict) -> None:
-        super().load(serializer, data_config)
-        self.conv_fn = self._pick_conv_fn()
 
 
 class Conv(GraphNode, Generic[TensorType]):
@@ -1024,9 +1010,14 @@ class FunctionalBatchNorm(Node[TensorType]):
     #: `STATEFUL`: in training a run gives new running statistics (outputs
     #: 1 and 2, the new values of the StateNodes at `running_mean` and
     #: `running_var`); replayable, since they are explicit inputs.
+    #: `MIXES_BATCH`: in training it normalizes with the statistics of the
+    #: batch. In other modes it normalizes each sample with the running
+    #: statistics and has neither (:meth:`properties_in`).
     properties = frozenset(
-        {NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL}
+        {NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL, NodeProperty.MIXES_BATCH}
     )
+    #: Whether it runs in training (`set_mode`).
+    training = Transient(True)
 
     def __init__(
         self,
@@ -1039,9 +1030,9 @@ class FunctionalBatchNorm(Node[TensorType]):
         backend = backend_or_in_use(backend)
         self.eps = eps
         self.momentum = momentum
-        self.training = True
+        if dim not in (1, 2, 3):
+            raise ValueError(f"BatchNorm is not implemented for dimension {dim}.")
         self.dim = dim
-        self._pick_batch_fn(backend)
 
         # Data configurations for the input and output ports
         self.feature_dim = AxesDim(None)
@@ -1051,15 +1042,16 @@ class FunctionalBatchNorm(Node[TensorType]):
 
         super().__init__(name, NodeState.INITIALIZED, backend)
 
-    def _pick_batch_fn(self, backend):
-        if self.dim == 1:
-            self.batch_norm_fn = backend.nn.batch_norm1d
-        elif self.dim == 2:
-            self.batch_norm_fn = backend.nn.batch_norm2d
-        elif self.dim == 3:
-            self.batch_norm_fn = backend.nn.batch_norm3d
-        else:
-            raise ValueError(f"BatchNorm is not implemented for dimension {self.dim}.")
+    @property
+    def batch_norm_fn(self):
+        """The backend's batch normalization of the dimension."""
+        nn = self.backend.nn
+        return (nn.batch_norm1d, nn.batch_norm2d, nn.batch_norm3d)[self.dim - 1]
+
+    def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
+        if mode == EvaluationPhase.TRAIN:
+            return self.properties
+        return self.properties - {NodeProperty.STATEFUL, NodeProperty.MIXES_BATCH}
 
     def set_mode(self, new_mode: EvaluationPhase):
         if new_mode == EvaluationPhase.TRAIN:
@@ -1100,17 +1092,6 @@ class FunctionalBatchNorm(Node[TensorType]):
             momentum=self.momentum,
             eps=self.eps,
         )
-
-    def _collect_serializable_attributes(self) -> tuple[list, list]:
-        keys, args = super()._collect_serializable_attributes()
-        conv_fn_idx = keys.index("batch_norm_fn")
-        keys.pop(conv_fn_idx)
-        args.pop(conv_fn_idx)
-        return keys, args
-
-    def load(self, serializer: Deserializer, data_config: dict) -> None:
-        super().load(serializer, data_config)
-        self._pick_batch_fn(self.backend)
 
 
 class BatchNorm(GraphNode, Generic[TensorType]):

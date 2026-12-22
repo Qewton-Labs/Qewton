@@ -180,6 +180,19 @@ without objective), and the `TuningAnalyzer` weighs them with the losses.
 `TrainerState.start_training_timer`/`total_train_time` stay (wall time of
 the whole training, not a measurement of units).
 
+## Several ranks measure each their own (R15)
+
+In a training over several devices every measuring callback runs on every
+rank, as all callbacks do (optim DECISIONS). At the end of the training
+each gathers the rows of every rank once (`gathered`: pickled through the
+collectives) and adds the column `rank`; the trainer that started the
+ranks takes the reports (`Callback.result`, `take_result`). Nothing of
+this runs during the training: the analysis stays an extra module without
+cost to the training it measures. The collectives of combining and
+averaging run in scopes of `Component.COMMUNICATION`. TF cannot wait for
+its devices under `MultiWorkerMirroredStrategy` (`sync_devices` raises):
+on several ranks it waits by reading an element of every value.
+
 ## Functions and sweeps measure the same way (R1, R7, R8)
 
 A function is measured as it is: an evaluation is

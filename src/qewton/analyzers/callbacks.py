@@ -9,6 +9,7 @@ from typing import Any, Literal
 from qewton.analyzers.analyze import analyze
 from qewton.analyzers.measurements import Measurement, MemorySplit, PeakMemory, Timing, Trace, UnitValues
 from qewton.analyzers.report import Environment, ResourceReport
+from qewton.backends.parallel import gathered
 from qewton.constraints.base import ConstraintObjective
 from qewton.graphs.nodes import Node
 from qewton.optim.base import EvaluationPhase
@@ -29,7 +30,11 @@ class MeasuringCallback(Callback):
     state), as is every step in which the phase's step compiled again
     (:attr:`~qewton.optim.trainer.training_controllers.OptimizationPhase.compilations`,
     e.g. for a smaller last batch). After the training, `report` holds the
-    result and `callback_info` the values of :meth:`info`.
+    result and `callback_info` the values of :meth:`info`. In a training
+    placed over several ranks every rank measures; at the end the rows of
+    every rank, with a column ``rank``, form the report (on every rank,
+    and the trainer that started the ranks takes it), and `callback_info`
+    holds the values of the rank.
 
     Args:
         label: The name of the training in the report.
@@ -87,8 +92,15 @@ class MeasuringCallback(Callback):
     def on_training_end(self, state: TrainerState) -> None:
         measurement = self._measurement
         environment = Environment.of(self._values.backend, self._values.device)
-        self.report = ResourceReport(self.label, environment, {measurement.name: measurement.rows})
+        rows = _of_every_rank(measurement.rows, state)
+        self.report = ResourceReport(self.label, environment, {measurement.name: rows})
         state.callback_info.update(self.info(measurement))
+
+    def result(self) -> ResourceReport | None:
+        return self.report
+
+    def take_result(self, result: ResourceReport | None) -> None:
+        self.report = result
 
 
 class TrainingTimeCallback(MeasuringCallback):
@@ -282,6 +294,23 @@ class EvaluationTimeCallback(Callback):
 
     def on_training_end(self, state: TrainerState) -> None:
         timing = Timing(self.window)
-        self.report = analyze(self.f, [timing], warmup=self.warmup, units=self.units, label=self.label)
+        report = analyze(self.f, [timing], warmup=self.warmup, units=self.units, label=self.label)
+        tables = {name: _of_every_rank(rows, state) for name, rows in report.tables.items()}
+        self.report = ResourceReport(report.label, report.environment, tables, report.accuracy)
         seconds = timing.median_seconds()
         state.callback_info[self.key] = None if seconds is None else seconds * 1e3
+
+    def result(self) -> ResourceReport | None:
+        return self.report
+
+    def take_result(self, result: ResourceReport | None) -> None:
+        self.report = result
+
+
+def _of_every_rank(rows: list[dict], state: TrainerState) -> list[dict]:
+    """`rows` of every rank of a training placed over several ranks, each
+    with its ``rank`` first; `rows` themselves on one rank."""
+    backend = state.backend
+    if backend is None or backend.parallel.world() == 1:
+        return rows
+    return [{"rank": rank, **row} for rank, ranks_rows in enumerate(gathered(backend, rows)) for row in ranks_rows]

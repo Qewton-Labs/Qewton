@@ -8,6 +8,7 @@ from qewton.algorithms.building_blocks.math import Add, Multiply
 from qewton.algorithms.building_blocks.initializers import Ones
 from qewton.algorithms.building_blocks.parameters import ParameterNode
 from qewton.backends import Backend, TensorType
+from qewton.config.axes import AxesDim, EllipsisAxes, FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import Graph
@@ -59,6 +60,9 @@ class SoftGating(GraphNode, Generic[TensorType]):
                 "but these two must be the same for soft-gating."
             )
         parameter_shape = (1, in_features, *(1,) * n_dim)
+        self.leading_axes = EllipsisAxes()
+        self.channel_axes = FeatureAxes(shape=(AxesDim(in_features),))
+        self.point_axes = GeometryAxes(shape=tuple(AxesDim(None) for _ in range(n_dim)))
 
         self.weight = ParameterNode(
             parameter_shape,
@@ -94,13 +98,13 @@ class SoftGating(GraphNode, Generic[TensorType]):
         )
         self._graph.setup(plan=False)
 
-    def forward(
-        self, x: Annotated[TensorType, DataConfiguration.empty()]
-    ) -> Annotated[TensorType, DataConfiguration.empty()]:
-        """Scales (and shifts) every channel of the input.
+    def data_config(self) -> DataConfiguration:
+        return DataConfiguration(self.leading_axes, self.channel_axes, self.point_axes)
 
-        The weight is broadcast over batch and space, which the data configuration
-        cannot express, so the input and output configuration is left flexible.
+    def forward(
+        self, x: Annotated[TensorType, data_config]
+    ) -> Annotated[TensorType, data_config]:
+        """Scales (and shifts) every channel of the input.
 
         Args:
             x (TensorType): Input of shape `(batch, in_features, *spatial_dims)`.

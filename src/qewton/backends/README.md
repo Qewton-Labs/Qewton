@@ -43,6 +43,7 @@ A backend consists of parts, each implementing a protocol:
 | `grad` | derivatives (`vjp`, `jvp`, `custom_vjp`, `constant`) and the differential operators |
 | `param` | parameter tensors |
 | `optim` | optimizers, schedulers and compiled training steps |
+| `parallel` | the ranks of a run over several devices: `rank`, `world`, collectives |
 
 Operations follow NumPy's semantics. Float32 is the default dtype; float64
 on request (JAX switches x64 on).
@@ -133,6 +134,37 @@ about as fast with `REGIONS`, which compiles faster.
 `graph.run(compiled=True)` compiles the traceable regions of a single
 run.
 
+## Several devices
+
+A training runs over several devices with a placement as the trainer's
+device; every device is a process of its own, a *rank*:
+
+```python
+from qewton.config.devices import DataParallel
+
+trainer = GraphBasedTrainer(phases, graphs, objectives, device=DataParallel([cuda(0), cuda(1)]))
+trainer.run()   # from a script, a notebook or an application
+```
+
+`run` starts the ranks and afterwards holds the result of rank 0, as
+after a training on one device (optim README). A cluster job starts one
+process per GPU with its launcher (`torchrun`, `srun`, `mpirun`); every
+process runs the same script and calls `qewton.backends.parallel.start(backend)`
+first, rank and world come from the launcher's environment. Any function
+runs on ranks with `run_on_ranks(function, devices, backend, args)`, which
+returns what each rank returns and raises the error of a failing rank.
+Functions defined in a notebook reach the ranks with `cloudpickle`
+installed (extra `parallel`).
+
+Every backend communicates with its own library (NCCL on GPUs, gloo or
+rings on CPUs). TensorFlow compiles a step over several ranks without XLA.
+In JAX, a training batch that does not divide by the number of ranks
+makes its steps run eagerly, with a warning. Where NCCL does not use the
+direct connections between GPUs on different PCIe switches or sockets
+by itself, `NCCL_P2P_LEVEL=SYS` lets it (on a machine with 4 RTX A6000 on
+two sockets, an `all_reduce` of 4.5 MB on 4 GPUs took 9.7 ms without and
+0.5 ms with it).
+
 ## Unsupported operations
 
 Calling an operation a backend lacks raises `ValueError` naming backend
@@ -156,4 +188,11 @@ the test run):
 
 ```
 python tests/benchmarks/backend_steps.py --cases pinn mlp --backends jax --gpu 0
+```
+
+`tests/benchmarks/parallel_steps.py` measures the time per step on 1, 2
+and 4 GPUs at the same global batch:
+
+```
+python tests/benchmarks/parallel_steps.py --cases fno --backends torch --gpus 1 2 4
 ```

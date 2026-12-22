@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from enum import Enum
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from qewton.graphs.nodes import Node
 
 
 class NodeProperty(Enum):
-    """A property a node declares about itself, in `Node.properties`.
+    """A property a node declares about itself, in `Node.properties` (in
+    every mode) and `Node.properties_in` (in one mode).
 
     A GraphNode has a property by the properties of its inner nodes: some
     (e.g. `TRACEABLE`) only if every inner node has it, others (e.g.
@@ -40,14 +37,20 @@ class NodeProperty(Enum):
     #: its place in the graph, so it draws the same numbers again in a
     #: replay and independently of other nodes.
     RANDOM = ("random", False)
+    #: The node mixes values along every position it declares as
+    #: `BatchAxes` (e.g. batch normalization in training), against the axis
+    #: convention that elements under batch axes are computed on their own
+    #: (config README, "What a node computes along its axes").
+    MIXES_BATCH = ("mixes batch", False)
 
     def __init__(self, label: str, needs_every_inner_node: bool) -> None:
         self.label = label
         self.needs_every_inner_node = needs_every_inner_node
 
-    def of_container(self, inner_nodes: Iterable[Node]) -> bool:
-        """Whether a container of `inner_nodes` has this property."""
-        has = [self in node.properties for node in inner_nodes]
+    def of_container(self, inner_properties: Iterable[frozenset[NodeProperty]]) -> bool:
+        """Whether a container of inner nodes with `inner_properties` (one
+        set per inner node) has this property."""
+        has = [self in properties for properties in inner_properties]
         return all(has) if self.needs_every_inner_node else any(has)
 
 

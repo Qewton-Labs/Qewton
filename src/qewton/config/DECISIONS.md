@@ -76,6 +76,32 @@ thus never meets structure arriving later.
 A dim of size 1 broadcast against N is compatible with it but not the same
 dim; merging them would give the size-1 side size N.
 
+The result keeps the dims of one axes together in one axes, so that no
+axes is split. A dim of size 1 that the other side replaces is not in the
+result and ties its axes to nothing: a per-channel weight
+`FeatureAxes(1, C, 1, 1)` against `(batch, channels, *grid)` gives the
+batch, channel and grid axes of the data, not one feature axes over
+everything, and an element-wise `Multiply` follows the batch through it.
+
+### Independence follows from the declared position (N4)
+
+Whether a node mixes values along an axis can not be read from the data
+(an FCN gets a batch or points under its ellipsis) or from the axes kind
+of the data, but from where the axis lands among the node's declared
+axes. Element-wise loops under ellipses and batch axes, mixing only along
+declared axes, is the convention of NumPy's generalized ufuncs ("loop" and
+"core" dimensions) and of `vmap`. A declaration per node and axis instead
+would burden every node author; with the convention nearly no node
+declares anything. A test matrix splits the library nodes along their batch and
+ellipsis positions and compares with the whole.
+
+The one exception, mixing along a batch axis, is a `NodeProperty`
+(`MIXES_BATCH`) and refers to the node's declared positions, like the
+rule: the node mixes along every position it declares as `BatchAxes`. A
+node mixing along only one of several declared batch axes is thereby
+taken to mix along all of them; a split along the others is refused,
+never computed wrongly. No library node declares more than one.
+
 ## HyperParameters in configurations
 
 ### Only plain open HyperParameters are inferred (H2)
@@ -133,6 +159,21 @@ version, every object brings itself up to date (`Serializable.upgrade`):
 nodes declare their ports anew from their annotations and add attributes
 their class has since gained. The classes stay the only description of
 their structure; there is no conversion of files.
+
+### What is saved: what an object is, not where it ran (V3)
+
+Saved is what an object is (structure, configurations, values, its
+backend, so it runs right away) and what a training has reached (its
+progress, keys and step, to resume it). Not saved is where and how a run
+computes (devices, placements, compilation) and what a run leaves behind
+(caches, the mode and step of a run, batches on a device, plans). A
+saved model so runs on any machine; a loaded one is on the CPU until it
+is moved with `to()`, as a newly built one.
+
+An attribute says itself that it is not saved: its class declares it
+`Transient(default)`. Saving leaves it out, and a loaded object reads
+its default. A list of attribute names per class, or a method removing
+names, would state the same knowledge as strings in a second place.
 
 ### Matched configurations are not saved (V1)
 

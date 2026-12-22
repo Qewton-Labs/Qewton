@@ -127,14 +127,10 @@ class ProductSampler(PointSampler[TensorType]):
         self.sampler_a.unset_mesh_mode()
         self.sampler_b.unset_mesh_mode()
 
-    def forward(self):
-        """Return the product points (and normals) for one batch.
+    def _batch_of_all_ranks(self):
+        """The product points (and normals) of one batch over all ranks.
 
         In mesh mode, the vertices of both factor meshes are combined.
-
-        Returns:
-            TensorType or tuple of TensorType: The points, or
-                ``(points, normals)`` if normals are computed.
         """
         # In mesh mode both samplers mesh their own geometry, so each
         # GeometryAxes of the output refers to a meshed SampledGeometry.
@@ -143,7 +139,7 @@ class ProductSampler(PointSampler[TensorType]):
                 self.sampler_a.forward(), None, self.sampler_b.forward(), None
             )
             return points
-        return super().forward()
+        return super()._batch_of_all_ranks()
 
     def sample_points(self) -> tuple[TensorType, TensorType | None]:
         """Sample both factors and combine every pair of points.

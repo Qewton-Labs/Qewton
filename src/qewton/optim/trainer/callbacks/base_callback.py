@@ -39,3 +39,14 @@ class Callback:
 
     def on_training_end(self, state: TrainerState):
         pass
+
+    def result(self):
+        """What the callback reached in a training, for the trainer that
+        started the training in other processes (the ranks of a training
+        placed over several devices) and takes it (:meth:`take_result`);
+        None by default."""
+        return None
+
+    def take_result(self, result) -> None:
+        """Take `result` of the same callback of a training run in another
+        process (see :meth:`result`); nothing by default."""

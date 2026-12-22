@@ -23,6 +23,14 @@ In a training, a callback per quantity:
 All but `EvaluationTimeCallback` are `MeasuringCallback`s: a new
 measurement per training, a group per phase, the result in `report`.
 
+In a training placed over several devices every rank measures; at the
+end of the training the callbacks gather the rows of every rank, with a
+column ``rank`` (a group, as ``phase``; in `export_trace` a process per
+rank), and the trainer that started the ranks takes their reports.
+Communication between the ranks is the component `COMMUNICATION`. The
+ranks exchange their rows once, after the training; the training itself
+does nothing more than on one device.
+
 For a function or over values:
 
 ```python

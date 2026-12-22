@@ -32,7 +32,7 @@ class TorchTransferBackend(TransferBackend[torch.Tensor]):
     @staticmethod
     def start(values: list[torch.Tensor], device: Device | str) -> Transfer[torch.Tensor]:
         target = torch.device(get_torch_device(device))
-        if target.type != "cuda" or any(value.device.type != "cpu" for value in values):
+        if target.type != "cuda" or not values or any(value.device.type != "cpu" for value in values):
             return CompletedTransfer([value.to(target) for value in values])
         stream = torch.cuda.Stream(target)
         pinned = [value.pin_memory() for value in values]

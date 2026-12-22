@@ -25,6 +25,7 @@ from qewton.backends.jax.param import JaxParameterBackend  # noqa: E402
 from qewton.backends.jax.random import JaxRandomBackend  # noqa: E402
 from qewton.backends.jax.transfer import JaxTransferBackend  # noqa: E402
 from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram  # noqa: E402
+from qewton.backends.jax.parallel import JaxParallelBackend  # noqa: E402
 from qewton.backends.precision import Float32Precision  # noqa: E402
 from qewton.backends.selection import register_backend  # noqa: E402
 from qewton.config.devices import Device, cpu  # noqa: E402
@@ -49,6 +50,7 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
     random = JaxRandomBackend
     transfer = JaxTransferBackend
     profile = JaxProfileBackend
+    parallel = JaxParallelBackend
 
     default_dtype = jax.Array
 
@@ -61,7 +63,7 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
     @classmethod
     def available_devices(cls) -> list[Device]:
         try:
-            gpus = jax.devices("gpu")
+            gpus = jax.local_devices(backend="gpu")
         except RuntimeError:  # no GPU backend
             gpus = []
         return [cpu, *(qewton_device(gpu) for gpu in gpus)]
@@ -75,7 +77,7 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
             # JVP tracers keep their primal, batching tracers their value
             data = getattr(data, "primal", getattr(data, "val", None))
         if not isinstance(data, jax.Array):  # e.g. a jaxpr variable under `jit`
-            return qewton_device(jax.devices()[0])
+            return qewton_device(jax.local_devices()[0])
         (device,) = data.devices()
         return qewton_device(device)
 

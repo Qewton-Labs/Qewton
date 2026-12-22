@@ -8,6 +8,7 @@ from tensorflow.compiler.xla.service import hlo_pb2
 from tensorflow.tsl.profiler.protobuf import xplane_pb2
 
 from qewton.backends.profile import DeviceTrace, Event, MemoryStats, NamedScope, ProfileBackend, Scope
+from qewton.backends.tensorflow.parallel import TensorflowParallelBackend
 from qewton.backends.xla_profile import Instruction, Span, XlaProgram, events_of
 from qewton.config.devices import CUDA, Device
 
@@ -135,8 +136,17 @@ class TensorflowProfileBackend(ProfileBackend[tf.Tensor]):
 
     @staticmethod
     def wait(values: list[tf.Tensor]) -> None:
-        if values:
+        """`sync_devices`; on several ranks, where `MultiWorkerMirroredStrategy`
+        does not allow it, an element of every value is read (it is there
+        once the work queued before it on its device has run)."""
+        if not values:
+            return
+        if TensorflowParallelBackend.world() == 1:
             tf.test.experimental.sync_devices()
+            return
+        for value in values:
+            if isinstance(value, tf.Tensor) and value.shape.num_elements():
+                tf.reshape(value, [-1])[:1].numpy()
 
     @staticmethod
     def memory(device: Device) -> MemoryStats | None:

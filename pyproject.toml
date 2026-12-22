@@ -71,8 +71,10 @@ tuning = ["optuna>=4.0", "pandas>=2.0"]
 tensorboard = ["tensorboard>=2.14"]
 # HDF5DataSet
 hdf5 = ["h5py>=3.8"]
+# run_on_ranks: functions defined in a notebook reach the ranks
+parallel = ["cloudpickle>=3.0"]
 # --- Everything ---
-all = ["qewton[torch,gmsh,plotly,dash,widgets,tuning,tensorboard,hdf5]"]
+all = ["qewton[torch,gmsh,plotly,dash,widgets,tuning,tensorboard,hdf5,parallel]"]
 
 [project.urls]
 Homepage = "https://github.com/Qewton-Labs/Qewton"

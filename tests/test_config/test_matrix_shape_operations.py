@@ -111,6 +111,16 @@ def test_broadcasting_keeps_an_axes_that_spans_dims_of_several_axes():
     assert result.shape == (6, 4, 5) and result.axes[1] is y.axes[1]
 
 
+def test_broadcasting_a_per_channel_value_keeps_the_axes_of_the_data():
+    # [B, F(3), G(8, 8)] against a weight F(1, 3, 1, 1): the weight's dims of
+    # size 1 are replaced, so they tie the batch and the grid to nothing.
+    x, y = _placed(dc(B(4), F(3), GeometryAxes(shape=(AxesDim(8), AxesDim(8)))), dc(FeatureAxes(shape=(AxesDim(1), AxesDim(3), AxesDim(1), AxesDim(1)))))
+    result = x.broadcast(y).resolve()
+    assert result.shape == (4, 3, 8, 8)
+    assert result.axes[0] is x.axes[0] and result.axes[2] is x.axes[2]
+    assert isinstance(result.axes[1], FeatureAxes)
+
+
 def test_concat_solves_a_missing_part():
     x, y = _placed(dc(B(4), F(3)), dc(B(None), F(None)))
     x.concat([y], -1).merge(dc(B(4), F(5)))

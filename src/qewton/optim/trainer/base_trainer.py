@@ -19,7 +19,7 @@ from qewton.optim.trainer.training_controllers import OptimizationPhase, Trainer
 from qewton.optim.trainer.training_step import TrainingStep
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
-from qewton.config.devices import Device, cpu
+from qewton.config.devices import Device, cpu, device_named
 
 
 ###############################
@@ -83,9 +83,10 @@ class Trainer:
         for stage in self.optimization_phases:
             self.hyperparameters |= stage.get_hyperparameter()
 
-        self.device = device
+        self.set_device(device)
         self.train_state = TrainerState(
-            save_path, enable_logging=enable_logging, log_interval=log_interval
+            save_path, enable_logging=enable_logging, log_interval=log_interval,
+            backend=self.optimization_phases[0].optimizer.backend,
         )
         for cb in self.callbacks:
             cb.add_callback_info_to_state(self.train_state)
@@ -128,11 +129,7 @@ class Trainer:
             show_progress (bool): If False, remove progress bar callbacks before
                 starting training.
         """
-        if not show_progress:
-            for cb in self.callbacks:
-                if isinstance(cb, ProgressBarCallback):
-                    self.callbacks.remove(cb)
-
+        self.drop_progress_bar(show_progress)
         self.on_training_start()
 
         # Go through all training stages:
@@ -162,6 +159,11 @@ class Trainer:
                 break
 
         self.on_training_end()
+
+    def drop_progress_bar(self, show_progress: bool) -> None:
+        """Remove the progress bar callbacks unless `show_progress`."""
+        if not show_progress:
+            self.callbacks = [cb for cb in self.callbacks if not isinstance(cb, ProgressBarCallback)]
 
     def on_training_start(self):
         """Notify callbacks that training is starting and prepare the training state."""
@@ -230,8 +232,9 @@ class Trainer:
                 param.set_value(param_dict[param.name])
 
     def set_device(self, device):
-        """Set the target device for training."""
-        self.device = device
+        """Set the target device for training: a device, its name (see
+        :func:`~qewton.config.devices.device_named`) or a placement."""
+        self.device = device_named(device) if isinstance(device, str) else device
 
     def to_backend(self, backend) -> None:
         """Optimize with `backend` from now on: the optimizers and schedules

@@ -34,7 +34,7 @@ from qewton.optim.parameters.trainable_parameters import (
     _TrainableParameterBase,
     TrainableParameters,
 )
-from qewton.config.saving.saving import Serializable, Serializer
+from qewton.config.saving.saving import Serializable, Serializer, Transient
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
 from qewton.backends.selection import backend_or_in_use
@@ -320,8 +320,11 @@ class Node(ABC, Serializable, Generic[TensorType]):
         memory_consumption (int): The memory consumption of this node in bytes.
             0 by default.
         properties (frozenset[NodeProperty]): What the node declares about
-            itself (:class:`~qewton.graphs.node_properties.NodeProperty`);
-            `TRACEABLE` and `REPLAYABLE` by default.
+            itself (:class:`~qewton.graphs.node_properties.NodeProperty`),
+            whatever its mode: what it allows (`TRACEABLE`, `REPLAYABLE`) in
+            every mode, what it does (e.g. `STATEFUL`) in any mode;
+            `TRACEABLE` and `REPLAYABLE` by default. :meth:`properties_in`
+            gives them in one mode.
         component (Component): What its evaluation is in a measured run
             (see :class:`~qewton.backends.profile.Scope`); `FORWARD` by
             default.
@@ -330,6 +333,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
         Subclasses must implement :meth:`forward`. They may override
         :meth:`setup` to create their underlying algorithm, the properties
         `trainable_parameters`, `hyperparameters` and `memory_consumption`,
+        :meth:`properties_in` if their properties depend on the mode,
         :meth:`to`, :meth:`reset`, and :meth:`update_data_configs` if their
         ports depend on each other in a non-default way.
     """
@@ -339,7 +343,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
     properties: frozenset[NodeProperty] = DEFAULT_PROPERTIES
     component: Component = Component.FORWARD
-    step: int | None = None
+    mode = Transient(EvaluationPhase.ALWAYS)
+    step = Transient(None)
 
     def __init__(
         self,
@@ -353,7 +358,6 @@ class Node(ABC, Serializable, Generic[TensorType]):
         self._name = name
         self._state = state
         self.backend = backend_or_in_use(backend)
-        self.mode: EvaluationPhase = EvaluationPhase.ALWAYS
 
         self._input_ports, self._output_ports = self._build_ports(self.forward, self)
 
@@ -742,6 +746,15 @@ class Node(ABC, Serializable, Generic[TensorType]):
                     port.default = move.value(port.default, source)
             if source is not Backend:
                 self.backend = backend
+
+    def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
+        """What the node declares about itself when it runs in `mode`;
+        `properties` by default.
+
+        Args:
+            mode: The evaluation phase of the run.
+        """
+        return self.properties
 
     def set_mode(self, new_mode: EvaluationPhase):
         """Set the current evaluation phase.

@@ -59,6 +59,7 @@ Status: done, partial (with the gap named), open.
 | RU6 | A GraphNode may run as one step (a fused implementation, a vectorized run); the values inside it stay readable where its inner graph ran. | G2 | done |
 | RU7 | After a run, every value is readable (`value_of`), also after a run whose values hold no derivative graph (validation, `constant`). | S4 | done |
 | RU8 | Control flow on graph level (`Cond`, `Loop`) fits the plan: inner graphs evaluated as functions under the backend's primitive. | G2 | open |
+| RU9 | A graph runs placed over several ranks (`to(DataParallel(...))`): its sources provide their part of the samples, reductions over them combine across the ranks (sum; mean weighted by the sizes of the parts), with the derivatives of the whole data; a node that would need all samples raises at planning, naming node and port. After the run, `value_of` gives a divided value whole on every rank. Losses and values equal those of one rank. | G2 | done; `Max`, `Min` and `Std` do not combine yet (raise); a parallel batch normalization (statistics of all ranks) is open, without it a divided batch raises in training |
 
 ## Setup (`nodes.py`, `graphs.py`)
 

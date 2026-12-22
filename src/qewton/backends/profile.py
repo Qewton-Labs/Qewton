@@ -45,6 +45,9 @@ class Component(Enum):
     #: The host waiting for the device or another thread (e.g. for a batch
     #: being copied, or to read a loss).
     WAIT = "wait"
+    #: Communication between the ranks of a run over several devices
+    #: (combining a reduction, averaging the gradients).
+    COMMUNICATION = "communication"
 
 
 class Copy(Enum):
