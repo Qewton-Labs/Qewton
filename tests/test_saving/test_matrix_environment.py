@@ -114,7 +114,9 @@ def check_reads_its_defaults(obj, loaded):
     fresh = type(obj).__new__(type(obj))
     for name in _transient_names(loaded):
         expected, value = getattr(fresh, name), getattr(loaded, name)
-        assert type(value) is type(expected) and (value == expected or value is expected), name
+        assert type(value) is type(expected), name
+        # a default without its own equality (e.g. LoaderDeviceState) equals by its attributes
+        assert value is expected or value == expected or vars(value) == vars(expected), name
 
 
 CHECKS = {
@@ -124,10 +126,7 @@ CHECKS = {
 
 
 #: (name, check): why it does not hold yet.
-GAPS = {
-    ("data-loader", None): "a DataLoader cannot be saved yet: its random generators are "
-    "not serialized (resuming a training, optim O3)",
-}
+GAPS: dict[tuple[str, str | None], str] = {}
 
 
 def _cases():
