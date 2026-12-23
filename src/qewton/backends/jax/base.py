@@ -8,6 +8,7 @@ from pathlib import Path
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
 import jax  # noqa: E402
+import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 
 # Float64 (the dtypes of the library include it) needs x64 in JAX.
@@ -84,6 +85,18 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
     @classmethod
     def to(cls, data: jax.Array, device) -> jax.Array:
         return jax.device_put(data, get_jax_device(device))
+
+    @classmethod
+    def exchanged(cls, data: jax.Array) -> jax.Array:
+        return data.block_until_ready()
+
+    @classmethod
+    def from_exchanged(cls, exchanged) -> jax.Array:
+        return jax.dlpack.from_dlpack(exchanged)
+
+    @classmethod
+    def copy(cls, data: jax.Array) -> jax.Array:
+        return jnp.array(data, copy=True)
 
     @classmethod
     def move_to_same_device(cls, data, reference) -> jax.Array:

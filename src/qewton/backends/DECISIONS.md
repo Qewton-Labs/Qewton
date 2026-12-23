@@ -564,10 +564,30 @@ shared (a mesh's vertices and its geometry's points).
 The marks cannot be forgotten silently: after a move, a tensor of the old
 backend left in a moved object (through containers and Qewton's objects,
 not into nodes, graphs or marked objects, which a partial move may leave
-behind) raises, naming the attribute. Tensors move through NumPy;
-DLPack would keep them on the GPU, but shares memory between libraries
-that update in place (torch) and those that assume immutable arrays (JAX),
-so it needs a copy on the device and a GPU to test.
+behind) raises, naming the attribute.
+
+### Tensors move with DLPack and share memory
+
+Where the target computes on the device of a tensor, the tensor moves with
+DLPack (`exchanged`, `from_exchanged` of each backend): it stays on its
+device and the moved tensor shares its memory. Measured on an A6000, torch
+to JAX: 2 GB in 0.17 ms shared, 6.9 ms with a copy on the GPU, 1.2 s
+through the host. Sharing needs no memory beyond what the data holds; a
+copy would double it while a move runs (a data set of 20 GB on a 48 GB
+GPU). After a move no Qewton object holds the old tensors, so sharing
+shows only through a tensor held outside, written in place. Only torch
+writes in place, and in Qewton only its optimizers write, the parameters:
+`ParameterNode` copies its values (`copy`), so a parameter is never shared.
+A tensor that is not dense in memory is made dense, as TensorFlow takes no
+other strides and JAX misreads them (a copy). Otherwise the data goes
+through the host (NumPy as the target of a tensor on a GPU).
+
+Each library has its own conditions, kept in its `exchanged`: torch exports
+a tensor on a GPU only while that GPU is current, which TensorFlow changes
+(it makes its last GPU current); TensorFlow exports only without a stream
+to wait on, so its computations are finished before, and keeps int32
+tensors in host memory also on a GPU, so their memory is reported as on the
+CPU and the move places the moved tensor on the device afterwards.
 
 ### Graphs follow moves by a counter
 

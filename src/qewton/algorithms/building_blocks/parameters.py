@@ -204,7 +204,10 @@ class ParameterNode(Node[TensorType]):
     def to_backend(self, backend, device=None) -> None:
         """Move the values to `backend` (see :meth:`Node.to_backend`), as
         a parameter of `backend` (fixed if the node is FIXED); values not
-        drawn yet are drawn by `backend`, from the same key.
+        drawn yet are drawn by `backend`, from the same key. The parameter
+        and its initial value are copies, in memory of their own: an
+        optimizer writes the parameter in place, which must not change the
+        tensor of the old backend.
 
         Raises:
             ValueError: If `backend` is no deep learning backend.
@@ -218,8 +221,15 @@ class ParameterNode(Node[TensorType]):
         super().to_backend(backend, device)
         if device is not None:
             self._device = device
-        if moves_now and self._trainable_parameter is not None:
-            parameter = backend.param.initialize(self._trainable_parameter)
+        if not moves_now:
+            return
+        initial, parameter = self.initial_value, self._trainable_parameter
+        if initial is not None:
+            self.initial_value = backend.copy(initial)
+        if parameter is not None:
+            # the parameter may be its initial value (torch): one copy for both
+            copy = self.initial_value if parameter is initial else backend.copy(parameter)
+            parameter = backend.param.initialize(copy)
             if self.state == NodeState.FIXED:
                 parameter = backend.param.requires_grad(parameter, False)
             self._trainable_parameter = parameter

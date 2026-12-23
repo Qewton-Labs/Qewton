@@ -18,6 +18,13 @@ two data loaders moves with the first, and the second no longer matches
 it (`DataConfigMismatchError` when its graph matches again). A class
 whose data cannot be marked so overrides `to_backend`.
 
+A moved tensor shares the memory of the old one where the target can
+compute on its device and the old one is dense (DLPack, without a copy;
+e.g. from torch to JAX on the same GPU): a change of the old tensor in place, e.g. one still held
+outside the moved objects, changes the moved one. A parameter is copied
+(`ParameterNode`), as optimizers write it in place. Otherwise the data
+goes through the host.
+
 Afterwards no tensor of the old backend may be left in the moved
 objects: one in an attribute not marked raises, naming where, so a mark
 cannot be forgotten silently.
@@ -157,6 +164,7 @@ class BackendMove:
         # of its geometry)
         self._tensors: dict[int, tuple[Any, Any]] = {}
         self._checked_devices: set = set()
+        self._available: list[Device] | None = None
 
     def begin(self, obj: Any, source: type[Backend] | None) -> bool:
         """Whether `obj` moves now, from `source`: False if it has moved in
@@ -221,15 +229,31 @@ class BackendMove:
     def tensor(self, value: Any) -> Any:
         """The tensor `value` as a tensor of the target, with its dtype, on
         the device of the move or else on its own; the same moved tensor
-        for the same tensor."""
+        for the same tensor.
+
+        Where the target computes on the device of `value`, it takes the
+        memory of `value` (DLPack), without a copy; else the data goes
+        through the host."""
         if id(value) in self._tensors:
             return self._tensors[id(value)][1]
         source = backend_of(value)
-        device = self.device if self.device is not None else source.device_of(value)
+        here = source.device_of(value)
+        device = self.device if self.device is not None else here
         self._check_device(device)
-        moved = self.target.build_tensor(source.to_numpy(value), source.dtype_of(value), device)
+        if here in self._target_devices():
+            moved = self.target.from_exchanged(source.exchanged(value))
+            # memory may lie elsewhere than its library says (TensorFlow's int32)
+            if not isinstance(device, Device) or self.target.device_of(moved) is not device:
+                moved = self.target.to(moved, device)
+        else:
+            moved = self.target.build_tensor(source.to_numpy(value), source.dtype_of(value), device)
         self._tensors[id(value)] = (value, moved)
         return moved
+
+    def _target_devices(self) -> list[Device]:
+        if self._available is None:
+            self._available = self.target.available_devices()
+        return self._available
 
     def _check_device(self, device: Device | str) -> None:
         """Raise if the target cannot compute on `device` (a name of the

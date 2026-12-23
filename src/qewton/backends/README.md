@@ -90,7 +90,11 @@ class StateNode(Node[TensorType]):
 ```
 
 A marked attribute may hold tensors, containers of them and objects that
-move themselves (nodes, graphs, geometries, data sets). A tensor of the old
+move themselves (nodes, graphs, geometries, data sets). A tensor stays on
+its device and the moved one shares its memory (DLPack), unless the new
+backend cannot compute there (NumPy and a GPU): a tensor of the old backend
+still held elsewhere changes with it when written in place. Parameters are
+copied. A tensor of the old
 backend left in an attribute not marked raises, naming it; a class with
 data a mark cannot reach extends `to_backend`. A node moved alone no longer
 matches neighbors of the old backend: the graph raises a

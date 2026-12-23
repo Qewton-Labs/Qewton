@@ -239,6 +239,45 @@ class ComputingBackend(Backend[TensorType]):
         )
 
     @classmethod
+    def exchanged(cls, data) -> Any:
+        """`data` as an object another library takes with DLPack
+        (`from_dlpack`), with all computations writing it done.
+
+        Args:
+            data (TensorType): The data to hand over.
+
+        Returns:
+            An object with `__dlpack__` and `__dlpack_device__`.
+        """
+        raise NotImplementedError("The exchange of data is backend dependent.")
+
+    @classmethod
+    def from_exchanged(cls, exchanged: Any) -> TensorType:
+        """A tensor of this backend for the data of `exchanged` (see
+        :meth:`exchanged`), on its device and sharing its memory, without a
+        copy: a change of one in place is a change of the other.
+
+        Args:
+            exchanged: An object of another library with `__dlpack__`.
+
+        Returns:
+            TensorType: The tensor.
+        """
+        raise NotImplementedError("The exchange of data is backend dependent.")
+
+    @classmethod
+    def copy(cls, data) -> TensorType:
+        """A copy of `data` in memory of its own, on its device.
+
+        Args:
+            data (TensorType): The data to copy.
+
+        Returns:
+            TensorType: The copy.
+        """
+        raise NotImplementedError("Copying is backend dependent.")
+
+    @classmethod
     def apply_float32_precision(cls, precision: "Float32Precision") -> None:
         """Sets the library to compute float32 matrix products and
         convolutions in `precision` (process-wide); called through

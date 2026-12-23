@@ -76,6 +76,20 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
         return data
 
     @classmethod
+    def exchanged(cls, data: np.ndarray) -> np.ndarray:
+        # other libraries take dense memory only (TensorFlow raises, JAX
+        # misreads other strides)
+        return np.ascontiguousarray(data)
+
+    @classmethod
+    def from_exchanged(cls, exchanged) -> np.ndarray:
+        return np.from_dlpack(exchanged)
+
+    @classmethod
+    def copy(cls, data: np.ndarray) -> np.ndarray:
+        return np.array(data, copy=True)
+
+    @classmethod
     def save_data(cls, data, path: str | Path):
         path = Path(path)
         if path.suffix != ".npy":

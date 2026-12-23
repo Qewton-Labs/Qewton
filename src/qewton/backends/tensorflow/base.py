@@ -24,6 +24,34 @@ from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32
 
 
+class TensorflowExchange:
+    """A tensor of TensorFlow handed to another library with DLPack.
+
+    A tensor of TensorFlow exports itself only without a stream to wait
+    on (`__dlpack__` raises with one, as other libraries pass): its
+    computations are finished before, so no stream is needed. TensorFlow
+    keeps int32 tensors in host memory, also when their device is a GPU:
+    their memory is on the CPU.
+    """
+
+    #: DLPack's device types.
+    _CPU, _CUDA = 1, 2
+
+    def __init__(self, data: tf.Tensor):
+        self.data = data
+        if "GPU" in data.device:
+            tf.test.experimental.sync_devices()
+
+    def __dlpack__(self, stream=None, **kwargs):
+        del stream, kwargs  # the data is ready; a legacy capsule is taken by every library
+        return tf.experimental.dlpack.to_dlpack(self.data)
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        name = tf.DeviceSpec.from_string(self.data.device)
+        if name.device_type == "GPU" and self.data.dtype != tf.int32:
+            return self._CUDA, name.device_index
+        return self._CPU, 0
+
 class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
     """The backend computing with TensorFlow.
 
@@ -104,6 +132,19 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
     @classmethod
     def to_numpy(cls, data: tf.Tensor) -> np.ndarray:
         return data.numpy()
+
+    @classmethod
+    def exchanged(cls, data: tf.Tensor) -> "TensorflowExchange":
+        return TensorflowExchange(data)
+
+    @classmethod
+    def from_exchanged(cls, exchanged) -> tf.Tensor:
+        # TensorFlow takes the capsule of the protocol, not the object
+        return tf.experimental.dlpack.from_dlpack(exchanged.__dlpack__())
+
+    @classmethod
+    def copy(cls, data: tf.Tensor) -> tf.Tensor:
+        return tf.raw_ops.DeepCopy(x=data)
 
     @classmethod
     def save_data(cls, data, path: str | Path):
