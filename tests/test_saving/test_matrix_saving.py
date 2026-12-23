@@ -30,6 +30,7 @@ from qewton.config.saving.schema_keys import SavingKeys
 from qewton.config.devices import cpu, cuda
 from qewton.config.saving.callables import load, save
 from qewton.config.variables import Variable
+from qewton.graphs.node_set import NodeSet
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, OutputPort
@@ -250,6 +251,7 @@ def test_a_model_of_format_version_1_computes_as_saved(name):
     loaded = load(VERSION_1 / name)
     expected = torch.load(VERSION_1 / name / "expected.pt")
     assert torch.allclose(loaded(expected["input"]), expected["output"])
+    assert isinstance(loaded.inner_graph.nodes, NodeSet)  # a set before version 4
 
 
 def test_a_file_of_an_unknown_format_version_is_refused(tmp_path):

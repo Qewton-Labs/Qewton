@@ -15,7 +15,8 @@ from qewton.backends.jax.math import JaxMathBackend
 from qewton.backends.lbfgs import LBFGS
 from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram
 from qewton.backends.optim import (
-    Compilation, OptimBackend, RunInputs, StepFunction, check_state, without_implementation)
+    AdamState, Compilation, LBFGSState, OptimBackend, OptimizerState, RunInputs, SGDState, StepFunction,
+    check_state, without_implementation)
 from qewton.backends.profile import Component, Scope
 
 
@@ -30,8 +31,8 @@ class JaxOptimizer:
 
     def __init__(self, make: Callable[..., optax.GradientTransformation], values: list,
                  lr: float, **options: Any):
-        #: "adam" or "sgd" (see `OptimBackend.state_of`), and the options.
-        self.kind = "adam" if make is _adam else "sgd"
+        #: The kind of its state (`OptimBackend.state_of`), and the options.
+        self.state_type: type[OptimizerState] = AdamState if make is _adam else SGDState
         self.options = options
         # only the learning rate is a hyperparameter of the state
         static = tuple(name for name in inspect.signature(make).parameters if name != "learning_rate")
@@ -256,49 +257,49 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
                    if isinstance(leaf, jax.Array))
 
     @staticmethod
-    def state_of(optimizer: JaxOptimizer | LBFGS) -> dict:
+    def state_of(optimizer: JaxOptimizer | LBFGS) -> OptimizerState:
         if isinstance(optimizer, LBFGS):
             return optimizer.exported_state(lambda value: np.asarray(value).copy())
         arrays = lambda leaves: [np.asarray(leaf).copy() for leaf in leaves]  # noqa: E731
-        if optimizer.kind == "adam":
+        if optimizer.state_type is AdamState:
             moments = _found(optimizer.state, (optax.ScaleByAdamState, optax.ScaleByAmsgradState))
             step = int(moments.count)
             if step == 0:
-                return {"kind": "adam", "step": 0, "exp_avg": None, "exp_avg_sq": None, "max_exp_avg_sq": None}
+                return AdamState()
             maximum = arrays(moments.nu_max) if isinstance(moments, optax.ScaleByAmsgradState) else None
-            return {"kind": "adam", "step": step, "exp_avg": arrays(moments.mu),
-                    "exp_avg_sq": arrays(moments.nu), "max_exp_avg_sq": maximum}
+            return AdamState(step=step, exp_avg=arrays(moments.mu), exp_avg_sq=arrays(moments.nu),
+                             max_exp_avg_sq=maximum)
         trace = _found(optimizer.state, (optax.TraceState,))
         started = int(optimizer.state.count) > 0
-        return {"kind": "sgd", "momentum_buffer": arrays(trace.trace) if trace is not None and started else None}
+        return SGDState(arrays(trace.trace) if trace is not None and started else None)
 
     @staticmethod
-    def load_state(optimizer: JaxOptimizer | LBFGS, state: dict, values: list) -> None:
-        kind = "lbfgs" if isinstance(optimizer, LBFGS) else optimizer.kind
-        check_state(state, kind, [tuple(_as_real(v).shape) for v in values])
+    def load_state(optimizer: JaxOptimizer | LBFGS, state: OptimizerState, values: list) -> None:
+        expected = LBFGSState if isinstance(optimizer, LBFGS) else optimizer.state_type
+        check_state(state, expected, [tuple(_as_real(v).shape) for v in values])
         device = next(iter(values[0].devices()))
         put = lambda array: jax.device_put(jnp.asarray(array), device)  # noqa: E731
-        if kind == "lbfgs":
+        if isinstance(state, LBFGSState):
             optimizer.load_exported_state(state, put)
             return
         reals = [_as_real(v) for v in values]
-        if kind == "adam":
-            step = int(state["step"]) if state["exp_avg"] is not None else 0
+        if isinstance(state, AdamState):
+            step = state.step if state.exp_avg is not None else 0
             old = _found(optimizer.state, (optax.ScaleByAdamState, optax.ScaleByAmsgradState))
             moment = lambda arrays: (  # noqa: E731
                 [jnp.zeros_like(r) for r in reals] if arrays is None
                 else [put(a).astype(r.dtype) for a, r in zip(arrays, reals)])
-            fields = {"count": jnp.asarray(step, old.count.dtype), "mu": moment(state["exp_avg"]),
-                      "nu": moment(state["exp_avg_sq"])}
+            fields = {"count": jnp.asarray(step, old.count.dtype), "mu": moment(state.exp_avg),
+                      "nu": moment(state.exp_avg_sq)}
             if isinstance(old, optax.ScaleByAmsgradState):
-                maximum = state.get("max_exp_avg_sq")
+                maximum = state.max_exp_avg_sq
                 if maximum is None:
-                    maximum = state["exp_avg_sq"]
+                    maximum = state.exp_avg_sq
                 fields["nu_max"] = moment(maximum)
             new = old._replace(**fields)
         else:
             old = _found(optimizer.state, (optax.TraceState,))
-            buffers = state["momentum_buffer"]
+            buffers = state.momentum_buffer
             step = 1 if buffers is not None else 0
             new = None
             if old is not None:

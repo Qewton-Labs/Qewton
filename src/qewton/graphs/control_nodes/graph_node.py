@@ -238,7 +238,7 @@ class GraphNode(Node[TensorType]):
     def state_nodes(self) -> list:
         """The StateNodes of the inner graph, at any depth."""
         found = []
-        for node in sorted(self._graph.nodes, key=lambda node: node.node_id):
+        for node in self._graph.nodes:
             found.extend(n for n in node.state_nodes if n not in found)
         return found
 

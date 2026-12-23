@@ -6,7 +6,9 @@ from typing import Any
 import tensorflow as tf
 
 from qewton.backends.lbfgs import LBFGS
-from qewton.backends.optim import Compilation, OptimBackend, StepFunction, check_state, without_implementation
+from qewton.backends.optim import (
+    AdamState, Compilation, LBFGSState, OptimBackend, OptimizerState, SGDState, StepFunction, check_state,
+    without_implementation)
 from qewton.backends.profile import Component, Scope
 from qewton.backends.tensorflow.profile import TensorflowProfileBackend
 from qewton.backends.tensorflow.device import on_device_of
@@ -314,38 +316,37 @@ class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
                    if isinstance(leaf, (tf.Tensor, tf.Variable)))
 
     @staticmethod
-    def state_of(optimizer: TensorflowOptimizer | LBFGS) -> dict:
+    def state_of(optimizer: TensorflowOptimizer | LBFGS) -> OptimizerState:
         if isinstance(optimizer, LBFGS):
             return optimizer.exported_state(lambda value: value.numpy())
         steps = int(optimizer.steps.numpy())
         arrays = lambda variables: [v.numpy() for v in variables] if steps else None  # noqa: E731
         if isinstance(optimizer, TensorflowAdam):
-            return {"kind": "adam", "step": steps, "exp_avg": arrays(optimizer.m),
-                    "exp_avg_sq": arrays(optimizer.v),
-                    "max_exp_avg_sq": arrays(optimizer.v_max) if optimizer.amsgrad else None}
-        return {"kind": "sgd", "momentum_buffer": arrays(optimizer.buffers) if optimizer.buffers else None}
+            return AdamState(step=steps, exp_avg=arrays(optimizer.m), exp_avg_sq=arrays(optimizer.v),
+                             max_exp_avg_sq=arrays(optimizer.v_max) if optimizer.amsgrad else None)
+        return SGDState(arrays(optimizer.buffers) if optimizer.buffers else None)
 
     @staticmethod
-    def load_state(optimizer: TensorflowOptimizer | LBFGS, state: dict, values: list) -> None:
-        kind = ("lbfgs" if isinstance(optimizer, LBFGS)
-                else "adam" if isinstance(optimizer, TensorflowAdam) else "sgd")
-        check_state(state, kind, [tuple(_as_real(v).shape) for v in values])
+    def load_state(optimizer: TensorflowOptimizer | LBFGS, state: OptimizerState, values: list) -> None:
+        expected = (LBFGSState if isinstance(optimizer, LBFGS)
+                    else AdamState if isinstance(optimizer, TensorflowAdam) else SGDState)
+        check_state(state, expected, [tuple(_as_real(v).shape) for v in values])
         with on_device_of(values):
-            if kind == "lbfgs":
+            if isinstance(state, LBFGSState):
                 optimizer.load_exported_state(state, tf.constant)
                 return
-            if kind == "adam":
-                started = state["exp_avg"] is not None
-                maximum = state.get("max_exp_avg_sq")
+            if isinstance(state, AdamState):
+                started = state.exp_avg is not None
+                maximum = state.max_exp_avg_sq
                 for i in range(len(optimizer.m)):
-                    optimizer.m[i].assign(state["exp_avg"][i] if started else tf.zeros_like(optimizer.m[i]))
-                    optimizer.v[i].assign(state["exp_avg_sq"][i] if started else tf.zeros_like(optimizer.v[i]))
+                    optimizer.m[i].assign(state.exp_avg[i] if started else tf.zeros_like(optimizer.m[i]))
+                    optimizer.v[i].assign(state.exp_avg_sq[i] if started else tf.zeros_like(optimizer.v[i]))
                     if optimizer.amsgrad:
                         source = maximum[i] if started and maximum is not None else optimizer.v[i]
                         optimizer.v_max[i].assign(source)
-                optimizer.steps.assign(int(state["step"]) if started else 0)
+                optimizer.steps.assign(state.step if started else 0)
                 return
-            buffers = state["momentum_buffer"]
+            buffers = state.momentum_buffer
             for i, variable in enumerate(optimizer.buffers):
                 buffer = None if buffers is None else buffers[i]
                 variable.assign(tf.zeros_like(variable) if buffer is None else buffer)

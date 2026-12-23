@@ -28,7 +28,7 @@ from qewton.graphs.nodes import (
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
-from qewton.graphs.ordered_set import OrderedSet
+from qewton.graphs.node_set import NodeSet
 from qewton.backends.selection import backend_of
 from qewton.backends.base import Backend
 from qewton.backends.moving import moves, moving
@@ -83,7 +83,7 @@ class Graph(Serializable):
     """
 
     def __init__(self):
-        self.nodes: OrderedSet[Node] = OrderedSet()
+        self.nodes = NodeSet()
         self.sorted_nodes: list[Node] = []
         self.graph_was_sorted = False
         self.mode = EvaluationPhase.ALWAYS
@@ -144,6 +144,15 @@ class Graph(Serializable):
         # files saved before keys of runs
         self.__dict__.setdefault("_seed", None)
         self.__dict__.setdefault("_runs", {})
+
+    def upgrade(self, version: int) -> None:
+        """Files of version 3 and before hold the nodes in a `set`.
+
+        Args:
+            version: The format version of the file.
+        """
+        if version < 4:
+            self.nodes = NodeSet(self.nodes)
 
     def seed(self, seed: int | None) -> None:
         """Make the random nodes of the following runs draw from keys of
@@ -742,7 +751,7 @@ class Graph(Serializable):
         Raises:
             ValueError: If a cycle is detected in the graph.
         """
-        nodes = sorted(self.nodes, key=lambda node: node.node_id)
+        nodes = list(self.nodes)
         in_degree = {node: 0 for node in nodes}
         outgoing_connections = {node: [] for node in nodes}
         for node in nodes:
@@ -2182,7 +2191,7 @@ class Graph(Serializable):
                 nodes.
         """
         params_collection = TrainableParametersCollection()
-        for node in sorted(self.nodes, key=lambda node: node.node_id):
+        for node in self.nodes:
             p = node._trainable_parameters  # pylint: disable=W0212
             if not p.empty:
                 params_collection.extend(p)

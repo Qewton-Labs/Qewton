@@ -12,6 +12,7 @@ from qewton.optim.trainer.training_step import GraphTrainingStep
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs import Graph
+from qewton.graphs.node_set import NodeSet
 from qewton.graphs.nodes import Node, NodeState
 from qewton.constraints.base import Constraint
 from qewton.backends.parallel import run_on_ranks
@@ -87,13 +88,11 @@ class GraphBasedTrainer(Trainer):
 
     Attributes:
         graphs (list of Graph): All graphs of this trainer.
-        all_nodes (list of Node): All nodes of all graphs, ordered by
-            `node_id`, so that parameters and states are in the same order
-            in every process holding a copy of the trainer.
+        all_nodes (NodeSet): All nodes of all graphs.
         training_objectives (list of Constraint): The optimized constraints.
-        training_constraints (set of Constraint): The constraints evaluated in
+        training_constraints (NodeSet): The constraints evaluated in
             the training phase.
-        validation_constraints (set of Constraint): The constraints evaluated
+        validation_constraints (NodeSet): The constraints evaluated
             in the validation phase.
         train_graphs (set of Graph): The graphs evaluated in the training
             phase.
@@ -130,18 +129,17 @@ class GraphBasedTrainer(Trainer):
 
         # First find all nodes from all graphs (without duplicates)
         self.graphs = graphs
-        found = {node for graph in graphs for node in graph.nodes}
-        self.all_nodes = sorted(found, key=lambda node: node.node_id)
+        self.all_nodes = NodeSet(node for graph in graphs for node in graph.nodes)
 
         # For all constraints check if they belong to some graph and order them
         self.training_objectives = training_objectives
-        self.training_constraints: set[Constraint] = set(training_objectives)
+        self.training_constraints = NodeSet(training_objectives)
         self.train_graphs = self._find_training_graphs(training_objectives)
 
         # Now also find all other constraints inside the graphs and
         # register them as validation constraints.
         self.validation_graphs = set[Graph]()
-        self.validation_constraints = set[Constraint]()
+        self.validation_constraints = NodeSet()
         self._find_all_constraints()
         self._make_constraint_names_unique()
 
@@ -369,7 +367,7 @@ class GraphBasedTrainer(Trainer):
             parameters.assign([_trainable(backend, backend.parallel.broadcast(value, 0)) for value in parameters.values()])
         self.training_step = GraphTrainingStep(
             [graph for graph in self.graphs if graph in self.train_graphs],
-            sorted(self.training_constraints, key=lambda c: c.node_id),
+            list(self.training_constraints),
             parameters,
             self.state_nodes,
             backend=next(iter(parameters)).node.backend,

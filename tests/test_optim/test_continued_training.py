@@ -94,7 +94,7 @@ def test_a_second_run_goes_on_from_the_first(backend, case, tmp_path):
 def _lbfgs_counts(trainer):
     phase = trainer.optimization_phases[0]
     state = phase.optimizer.backend.optim.state_of(phase.optimizer_obj)
-    return state["n_iter"], state["func_evals"], len(state.get("ro", []))
+    return state.n_iter, state.func_evals, len(state.ro)
 
 
 @pytest.mark.parametrize("backend", DL_BACKENDS, ids=lambda b: b.__name__)

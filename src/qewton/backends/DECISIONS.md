@@ -589,7 +589,11 @@ All backends compute torch's algorithms, so their states mean the same:
 `OptimBackend.state_of` gives an optimizer's state as torch names it
 (Adam's moments, SGD's buffers, L-BFGS's history as lists), as NumPy
 arrays of the real views of the parameters, and `load_state` takes it,
-checking the kind of optimizer and the shapes. TF and JAX keep L-BFGS's
+checking the kind of optimizer and the shapes. The kind is the type of the
+state (`AdamState`, `SGDState`, `LBFGSState`), which also names its fields
+and checks its shapes; the optimizer descriptions of `qewton.optim`
+(`Adam`, ...) are not used for it, since the backends do not depend on
+that package. TF and JAX keep L-BFGS's
 history at a fixed size, oldest first, unused entries zero: a taken entry
 has `ro > 0`, which tells the entries apart. Schedules carry their steps
 (`schedule_steps`); the learning rate follows from the phase and the

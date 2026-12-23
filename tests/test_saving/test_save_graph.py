@@ -3,6 +3,7 @@ from qewton.config.saving.callables import save, load
 from qewton.algorithms.building_blocks import Abs, Add, Cos, Exp, Multiply, ReLU, Sin, Tanh
 from qewton.algorithms.building_blocks import Reshape
 from qewton.graphs.graphs import Graph
+from qewton.graphs.node_set import NodeSet
 from qewton.backends import DEFAULT_DL_BACKEND, _backend_found
 
 
@@ -35,15 +36,17 @@ def test_simple_graph_save_and_load(tmp_path):
     assert len(graph.incoming_edges) == len(loaded_graph.incoming_edges)
 
 
-def test_a_graph_keeps_the_order_of_its_nodes(tmp_path):
+def test_a_graph_keeps_its_nodes_in_the_order_they_were_created(tmp_path):
     """The order of the nodes decides the order of the trainable parameters,
-    and with it the rounding of L-BFGS: it is the order they were added in,
-    in every run and after loading, not that of their addresses."""
+    and with it the rounding of L-BFGS: it is the order of creating, in
+    every run and after loading, however the graph was connected."""
     kinds = [Sin, ReLU, Exp, Tanh, Abs, Cos]
     nodes = [kind() for kind in kinds]
     graph = Graph()
-    for a, b in zip(nodes, nodes[1:]):
+    for a, b in reversed(list(zip(nodes, nodes[1:]))):
         graph.connect(a, b)
     assert list(graph.nodes) == nodes
     save(graph, tmp_path / "graph")
-    assert [type(n) for n in load(tmp_path / "graph").nodes] == kinds
+    loaded = load(tmp_path / "graph").nodes
+    assert isinstance(loaded, NodeSet)
+    assert [type(n) for n in loaded] == kinds
