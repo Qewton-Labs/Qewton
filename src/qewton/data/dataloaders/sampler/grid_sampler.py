@@ -8,6 +8,7 @@ from qewton.graphs.nodes import NodeState
 from qewton.optim.parameters.categorical_hyperparameter import CategoricalHyperparameter
 from qewton.optim.parameters.number_hyperparameter import DiscreteHyperparameter
 
+from qewton.backends.moving import BackendData
 from qewton.data.dataloaders.sampler.point_sampler import PointSampler
 
 
@@ -28,6 +29,9 @@ class GridSampler(PointSampler[TensorType]):
         state (NodeState, optional): The state of the node.
             Defaults to NodeState.FIXED.
     """
+
+    #: Fills a batch with random points where the grid has too few.
+    helper_sampler: BackendData[PointSampler]
 
     def __init__(
         self,
@@ -94,7 +98,6 @@ class GridSampler(PointSampler[TensorType]):
         self.helper_sampler._batch_size.current_value = (  # pylint: disable=W0212
             self.batch_size - correct_points
         )
-        self.helper_sampler.to(self._device)
         # If we did not find any grid points just fall back to random
         if correct_points == 0:
             return self.helper_sampler.sample_points()

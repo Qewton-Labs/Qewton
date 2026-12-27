@@ -90,9 +90,3 @@ class StateNode(Node[TensorType]):
     def reset(self) -> None:
         self._value = self.initial_value
 
-    def to(self, device) -> None:
-        self._value = self.backend.to(self._value, device)
-
-    @property
-    def memory_consumption(self) -> int:
-        return self.backend.memory_consumption(self._value)

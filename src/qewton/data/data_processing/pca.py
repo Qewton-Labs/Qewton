@@ -108,23 +108,6 @@ class PCANode(DataProcessingNode[TensorType]):
 
         self.set_state(NodeState.INITIALIZED)
 
-    def to(self, device):
-        if self.state != NodeState.UNINITIALIZED:
-            self.pca_u = self.backend.to(self.pca_u, device=device)
-            self.pca_s = self.backend.to(self.pca_s, device=device)
-            self.pca_v = self.backend.to(self.pca_v, device=device)
-
-        return super().to(device)
-
-    @property
-    def memory_consumption(self) -> int:
-        total_bytes = 0
-        if self.state != NodeState.UNINITIALIZED:
-            total_bytes += self.backend.memory_consumption(self.pca_u)
-            total_bytes += self.backend.memory_consumption(self.pca_s)
-            total_bytes += self.backend.memory_consumption(self.pca_v)
-        return total_bytes
-
     def x_data_config(self):
         return DataConfiguration(self.batch_axes, EllipsisAxes())
 

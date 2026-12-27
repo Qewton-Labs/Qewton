@@ -317,14 +317,16 @@ class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
 
     @staticmethod
     def state_of(optimizer: TensorflowOptimizer | LBFGS) -> OptimizerState:
-        if isinstance(optimizer, LBFGS):
-            return optimizer.exported_state(lambda value: value.numpy())
-        steps = int(optimizer.steps.numpy())
-        arrays = lambda variables: [v.numpy() for v in variables] if steps else None  # noqa: E731
-        if isinstance(optimizer, TensorflowAdam):
-            return AdamState(step=steps, exp_avg=arrays(optimizer.m), exp_avg_sq=arrays(optimizer.v),
-                             max_exp_avg_sq=arrays(optimizer.v_max) if optimizer.amsgrad else None)
-        return SGDState(arrays(optimizer.buffers) if optimizer.buffers else None)
+        # read to the host: without, TensorFlow copies through its first GPU
+        with tf.device("/CPU:0"):
+            if isinstance(optimizer, LBFGS):
+                return optimizer.exported_state(lambda value: value.numpy())
+            steps = int(optimizer.steps.numpy())
+            arrays = lambda variables: [v.numpy() for v in variables] if steps else None  # noqa: E731
+            if isinstance(optimizer, TensorflowAdam):
+                return AdamState(step=steps, exp_avg=arrays(optimizer.m), exp_avg_sq=arrays(optimizer.v),
+                                 max_exp_avg_sq=arrays(optimizer.v_max) if optimizer.amsgrad else None)
+            return SGDState(arrays(optimizer.buffers) if optimizer.buffers else None)
 
     @staticmethod
     def load_state(optimizer: TensorflowOptimizer | LBFGS, state: OptimizerState, values: list) -> None:

@@ -343,13 +343,30 @@ class GraphBasedTrainer(Trainer):
         Args:
             show_progress (bool): Whether the progress bar is shown.
         """
-        backend = self.train_state.backend
-        if self.device.world > backend.parallel.world():
-            self.drop_progress_bar(show_progress)
-            results = run_on_ranks(_trained_on_rank, list(self.device.devices), backend, args=(self, show_progress))
-            self._take_training(*results[0])
-        else:
-            super().run(show_progress)
+        if self.device.world > 1:
+            backend = self.train_state.backend = self._backend_of_parameter_nodes()
+            if self.device.world > backend.parallel.world():
+                self.drop_progress_bar(show_progress)
+                results = run_on_ranks(_trained_on_rank, list(self.device.devices), backend, args=(self, show_progress))
+                self._take_training(*results[0])
+                return
+        super().run(show_progress)
+
+    def _backend_of_parameter_nodes(self):
+        """The backend of the parameters it trains, whose ranks train them
+        (its `parallel` part).
+
+        Raises:
+            ValueError: If its parameters are of several backends or none.
+        """
+        backends = _parameter_backends(self.all_nodes)
+        if len(backends) != 1:
+            names = ", ".join(sorted(backend.__name__ for backend in backends)) or "no backend"
+            raise ValueError(
+                f"The parameters to train are of {names}; a trainer trains parameters of one "
+                "backend (move them there, `Graph.to(backend=...)`)."
+            )
+        return backends.pop()
 
     def on_training_start(self):
         """Prepare the graphs for training.
@@ -381,15 +398,12 @@ class GraphBasedTrainer(Trainer):
         """The trainable parameters of all nodes, after setting up the graphs
         and placing them on `placement`; also collects the state nodes."""
         device = placement.local_device
-        # move nodes to device before setup (fit DataProcessingNode on device)
+        # placed before setup, so what the setup makes (fitted data, drawn
+        # parameters) is made on the device
         for node in self.all_nodes:
             node.to(device)
-        # setup all graphs
         for graph in self.graphs:
             graph.setup()
-        # move added data
-        for node in self.all_nodes:
-            node.to(device)
         for graph in self.graphs:
             graph.to(placement)
 
@@ -445,6 +459,13 @@ class GraphBasedTrainer(Trainer):
         for constraints, eval_phase in zip(constraints_list, evaluation_phases):
             for constraint in constraints:
                 self.train_state.losses[eval_phase][constraint.name] = None
+
+
+def _parameter_backends(nodes) -> set:
+    """The backends of the ParameterNodes among `nodes` and inside them."""
+    from qewton.algorithms.building_blocks.parameters import ParameterNode
+
+    return {node.backend for node in _nodes_inside(nodes) if isinstance(node, ParameterNode)}
 
 
 def _nodes_inside(nodes) -> list[Node]:

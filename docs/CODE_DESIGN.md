@@ -37,6 +37,9 @@ here.
 - Declarations are the single source: what a class declares (e.g. its
   channels) is read from the declaration, never repeated as a special case
   elsewhere.
+- What an object holds is declared once (e.g. `BackendData`, `Transient`);
+  every operation over it (move, save, check, count) reads the
+  declaration, none lists the attributes again.
 - A class that can be saved implements `Serializable` (`config/saving`)
   once; nothing re-derives its own save/load logic for the same data.
 

@@ -1,7 +1,7 @@
 """Training that goes on: a second `Trainer.run` continues the optimizers
-(moments, L-BFGS history, schedules), also after the graph and the
-trainer moved to another backend (`Graph.to_backend`,
-`Trainer.to_backend`); `reset_optimizers` starts them anew.
+(moments, L-BFGS history, schedules), also after the graph moved to
+another backend (`Graph.to`), whose parameters the optimizers follow;
+`reset_optimizers` starts them anew.
 
 Two runs of k steps give the weights of one run of 2k steps: exactly in
 one backend, up to the rounding of the backends' kernels across a move.
@@ -24,6 +24,7 @@ from qewton.data import ArrayLikeDataSet, DataLoader
 from qewton.optim import GraphBasedTrainer, OptimizationPhase
 from qewton.optim.trainer.optimizers.optimizers import LBFGS, SGD, Adam
 from qewton.optim.trainer.optimizers.schedulers import StepLR
+from qewton.optim.trainer.training_controllers import backend_of_parameters
 
 STEPS = 3
 
@@ -57,8 +58,8 @@ def _setup(backend, case, tmp_path, steps=STEPS):
     graph.connect(model.output_ports[0], constraint.input_1)
     graph.connect(loader.output_ports[1], constraint.input_2)
     graph.seed(0)
-    schedule = StepLR(step_size=2, gamma=0.5, backend=backend) if scheduled else None
-    phase = OptimizationPhase(optimizer=optimizer(backend=backend), lr=lr, max_iterations=steps,
+    schedule = StepLR(step_size=2, gamma=0.5) if scheduled else None
+    phase = OptimizationPhase(optimizer=optimizer(), lr=lr, max_iterations=steps,
                               optimizer_args=dict(options), lr_scheduler=schedule)
     trainer = GraphBasedTrainer([phase], [graph], [constraint], save_path=str(tmp_path),
                                 enable_logging=False, compile=False)
@@ -93,7 +94,7 @@ def test_a_second_run_goes_on_from_the_first(backend, case, tmp_path):
 
 def _lbfgs_counts(trainer):
     phase = trainer.optimization_phases[0]
-    state = phase.optimizer.backend.optim.state_of(phase.optimizer_obj)
+    state = phase.backend.optim.state_of(phase.optimizer_obj)
     return state.n_iter, state.func_evals, len(state.ro)
 
 
@@ -131,8 +132,7 @@ def test_lbfgs_goes_on_in_another_backend(source, target, case, tmp_path):
     _, graph, trainer = _setup(source, case, tmp_path)
     _run(trainer)
     n_iter, evals, history = _lbfgs_counts(trainer)
-    graph.to_backend(target)
-    trainer.to_backend(target)
+    graph.to(backend=target)
     _run(trainer)
     again, more, _ = _lbfgs_counts(trainer)
     assert again > n_iter and more > evals and history > 0
@@ -143,8 +143,7 @@ def test_lbfgs_goes_on_in_another_backend(source, target, case, tmp_path):
 def test_training_goes_on_in_another_backend(source, target, case, tmp_path):
     model, graph, trainer = _setup(source, case, tmp_path)
     _run(trainer)
-    graph.to_backend(target)
-    trainer.to_backend(target)
+    graph.to(backend=target)
     _run(trainer)
     # the strong Wolfe line search amplifies the backends' different rounding:
     # within torch a change of 1e-7 in the weights grows to 4e-5 in 3 steps
@@ -155,9 +154,7 @@ def test_training_goes_on_in_another_backend(source, target, case, tmp_path):
 
 
 @pytest.mark.skipif(len(DL_BACKENDS) < 2, reason="needs two deep learning backends")
-def test_a_trainer_left_in_the_old_backend_raises(tmp_path):
-    source, target = DL_BACKENDS[:2]
-    _, graph, trainer = _setup(source, "adam", tmp_path)
-    graph.to_backend(target)
-    with pytest.raises(ValueError, match="trainer.to_backend"):
-        _run(trainer)
+def test_parameters_of_several_backends_raise():
+    values = [backend.build_tensor(np.zeros(2, dtype=np.float32)) for backend in DL_BACKENDS[:2]]
+    with pytest.raises(ValueError, match="one optimizer optimizes parameters of one backend"):
+        backend_of_parameters(values)

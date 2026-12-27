@@ -85,7 +85,7 @@ def _weights_after_training(backend, tmp_path):
     graph.connect(loader.output_ports[0], model.input_ports[0])
     graph.connect(model.output_ports[0], constraint.input_1)
     graph.connect(loader.output_ports[1], constraint.input_2)
-    phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=6)
+    phase = OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=6)
     GraphBasedTrainer([phase], [graph], [constraint], save_path=str(tmp_path),
                       enable_logging=False).run(show_progress=False)
     return [np.asarray(backend.to_numpy(n.trainable_parameters.parameters)) for n in parameter_nodes(model)]

@@ -84,10 +84,7 @@ class Trainer:
             self.hyperparameters |= stage.get_hyperparameter()
 
         self.set_device(device)
-        self.train_state = TrainerState(
-            save_path, enable_logging=enable_logging, log_interval=log_interval,
-            backend=self.optimization_phases[0].optimizer.backend,
-        )
+        self.train_state = TrainerState(save_path, enable_logging=enable_logging, log_interval=log_interval)
         for cb in self.callbacks:
             cb.add_callback_info_to_state(self.train_state)
 
@@ -203,7 +200,7 @@ class Trainer:
         """The scope a callback runs in during a training step, labeled by
         its class and its place `index` among the callbacks
         (``TraceCallback#0``), which tells callbacks of one class apart."""
-        backend = self.train_state.current_optimization_phase.optimizer.backend
+        backend = self.train_state.current_optimization_phase.backend
         label = f"{type(callback).__name__}#{index}"
         return backend.profile.host_scope(Scope(Component.CALLBACK, label))
 
@@ -235,25 +232,6 @@ class Trainer:
         """Set the target device for training: a device, its name (see
         :func:`~qewton.config.devices.device_named`) or a placement."""
         self.device = device_named(device) if isinstance(device, str) else device
-
-    def to_backend(self, backend) -> None:
-        """Optimize with `backend` from now on: the optimizers and schedules
-        of all phases become those of `backend`. A phase that ran goes on
-        from its state when it runs next, the state carried over to the new
-        backend (see :class:`OptimizationPhase`).
-
-        The graphs move on their own
-        (:meth:`~qewton.graphs.graphs.Graph.to_backend`); a phase whose
-        parameters are of another backend than its optimizer raises when it
-        starts.
-
-        Args:
-            backend: The deep learning backend to optimize with.
-        """
-        for phase in self.optimization_phases:
-            phase.optimizer.backend = backend
-            if phase.lr_scheduler is not None:
-                phase.lr_scheduler.backend = backend
 
     def reset_optimizers(self) -> None:
         """Start the optimizers of all phases anew at the next run (see

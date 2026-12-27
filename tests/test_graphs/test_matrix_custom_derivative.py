@@ -226,7 +226,7 @@ def _weights(backend, build, after, compile, tmp_path):
     backend.random.set_seed(0)
     with use_backend(backend):
         model, graph, constraint = build(backend, after)
-    phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=5)
+    phase = OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=5)
     trainer = GraphBasedTrainer([phase], [graph], [constraint], device=cpu, save_path=str(tmp_path),
                                 enable_logging=False, compile=compile)
     with warnings.catch_warnings():

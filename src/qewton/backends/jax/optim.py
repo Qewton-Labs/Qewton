@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
+from qewton.backends.jax.device import on_device_of
 from qewton.backends.jax.math import JaxMathBackend
 from qewton.backends.lbfgs import LBFGS
 from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram
@@ -80,13 +81,6 @@ def _jax() -> type:
     return JaxBackend
 
 
-def _on_device_of(values: list):
-    """The context an eager step runs in: on the device of the parameter
-    `values`. Eagerly, JAX makes the seed of a gradient on its default
-    device, a GPU, and copies to and fro for a step on the CPU."""
-    return jax.default_device(next(iter(values[0].devices())))
-
-
 def _over_ranks(inputs: RunInputs) -> RunInputs | None:
     """`inputs` for a step compiled over all ranks, which is one program
     for every rank: None if the ranks' parts are of unequal size (their
@@ -135,7 +129,7 @@ class JaxStep(StepFunction):
         if compiled is not None:
             losses, values, optimizer.state, states = self._step(values, optimizer.state, states, compiled)
         else:
-            with _on_device_of(values):
+            with on_device_of(values):
                 losses, values, optimizer.state, states = self._parts(
                     values, optimizer.state, states, inputs, optimizer.update)
         return losses, values, states
@@ -156,7 +150,7 @@ class JaxLBFGSStep(StepFunction):
         self._compiled = JaxProgram(self.traced(self._run), "evaluation", over_ranks=True) if compiled else None
 
     def _eager(self, flat: jax.Array, values: list, states: list, inputs):
-        with _on_device_of(values):
+        with on_device_of(values):
             return self._run(flat, values, states, inputs)
 
     def _run(self, flat: jax.Array, values: list, states: list, inputs):
@@ -232,11 +226,13 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
 
     @staticmethod
     def adam(parameters: list, lr: float, **options: Any) -> JaxOptimizer:
-        return JaxOptimizer(_adam, parameters, lr, **without_implementation(options))
+        with on_device_of(parameters):  # its state where the steps run
+            return JaxOptimizer(_adam, parameters, lr, **without_implementation(options))
 
     @staticmethod
     def sgd(parameters: list, lr: float, **options: Any) -> JaxOptimizer:
-        return JaxOptimizer(_sgd, parameters, lr, **without_implementation(options))
+        with on_device_of(parameters):  # its state where the steps run
+            return JaxOptimizer(_sgd, parameters, lr, **without_implementation(options))
 
     @staticmethod
     def lbfgs(parameters: list, lr: float, **options: Any) -> LBFGS:
@@ -277,37 +273,39 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
     def load_state(optimizer: JaxOptimizer | LBFGS, state: OptimizerState, values: list) -> None:
         expected = LBFGSState if isinstance(optimizer, LBFGS) else optimizer.state_type
         check_state(state, expected, [tuple(_as_real(v).shape) for v in values])
-        device = next(iter(values[0].devices()))
-        put = lambda array: jax.device_put(jnp.asarray(array), device)  # noqa: E731
-        if isinstance(state, LBFGSState):
-            optimizer.load_exported_state(state, put)
-            return
-        reals = [_as_real(v) for v in values]
-        if isinstance(state, AdamState):
-            step = state.step if state.exp_avg is not None else 0
-            old = _found(optimizer.state, (optax.ScaleByAdamState, optax.ScaleByAmsgradState))
-            moment = lambda arrays: (  # noqa: E731
-                [jnp.zeros_like(r) for r in reals] if arrays is None
-                else [put(a).astype(r.dtype) for a, r in zip(arrays, reals)])
-            fields = {"count": jnp.asarray(step, old.count.dtype), "mu": moment(state.exp_avg),
-                      "nu": moment(state.exp_avg_sq)}
-            if isinstance(old, optax.ScaleByAmsgradState):
-                maximum = state.max_exp_avg_sq
-                if maximum is None:
-                    maximum = state.exp_avg_sq
-                fields["nu_max"] = moment(maximum)
-            new = old._replace(**fields)
-        else:
-            old = _found(optimizer.state, (optax.TraceState,))
-            buffers = state.momentum_buffer
-            step = 1 if buffers is not None else 0
-            new = None
-            if old is not None:
-                new = old._replace(trace=[
-                    jnp.zeros_like(r) if buffers is None or b is None else put(b).astype(r.dtype)
-                    for b, r in zip(buffers if buffers is not None else [None] * len(reals), reals)])
-        state_tree = optimizer.state._replace(count=jnp.asarray(step, optimizer.state.count.dtype))
-        optimizer.state = _replaced(state_tree, old, new) if new is not None else state_tree
+        with on_device_of(values):  # what it makes, where the steps run
+            device = next(iter(values[0].devices()))
+            # from the host to the device, not through JAX's default device
+            put = lambda array: jax.device_put(array, device)  # noqa: E731
+            if isinstance(state, LBFGSState):
+                optimizer.load_exported_state(state, put)
+                return
+            reals = [_as_real(v) for v in values]
+            if isinstance(state, AdamState):
+                step = state.step if state.exp_avg is not None else 0
+                old = _found(optimizer.state, (optax.ScaleByAdamState, optax.ScaleByAmsgradState))
+                moment = lambda arrays: (  # noqa: E731
+                    [jnp.zeros_like(r) for r in reals] if arrays is None
+                    else [put(a).astype(r.dtype) for a, r in zip(arrays, reals)])
+                fields = {"count": jnp.asarray(step, old.count.dtype), "mu": moment(state.exp_avg),
+                          "nu": moment(state.exp_avg_sq)}
+                if isinstance(old, optax.ScaleByAmsgradState):
+                    maximum = state.max_exp_avg_sq
+                    if maximum is None:
+                        maximum = state.exp_avg_sq
+                    fields["nu_max"] = moment(maximum)
+                new = old._replace(**fields)
+            else:
+                old = _found(optimizer.state, (optax.TraceState,))
+                buffers = state.momentum_buffer
+                step = 1 if buffers is not None else 0
+                new = None
+                if old is not None:
+                    new = old._replace(trace=[
+                        jnp.zeros_like(r) if buffers is None or b is None else put(b).astype(r.dtype)
+                        for b, r in zip(buffers if buffers is not None else [None] * len(reals), reals)])
+            state_tree = optimizer.state._replace(count=jnp.asarray(step, optimizer.state.count.dtype))
+            optimizer.state = _replaced(state_tree, old, new) if new is not None else state_tree
 
     @staticmethod
     def cleanup() -> None:

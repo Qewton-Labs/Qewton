@@ -18,7 +18,7 @@ which shares its weights.
 A port declares `TensorType` (or no dtype) for a tensor; the graph resolves
 it by the node's backend when it matches (`Node.get_dtype`). No port
 stores `torch.Tensor` because its node computes with torch, so a node
-moved to another backend (`Node.to_backend`) declares the new one without
+moved to another backend (`Node.to`) declares the new one without
 touching its ports. A port declaring a library's class explicitly keeps
 it: that is how a conversion node fixes one side, and how a part moved
 alone fails to match its neighbors.
@@ -304,15 +304,14 @@ needed for the comparison.
 ## Devices
 
 ### Nodes record their device
-`Node.to(device)` records the device, so a node and a graph can report where
-they live (`device`, None for a node without own data that follows its
-inputs). A `ParameterNode` reports the device of its tensor once it is
-initialized; a `GraphNode` and a `Graph` aggregate the devices of their
-nodes. `Graph.visualize` then runs on the graph's device without moving
-anything; with an explicit `device` it moves the nodes and moves them back
-afterwards. A recorded device also lets `setup()` create parameters on the
-right device when `to()` was called before it.
+`Node.to` records the device (`Node.device`, not saved; None for a node
+never placed, which follows its inputs). A node without inputs computes on
+it (a data loader, a sampler), and `setup()` creates parameters on it when
+`to()` was called before. A GraphNode places the nodes of a graph it sets
+up on its own device.
 
-Status: planned. Today only a `DataNode` records its device, and
-`Graph.visualize` without `device` creates mesh points on each sampler's
-device.
+Status of the rest: planned. A `GraphNode` and a `Graph` aggregate the
+devices of their nodes, and `Graph.visualize` runs on the graph's device
+without moving anything; with an explicit `device` it moves the nodes and
+moves them back afterwards. Today `Graph.visualize` without `device`
+creates mesh points on each sampler's device.

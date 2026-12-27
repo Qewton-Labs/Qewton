@@ -72,7 +72,7 @@ def test_pcanet(backend, normalize, tmp_path):
     np.testing.assert_allclose(backend.to_numpy(back), u, rtol=1e-3, atol=1e-4 * np.abs(u).max())
 
     first = float(backend.to_numpy(constraint.get_loss(graph, False)))
-    phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(backend=backend), 1e-2, 20)
+    phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(), 1e-2, 20)
     qewton.optim.GraphBasedTrainer([phase], [graph], [constraint], save_path=str(tmp_path),
                                    enable_logging=False).run(show_progress=False)
     graph.run(EvaluationPhase.TRAIN)

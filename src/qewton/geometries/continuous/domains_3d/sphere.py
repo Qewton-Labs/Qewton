@@ -41,10 +41,6 @@ class Sphere(ContinuousGeometry[TensorType]):
         self.center: TensorType = self.backend.build_tensor(center, dtype=Float32)
         self.radius = self.backend.build_tensor(radius, dtype=Float32)
 
-    def _move_data(self, device: Device | str) -> None:
-        self.center = self.backend.to(self.center, device=device)
-        self.radius = self.backend.to(self.radius, device=device)
-
     def _contains(self, points):
         center = self._on(self.center, self._device_of(points))
         radius = self._on(self.radius, self._device_of(points))

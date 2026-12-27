@@ -150,13 +150,6 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
     def create_boundary(self) -> MeshBoundaryGeometry:
         return MeshBoundaryGeometry(self)
 
-    def _move_data(self, device: Device | str) -> None:
-        self.mesh.to(device)
-        self.discretization_points = self.mesh.vertices
-        for name in ("bbox_min", "bbox_max", "v0", "inv_A"):
-            if getattr(self, name) is not None:
-                setattr(self, name, self.backend.to(getattr(self, name), device=device))
-
     def sample_random_uniform_from_discretization(
         self, n_points: int, device: Device | str = cpu
     ) -> TensorType:
@@ -406,6 +399,11 @@ class MeshGeometry(DiscreteGeometry[TensorType]):
 
 class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
 
+    mesh: BackendData[Mesh]
+    face_bbox_min: BackendData[TensorType | None]
+    face_bbox_max: BackendData[TensorType | None]
+    v0: BackendData[TensorType | None]
+
     def __init__(self, geometry: MeshGeometry):
         assert isinstance(geometry, MeshGeometry)
         super().__init__(geometry)
@@ -415,12 +413,6 @@ class MeshBoundaryGeometry(BoundaryGeometry[TensorType]):
         self.face_bbox_min: TensorType | None = None  # bounding box of each face
         self.face_bbox_max: TensorType | None = None
         self.v0: TensorType | None = None  # Origin of each face simplex
-
-    def _move_data(self, device: Device | str) -> None:
-        self.mesh.to(device)
-        for name in ("face_bbox_min", "face_bbox_max", "v0"):
-            if getattr(self, name) is not None:
-                setattr(self, name, self.backend.to(getattr(self, name), device=device))
 
     def bounding_box(self):
         return self.geometry.bounding_box()

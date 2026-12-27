@@ -38,7 +38,7 @@ from qewton.config.saving.saving import Serializable, Serializer, Transient
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
 from qewton.backends.selection import backend_or_in_use
-from qewton.backends.moving import moving
+from qewton.backends.moving import Move, memory_of, moving
 from qewton.config.devices import Device
 
 # region: Ports
@@ -345,6 +345,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
     component: Component = Component.FORWARD
     mode = Transient(EvaluationPhase.ALWAYS)
     step = Transient(None)
+    _device = Transient(None)
 
     def __init__(
         self,
@@ -601,8 +602,16 @@ class Node(ABC, Serializable, Generic[TensorType]):
         """
         if self._tracking_phase:
             return self._track(*args, **kwargs)
-        with self.backend.placed(args):
+        with self._placement(args):
             return self.forward(*args, **kwargs)
+
+    def _placement(self, args: tuple):
+        """The context a call on `args` runs in: on the device of the
+        inputs, or on the node's own device for a node without inputs
+        (e.g. a data source), so that what it makes lies there."""
+        if not args and self._device is not None:
+            return self.backend.on(self._device)
+        return self.backend.placed(args)
 
     def forward(self, *args, **kwargs):
         """Compute the outputs of this node from its inputs.
@@ -678,7 +687,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
     @property
     def memory_consumption(self) -> int:
-        return 0
+        return memory_of(self)
 
     @property
     def state_nodes(self) -> list:
@@ -696,56 +705,59 @@ class Node(ABC, Serializable, Generic[TensorType]):
             else TrainableParameters.create_empty(self)
         )
 
-    def to(self, device):
-        """Move the data stored in this node to `device`.
+    @property
+    def device(self) -> Device | None:
+        """The device the node computes on and holds its data on, as last
+        given to :meth:`to`; None if it was never placed, then it computes
+        on the device of its inputs. A device is not saved."""
+        return self._device
 
-        Does nothing by default.
-
-        Args:
-            device (Device or str): The target device, e.g. a CPU or GPU.
-        """
-
-    def to_backend(self, backend: type[Backend], device: Device | str | None = None) -> None:
-        """Move this node to `backend`: the data it holds becomes data of
-        `backend`, and it computes with `backend` from now on.
+    def to(self, device: Device | str | None = None, backend: type[Backend] | None = None) -> None:
+        """Move this node to `device` and `backend`; None keeps each.
 
         The node stays the same object. Its attributes marked with
         :class:`~qewton.backends.moving.BackendData` move (tensors, and
         nodes, graphs or other objects that move themselves, e.g. the inner
-        graph of a GraphNode or a data set), each once per move. A node with
-        the abstract :class:`~qewton.backends.Backend` (e.g. a GraphNode)
-        keeps it and moves what it holds.
+        graph of a GraphNode or a geometry), each once per move; so do the
+        defaults of its input ports. Moved to another backend, it computes
+        with `backend` from now on, and its tensors stay on their devices
+        unless `device` is given. A node with the abstract
+        :class:`~qewton.backends.Backend` (e.g. a GraphNode) keeps it and
+        moves what it holds.
 
-        Every graph the node is part of matches again before its next run:
-        a neighbor still in the old backend raises a
-        `DataConfigMismatchError` there, unless a conversion node is put in
-        between. An optimizer moves with its trainer.
+        Moved to another backend, every graph the node is part of matches
+        again before its next run: a neighbor still in the old backend
+        raises a `DataConfigMismatchError` there, unless a conversion node
+        is put in between. An optimizer takes the backend of its
+        parameters when its trainer runs next.
 
-        The defaults of its input ports move as well. Subclasses mark their
-        attributes holding data of the backend; one
-        that holds such data where a mark does not reach extends this
-        method. A tensor of the old backend left in an attribute not marked
-        raises.
+        Subclasses mark their attributes holding data; one that holds data
+        where a mark does not reach extends :meth:`_moved_with`. A tensor
+        left behind in an attribute not marked (of the old backend, or not
+        on `device`) raises.
 
         Args:
-            backend: The backend to move to.
-            device: The device of the moved tensors; None (default) keeps
-                each on its device.
+            device: The device to move to; None (default) keeps each tensor
+                on its device.
+            backend: The backend to move to; None (default) keeps it.
 
         Raises:
             ValueError: If `backend` cannot compute on the device, or a
-                tensor of the old backend is left in the node.
+                tensor is left behind in the node.
         """
-        with moving(backend, device) as move:
-            source = self.backend
-            if not move.begin(self, source):
-                return
-            move.marked(self, source)
-            for port in self.input_ports:
-                if port.node is self:  # defaults are data of the node, e.g. a fitted mean
-                    port.default = move.value(port.default, source)
-            if source is not Backend:
-                self.backend = backend
+        with moving(self, device, backend) as move:
+            if move is not None:
+                self._moved_with(move)
+
+    def _moved_with(self, move: Move) -> None:
+        """Move what this node holds beyond its marked attributes, while
+        :attr:`backend` is still the old one: the defaults of its input
+        ports, and its device. Subclasses holding more extend it."""
+        for port in self.input_ports:
+            if port.node is self:  # defaults are data of the node, e.g. a fitted mean
+                port.default = move.value(port.default, move.source_of(self))
+        if move.device is not None:
+            self._device = move.device
 
     def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
         """What the node declares about itself when it runs in `mode`;

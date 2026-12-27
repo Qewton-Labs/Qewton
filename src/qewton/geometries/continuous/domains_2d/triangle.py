@@ -48,11 +48,6 @@ class Triangle(ContinuousGeometry[TensorType]):
         self.corner_1 = self._to_vector(corner_1)
         self.corner_2 = self._to_vector(corner_2)
 
-    def _move_data(self, device: Device | str) -> None:
-        self.origin = self.backend.to(self.origin, device=device)
-        self.corner_1 = self.backend.to(self.corner_1, device=device)
-        self.corner_2 = self.backend.to(self.corner_2, device=device)
-
     def _create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
         origin = self._on(self.origin, device)
         corner_1 = self._on(self.corner_1, device)

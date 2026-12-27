@@ -1,6 +1,6 @@
 """Test matrix of exchanging tensors between backends with DLPack
 (`exchanged`, `from_exchanged`) and of moving through it
-(`Node.to_backend`): source backend × target backend × dtype × device ×
+(`Node.to`): source backend × target backend × dtype × device ×
 layout.
 
 An exchanged tensor arrives with its values, dtype and device, sharing the
@@ -134,7 +134,7 @@ def test_a_move_shares_the_memory_of_data_but_not_of_parameters(source, device, 
     node = _node(kind, source, device)
     node.setup() if kind == "parameter" else None
     old = _held(node)
-    node.to_backend(TorchBackend)
+    node.to(backend=TorchBackend)
     with torch.no_grad():
         _held(node).add_(10)
     changed = as_numpy(source, old, qd.Float32)[0] == 10
@@ -149,7 +149,7 @@ def test_a_moved_tensor_keeps_values_dtype_and_device(source, target, dtype, dev
     skip_unless_both(source, target, dtype, device)
     node = StateNode(source.build_tensor(values(dtype, "dense"), dtype, device), backend=source)
     expected = as_numpy(source, node._value, dtype)
-    node.to_backend(target)
+    node.to(backend=target)
     np.testing.assert_array_equal(as_numpy(target, node._value, dtype), expected)
     assert target.dtype_of(node._value) is dtype
     assert target.device_of(node._value) is device

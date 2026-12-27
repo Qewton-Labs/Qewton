@@ -279,13 +279,25 @@ transposes (TF fno 7.70 → 6.45 ms).
 
 ### Placement of computations (R10)
 
-torch, JAX and NumPy compute where their inputs are; TensorFlow runs every
-operation without a `tf.device` context on its first GPU. Two backend
-methods give the context a computation needs, `placed(values)` and
-`on(device)`; both are empty except in TF. They are entered at the
-entries of computations only, not per op (a `tf.device` costs up to
-10 µs): `Node.__call__`, compiled regions and steps (on the device of the
-parameters), and the public methods of geometries.
+torch and NumPy compute where their inputs are. TensorFlow and JAX do too
+for operations on tensors, but place what has no tensor input (constants
+from Python values, draws, new variables and optimizer states) on their
+first GPU. Two backend methods give the context a computation needs,
+`placed(values)` and `on(device)`: `tf.device` in TF,
+`jax.default_device` in JAX, empty in torch and NumPy. They are entered at
+the entries of computations only, not per op (a `tf.device` costs up to
+10 µs): `Node.__call__` (on the device of the inputs; a node without
+inputs on its own device), the initial values of a `ParameterNode`,
+building an optimizer and loading its state, compiled regions and steps
+(on the device of the parameters), and the public methods of geometries.
+TF reads optimizer states to the host under the CPU (else it copies
+through its first GPU). TF draws on the target device from seeds made on
+the CPU; normal numbers drawn on a GPU differ from those drawn on the CPU
+in the last bits, so they depend on the device, not on whether a GPU is
+visible. Binomial and Poisson numbers have no GPU kernel and are copied
+there. `test_matrix_placement` (`--slow`, two GPUs) checks that nothing
+of a run or a continued training computes on another device: TF's
+placement log, JAX's transfer guard.
 `backend.available_devices()` lists the devices a backend computes on, as
 the library sees them; `nvidia-smi` fails when driver and NVML library
 differ although the libraries compute on the GPU.
@@ -542,11 +554,28 @@ which of its axes) comes with the first stage beyond data parallelism;
 | Mixed precision (R18) | the precision switch extended by a policy |
 | Export of a trained graph (ONNX, StableHLO, SavedModel) | a graph run is one function |
 
-## Moving between backends
+## Moving between devices and backends
+
+### One `to` for device and backend (R4, R10)
+
+A device and a backend together say where data lives and what computes
+with it; moving to either goes over the same data. Separate methods per
+class (`to(device)`, `to_backend`) listed that data twice, by hand and by
+marks, and drifted apart. `to(device=None, backend=None)` of nodes,
+graphs, geometries, data sets and meshes runs one move (`moving` in
+`backends/moving.py`), which reads the marks; a class overrides
+`_moved_with` only for what a mark cannot say: a `ParameterNode` stays a
+parameter and is copied, a `DataLoader` moves its data sets only to the
+backend (the device is where its batches go) and drops what it prepared.
+A node records its device in the base class (`Node.device`); after the
+placement over processes (graphs RU9) a process holds one device, so the
+record is one device also in a data-parallel training. Only a move to
+another backend counts for graphs (below): configurations do not depend on
+the device.
 
 ### Marked attributes move, nothing else (R4)
 
-`to_backend` changes the node, graph or geometry itself, so the objects a
+A move changes the node, graph or geometry itself, so the objects a
 user holds stay valid. What moves is declared by the classes:
 `BackendData[T]` (`backends/moving.py`) is `Annotated[T, mark]` on the
 attribute's declaration, inherited by subclasses and read once per class.
@@ -554,15 +583,15 @@ Walking all attributes found the data too, but would also convert data a
 node keeps in another backend on purpose (NumPy arrays on the host) without
 anyone seeing it; names as strings or a registry like torch's buffers
 (`__setattr__` on every assignment) were the alternatives. A marked
-attribute may hold tensors, containers and objects that move themselves:
-those with `to_backend` (nodes, graphs, geometries) and those with marks
-of their own (data sets, meshes), whose `backend` is set too. The defaults
+attribute may hold tensors, containers and objects that move themselves
+(nodes, graphs, geometries, data sets, meshes) and objects with marks of
+their own, whose `backend` is set too. The defaults
 of input ports move with their node (a fitted mean of a normalization). One
 move converts each object once and each tensor once, so shared data stays
 shared (a mesh's vertices and its geometry's points).
 
 The marks cannot be forgotten silently: after a move, a tensor of the old
-backend left in a moved object (through containers and Qewton's objects,
+backend or on another device left in a moved object (through containers and Qewton's objects,
 not into nodes, graphs or marked objects, which a partial move may leave
 behind) raises, naming the attribute.
 

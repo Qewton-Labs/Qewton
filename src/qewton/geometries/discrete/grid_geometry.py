@@ -78,6 +78,8 @@ class GridGeometry(DiscreteGeometry[TensorType]):
             point filter.
     """
 
+    _factors: BackendData[list[GridGeometry] | None]
+
     point_filter: BackendData[TensorType]
 
     def __init__(
@@ -121,15 +123,6 @@ class GridGeometry(DiscreteGeometry[TensorType]):
 
         self.cell_volumes: TensorType | None = None
         self._factors: list[GridGeometry] | None = None
-
-    def _move_data(self, device: Device | str) -> None:
-        self.discretization_points = self.backend.to(
-            self.discretization_points, device=device
-        )
-        self.point_filter = self.backend.to(self.point_filter, device=device)
-        if self.cell_volumes is not None:
-            self.cell_volumes = self.backend.to(self.cell_volumes, device=device)
-        self._factors = None
 
     @property
     def structure(self) -> Structure:

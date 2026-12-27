@@ -97,9 +97,8 @@ class FunctionBasedTrainer(Trainer):
     def on_training_start(self):
         # setup all graphs
         for node in self.model_nodes:
-            node.to(self.device)  #  fit DataProcessingNode on device
+            node.to(self.device)  # placed first, so what the setup makes is made there
             node.setup()
-            node.to(self.device)
         # Now also collect all trainable parameters inside the graph
         parameters = None
         for node in self.model_nodes:

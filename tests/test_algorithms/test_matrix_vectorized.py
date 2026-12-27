@@ -221,7 +221,7 @@ def test_an_ensemble_of_pinns_trains(backend, compilation, tmp_path):
     graph.connect(sampler.get_output_port(X), constraint.input_ports[0])
 
     def loss_after(steps):
-        trainer = GraphBasedTrainer([OptimizationPhase(Adam(backend=backend), 1e-2, steps)], [graph], [constraint],
+        trainer = GraphBasedTrainer([OptimizationPhase(Adam(), 1e-2, steps)], [graph], [constraint],
                                     device="cpu", enable_logging=False, compile=compilation, save_path=str(tmp_path))
         trainer.run(show_progress=False)
         return float(trainer.train_state.losses[EvaluationPhase.TRAIN][constraint.name])

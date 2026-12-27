@@ -77,9 +77,9 @@ OPTIMIZERS = {
 #: name -> (Qewton scheduler factory for a backend, lr after k completed steps), None for none.
 SCHEDULERS = {
     "none": (None, lambda k: LR),
-    "step": (lambda backend: StepLR(step_size=4, gamma=0.5, backend=backend), lambda k: LR * 0.5 ** (k // 4)),
-    "exponential": (lambda backend: ExponentialLR(gamma=0.9, backend=backend), lambda k: LR * 0.9**k),
-    "cosine": (lambda backend: CosineAnnealingLR(T_max=STEPS, eta_min=0.001, backend=backend),
+    "step": (lambda: StepLR(step_size=4, gamma=0.5), lambda k: LR * 0.5 ** (k // 4)),
+    "exponential": (lambda: ExponentialLR(gamma=0.9), lambda k: LR * 0.9**k),
+    "cosine": (lambda: CosineAnnealingLR(T_max=STEPS, eta_min=0.001),
                lambda k: 0.001 + (LR - 0.001) * (1 + math.cos(math.pi * k / STEPS)) / 2),
 }
 
@@ -98,8 +98,8 @@ def _train(backend, rule, scheduler, steps, tmp_path):
         return backend.math.sum((backend.math.matmul(a, node()) - target) ** 2)
 
     phase = OptimizationPhase(
-        rule.optimizer(backend=backend), rule.lr, steps, optimizer_args=rule.args,
-        lr_scheduler=scheduler(backend) if scheduler is not None else None,
+        rule.optimizer(), rule.lr, steps, optimizer_args=rule.args,
+        lr_scheduler=scheduler() if scheduler is not None else None,
     )
     trainer = FunctionBasedTrainer(phase, [loss], [node], enable_logging=False, save_path=str(tmp_path))
     trainer.run()
@@ -159,7 +159,7 @@ def test_lbfgs_takes_the_steps_of_torch(backend, options, tmp_path):
         w = node()
         return backend.math.sum((backend.math.matmul(a, w) - target) ** 2) + backend.math.sum(w**4)
 
-    phase = OptimizationPhase(LBFGS(backend=backend), lr, steps, optimizer_args=dict(args))
+    phase = OptimizationPhase(LBFGS(), lr, steps, optimizer_args=dict(args))
     FunctionBasedTrainer(phase, [loss], [node], enable_logging=False, save_path=str(tmp_path)).run()
 
     w = torch.tensor(W0, dtype=torch.float64, requires_grad=True)

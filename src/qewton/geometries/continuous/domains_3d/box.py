@@ -11,6 +11,7 @@ from qewton.config.dtypes import Float32, Bool
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class Box(ContinuousGeometry[TensorType]):
@@ -26,6 +27,8 @@ class Box(ContinuousGeometry[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
             should use for computations, etc. Defaults to the backend in use.
     """
+
+    origin: BackendData[TensorType]
 
     def __init__(
         self,
@@ -43,9 +46,6 @@ class Box(ContinuousGeometry[TensorType]):
         self.width = float(width)
         self.height = float(height)
         self.depth = float(depth)
-
-    def _move_data(self, device: Device | str) -> None:
-        self.origin = self.backend.to(self.origin, device=device)
 
     def _contains(self, points):
         origin = self._on(self.origin, self._device_of(points))

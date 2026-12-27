@@ -1,5 +1,7 @@
 """JAX's devices for Qewton's devices."""
 
+import contextlib
+
 import jax
 
 from qewton.config.devices import CPU, CUDA, Device, cpu, cuda
@@ -24,6 +26,18 @@ def computing_on(device: Device | str):
     computes some factories (e.g. `arange`) on its default device, a GPU,
     and copies the result."""
     return jax.default_device(get_jax_device(device))
+
+
+def on_device_of(values: tuple | list):
+    """The context a computation on `values` runs in: on the device of the
+    first array among them that has one (not a traced value). Eagerly, JAX
+    makes new arrays (constants, the seed of a gradient) on its default
+    device, a GPU, and copies them to and fro for a computation on the
+    CPU."""
+    for value in values:
+        if isinstance(value, jax.Array) and not isinstance(value, jax.core.Tracer):
+            return jax.default_device(next(iter(value.devices())))
+    return contextlib.nullcontext()
 
 
 def qewton_device(device: jax.Device) -> Device:

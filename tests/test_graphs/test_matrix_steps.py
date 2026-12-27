@@ -207,7 +207,7 @@ def _model(backend):
 @pytest.mark.parametrize("trainer", ["graph", "function"])
 def test_lbfgs_step_evaluates_one_batch_and_key(backend, trainer, tmp_path):
     backend.random.set_seed(0)
-    phase = OptimizationPhase(optimizer=LBFGS(backend=backend), lr=0.5, max_iterations=2)
+    phase = OptimizationPhase(optimizer=LBFGS(), lr=0.5, max_iterations=2)
     model = _model(backend)
     if trainer == "graph":
         with use_backend(backend):
@@ -244,7 +244,7 @@ def test_compiled_lbfgs_step_draws_once(backend, tmp_path, monkeypatch):
 
     # a step too small to change the parameters: evaluations of a step
     # differ only if they draw differently
-    phase = OptimizationPhase(optimizer=LBFGS(backend=backend), lr=1e-12, max_iterations=2,
+    phase = OptimizationPhase(optimizer=LBFGS(), lr=1e-12, max_iterations=2,
                               optimizer_args={"max_iter": 3, "tolerance_change": 0.0})
     model = _model(backend)
     with use_backend(backend):

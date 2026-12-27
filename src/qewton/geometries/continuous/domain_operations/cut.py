@@ -10,6 +10,7 @@ from qewton.geometries.continuous.domain_operations.sampler_helper import (
 )
 from qewton.backends.base import TensorType
 from qewton.config.devices import Device, cpu
+from qewton.backends.moving import BackendData
 
 
 class CutGeometry(ContinuousGeometry[TensorType]):
@@ -25,6 +26,9 @@ class CutGeometry(ContinuousGeometry[TensorType]):
             should use for computations, etc. Defaults to the backend in use.
     """
 
+    geometry_a: BackendData["Geometry"]
+    geometry_b: BackendData["Geometry"]
+
     def __init__(
         self,
         geometry_a: ContinuousGeometry,
@@ -37,9 +41,6 @@ class CutGeometry(ContinuousGeometry[TensorType]):
         self.geometry_b = geometry_b
         self.contained = contained
         super().__init__(variable=geometry_a.variable, backend=geometry_a.backend)
-
-    def _related_geometries(self) -> list:
-        return [self.geometry_a, self.geometry_b, *super()._related_geometries()]
 
     def _contains(self, points):
         in_a = self.geometry_a.contains(points)

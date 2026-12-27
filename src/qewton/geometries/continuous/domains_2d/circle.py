@@ -111,9 +111,6 @@ class Circle(ContinuousGeometry[TensorType]):
         vertices = backend.build_tensor(vertices, device=device)
         return vertices, triangles
 
-    def _move_data(self, device: Device | str) -> None:
-        self.center = self.backend.to(self.center, device=device)
-
     def _contains(self, points):
         center = self._on(self.center, self._device_of(points))
         points = self.backend.build_tensor(points)

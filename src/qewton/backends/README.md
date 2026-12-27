@@ -70,18 +70,20 @@ binomial, Poisson, gamma and beta numbers are not available in it).
 Several backends coexist in one process in any import order; TF and JAX
 take GPU memory as they need it unless configured otherwise.
 
-## Moving to another backend
+## Moving to another device or backend
 
 ```python
-graph.to_backend(qewton.backends.backend_named("jax"))   # every node, inside GraphNodes too
-trainer.to_backend(jax)                                   # its optimizers and schedules
-trainer.run()                                             # goes on where it stopped, in JAX
+graph.to(backend=qewton.backends.backend_named("jax"))   # every node, inside GraphNodes too
+graph.to(cuda(1))                                        # its device (or a DataParallel placement)
+trainer.run()                                            # goes on where it stopped, in JAX
 ```
 
-`Node.to_backend`, `Graph.to_backend` and `Geometry.to_backend` change the
-objects themselves, as `to(device)` does: the data they hold becomes data
-of the new backend, on its device (or on `device=`). What moves is what
-the classes mark with `BackendData` where they declare their attributes:
+`to(device=None, backend=None)` of nodes, graphs, geometries, data sets
+and meshes moves to a device, a backend or both; None keeps each. It
+changes the objects themselves: the data they hold becomes data of the
+backend, on the device. A node records its device (`Node.device`, not
+saved); a node without inputs computes on it. What moves is what the
+classes mark with `BackendData` where they declare their attributes:
 
 ```python
 class StateNode(Node[TensorType]):
@@ -95,17 +97,20 @@ its device and the moved one shares its memory (DLPack), unless the new
 backend cannot compute there (NumPy and a GPU): a tensor of the old backend
 still held elsewhere changes with it when written in place. Parameters are
 copied. A tensor of the old
-backend left in an attribute not marked raises, naming it; a class with
-data a mark cannot reach extends `to_backend`. A node moved alone no longer
+backend, or not on the device moved to, left in an attribute not marked
+raises, naming it; a class with data a mark cannot reach extends
+`_moved_with`. `memory_consumption` counts the marked tensors, each once.
+A node moved alone to another backend no longer
 matches neighbors of the old backend: the graph raises a
 `DataConfigMismatchError` at its next run, unless a conversion node sits in
 between. A graph holding nodes of several backends moves only those of
 `from_backend`.
 
-A second `trainer.run()` continues the optimizers (moments, L-BFGS
-history, schedules), after `trainer.to_backend` in the new backend;
+An optimizer computes with the backend of its parameters. A second
+`trainer.run()` continues the optimizers (moments, L-BFGS history,
+schedules), also after the graphs moved to another backend;
 `trainer.reset_optimizers()` starts them anew. A phase whose parameters
-are of another backend than its optimizer raises when it starts.
+are of several backends raises when it starts.
 
 ## Derivatives
 

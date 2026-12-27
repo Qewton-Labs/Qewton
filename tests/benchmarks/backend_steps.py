@@ -203,10 +203,10 @@ def qewton_trainer(case: str, backend_name: str, compiled, steps: int, callbacks
     if case.endswith("-lbfgs"):
         options = {key: value for key, value in LBFGS.items() if key != "lr"}
         phase = qewton.optim.OptimizationPhase(
-            qewton.optim.LBFGS(backend=backend), LBFGS["lr"], steps,
+            qewton.optim.LBFGS(), LBFGS["lr"], steps,
             optimizer_args=options)
     else:
-        phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(backend=backend), 1e-3, steps)
+        phase = qewton.optim.OptimizationPhase(qewton.optim.Adam(), 1e-3, steps)
     # validation only at step 0, before the measurement: native code does not validate
     return qewton.optim.GraphBasedTrainer([phase], [graph], [constraint], callbacks=callbacks, device=placement,
                                           enable_logging=False, compile=compiled, validation_interval=steps + 1,

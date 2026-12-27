@@ -1,5 +1,7 @@
 """Moving nodes, graphs and what they hold to another backend
-(`Node.to_backend`, `Graph.to_backend`, `qewton.backends.moving`)."""
+(`Node.to`, `Graph.to`, `qewton.backends.moving`)."""
+
+import pickle
 
 import numpy as np
 import pytest
@@ -11,6 +13,7 @@ from qewton.backends import BackendData, NumPyBackend
 from qewton.backends.moving import backend_data_of
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
+from qewton.config.devices import cpu
 from qewton.config.errors import DataConfigMismatchError
 from qewton.config.variables import Variable
 from qewton.data.dataloaders.data_loader import DataLoader
@@ -51,7 +54,7 @@ def test_a_moved_graph_computes_in_the_new_backend():
     graph, a, _, out = _squared_sum(SOURCE)
     graph.run()
 
-    graph.to_backend(NumPyBackend)
+    graph.to(backend=NumPyBackend)
     graph.run()
 
     assert isinstance(graph.value_of(out), np.ndarray)
@@ -62,29 +65,43 @@ def test_a_moved_graph_computes_in_the_new_backend():
 
 def test_moving_back_gives_the_same_values():
     graph, *_, out = _squared_sum(SOURCE)
-    graph.to_backend(NumPyBackend)
-    graph.to_backend(SOURCE)
+    graph.to(backend=NumPyBackend)
+    graph.to(backend=SOURCE)
     graph.run()
     assert isinstance(graph.value_of(out), SOURCE.default_dtype)
     np.testing.assert_allclose(SOURCE.to_numpy(graph.value_of(out)), [16.0, 36.0])
 
 
+def test_a_device_equal_but_not_the_same_object_moves():
+    """Devices compare by value: one unpickled in another process (a
+    spawned worker, a rank) is equal to, not the same object as, `cpu`."""
+    graph, a, _, out = _squared_sum(SOURCE)
+    unpickled = pickle.loads(pickle.dumps(cpu))
+    assert unpickled == cpu and unpickled is not cpu
+
+    graph.to(unpickled)
+    graph.run()
+
+    assert a.device == cpu
+    np.testing.assert_allclose(SOURCE.to_numpy(graph.value_of(out)), [16.0, 36.0])
+
+
 def test_a_node_moved_alone_no_longer_matches_its_neighbors():
     graph, _, b, out = _squared_sum(SOURCE)
-    b.to_backend(NumPyBackend)
+    b.to(backend=NumPyBackend)
     with pytest.raises(DataConfigMismatchError):
         graph.run()
-    b.to_backend(SOURCE)  # moved back, the graph matches again
+    b.to(backend=SOURCE)  # moved back, the graph matches again
     graph.run()
     np.testing.assert_allclose(SOURCE.to_numpy(graph.value_of(out)), [16.0, 36.0])
 
 
 def test_a_graph_of_several_backends_needs_from_backend():
     graph, a, b, _ = _squared_sum(SOURCE)
-    b.to_backend(NumPyBackend)
+    b.to(backend=NumPyBackend)
     with pytest.raises(ValueError, match="from_backend"):
-        graph.to_backend(NumPyBackend)
-    graph.to_backend(NumPyBackend, from_backend=SOURCE)
+        graph.to(backend=NumPyBackend)
+    graph.to(backend=NumPyBackend, from_backend=SOURCE)
     assert a.backend is NumPyBackend and b.backend is NumPyBackend
 
 
@@ -111,7 +128,7 @@ def test_only_marked_attributes_move():
     tensor = SOURCE.build_tensor([1.0])
     node = _Marked({"a": [tensor, 2]}, backend=SOURCE)
     node.unmarked = np.zeros(2)  # NumPy data of a node of another backend stays
-    node.to_backend(NumPyBackend)
+    node.to(backend=NumPyBackend)
     assert isinstance(node.data["a"][0], np.ndarray) and node.data["a"][1] == 2
     assert node.unmarked is not None and node.backend is NumPyBackend
 
@@ -121,13 +138,13 @@ def test_a_tensor_left_in_an_unmarked_attribute_raises():
     node.unmarked = _Holder()
     node.unmarked.tensor = SOURCE.build_tensor([1.0])
     with pytest.raises(ValueError, match=r"_Marked\('_Marked'\)\.unmarked\.tensor"):
-        node.to_backend(NumPyBackend)
+        node.to(backend=NumPyBackend)
 
 
 def test_a_tensor_held_twice_stays_one_tensor():
     tensor = SOURCE.build_tensor([1.0])
     node = _Marked([tensor, tensor], backend=SOURCE)
-    node.to_backend(NumPyBackend)
+    node.to(backend=NumPyBackend)
     assert node.data[0] is node.data[1]
 
 
@@ -142,7 +159,7 @@ def test_marks_are_inherited():
 
 def test_parameters_need_a_deep_learning_backend():
     with pytest.raises(ValueError, match="deep learning backend"):
-        ParameterNode((2,), backend=SOURCE).to_backend(NumPyBackend)
+        ParameterNode((2,), backend=SOURCE).to(backend=NumPyBackend)
 
 
 def test_a_data_loader_moves_with_its_data_set_and_goes_on_in_order():
@@ -157,7 +174,7 @@ def test_a_data_loader_moves_with_its_data_set_and_goes_on_in_order():
     graph.setup()
     graph.run()  # starts the next batch on the way
 
-    graph.to_backend(NumPyBackend)
+    graph.to(backend=NumPyBackend)
     graph.run()
 
     assert data_set.backend is NumPyBackend
@@ -190,7 +207,7 @@ def test_samplers_move_with_their_geometry(make):
     graph.setup()
     graph.run()
 
-    graph.to_backend(NumPyBackend)
+    graph.to(backend=NumPyBackend)
     graph.run()
 
     assert geometry.backend is NumPyBackend and geometry.boundary.backend is NumPyBackend
@@ -206,7 +223,7 @@ def test_a_product_sampler_moves_its_factors():
     graph.setup()
     graph.run()
 
-    graph.to_backend(NumPyBackend)
+    graph.to(backend=NumPyBackend)
     graph.run()
 
     assert sampler.sampler_a.backend is NumPyBackend and sampler.sampler_b.backend is NumPyBackend

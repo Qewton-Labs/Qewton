@@ -96,17 +96,18 @@ class Backend(Serializable, Generic[TensorType]):
     @classmethod
     def placed(cls, values: tuple | list) -> contextlib.AbstractContextManager:
         """The context a computation on `values` runs in so that it runs on
-        their device, as a node call does (`Node.__call__`). Nothing in
-        libraries that compute where their inputs are (NumPy, torch, JAX);
-        TensorFlow places computations on its first GPU unless told
-        otherwise."""
+        their device, as a node call does (`Node.__call__`), with what it
+        makes (constants, draws) there too. Nothing in libraries that make
+        new tensors where they are told (NumPy, torch); TensorFlow and JAX
+        place them on their first GPU unless told otherwise.""" 
         return _NOWHERE
 
     @classmethod
     def on(cls, device: Device | str) -> contextlib.AbstractContextManager:
         """The context computations run in so that they run on `device`, as a
-        geometry's do when it samples onto `device`. Nothing in libraries
-        that compute where their inputs are (see :meth:`placed`)."""
+        geometry's do when it samples onto `device` and a node without
+        inputs does on its own device. Nothing in libraries that make new
+        tensors where they are told (see :meth:`placed`)."""
         return _NOWHERE
 
     @classmethod

@@ -10,6 +10,7 @@ from qewton.geometries.continuous.domain_operations.sampler_helper import (
 from qewton.backends.base import TensorType
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Bool
+from qewton.backends.moving import BackendData
 
 
 class UnionGeometry(ContinuousGeometry[TensorType]):
@@ -23,6 +24,9 @@ class UnionGeometry(ContinuousGeometry[TensorType]):
         contained (bool): Whether geometry_b is fully contained within geometry_a.
     """
 
+    geometry_a: BackendData["Geometry"]
+    geometry_b: BackendData["Geometry"]
+
     def __init__(self, geometry_a: ContinuousGeometry, geometry_b: ContinuousGeometry):
         assert geometry_a.variable == geometry_b.variable
         assert geometry_a.shape == geometry_b.shape
@@ -34,9 +38,6 @@ class UnionGeometry(ContinuousGeometry[TensorType]):
             shape=geometry_a.shape,
             backend=geometry_a.backend,
         )
-
-    def _related_geometries(self) -> list:
-        return [self.geometry_a, self.geometry_b, *super()._related_geometries()]
 
     def _get_volume(self):
         volume_a = self.geometry_a.volume()

@@ -560,21 +560,6 @@ class PointSampler(DataNode[TensorType]):
         them for plotting."""
         return [self.sampled_geometry]
 
-    def to(self, device: str | Device):
-        """Move the node, its geometry and its cached points to `device`.
-
-        Args:
-            device: The target device.
-        """
-        super().to(device)
-        self.geometry.to(device)
-        # Not gated on created_cache: subclasses (e.g. GridSampler) may fill
-        # point_cache/normal_cache without cache().
-        if self.point_cache is not None:
-            self.point_cache = self.backend.to(self.point_cache, self._device)
-        if self.normal_cache is not None:
-            self.normal_cache = self.backend.to(self.normal_cache, self._device)
-
     def __mul__(self, other):
         """Return the product of two samplers.
 

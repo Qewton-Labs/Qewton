@@ -141,11 +141,6 @@ class Parallelogram(ContinuousGeometry[TensorType]):
             discretization_of=self,
         )
 
-    def _move_data(self, device: Device | str) -> None:
-        self.origin = self.backend.to(self.origin, device=device)
-        self.corner_1 = self.backend.to(self.corner_1, device=device)
-        self.corner_2 = self.backend.to(self.corner_2, device=device)
-
     def corners_on(self, device: Device | str):
         """``(origin, corner_1, corner_2)`` on `device`, without moving the
         parallelogram."""

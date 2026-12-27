@@ -4,6 +4,7 @@ from qewton.geometries.base import BoundaryGeometry, Geometry, vertex_distance_f
 from qewton.config.variables import Variable
 from qewton.config.devices import Device, cpu
 from qewton.backends.base import TensorType
+from qewton.backends.moving import BackendData
 
 
 class ProductGeometry(Geometry[TensorType]):
@@ -25,6 +26,9 @@ class ProductGeometry(Geometry[TensorType]):
             built from, in order. Nested products are flattened.
     """
 
+    geometry_a: BackendData["Geometry"]
+    geometry_b: BackendData["Geometry"]
+
     def __init__(self, geometry_a: Geometry, geometry_b: Geometry):
         assert (
             geometry_a.backend == geometry_b.backend
@@ -39,9 +43,6 @@ class ProductGeometry(Geometry[TensorType]):
         )
         self.geometry_a = geometry_a
         self.geometry_b = geometry_b
-
-    def _related_geometries(self) -> list:
-        return [self.geometry_a, self.geometry_b, *super()._related_geometries()]
 
     @property
     def factors(self) -> list[Geometry]:

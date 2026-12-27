@@ -13,7 +13,7 @@ import numpy as np
 from qewton.config.axes import FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.matching import Matching
-from qewton.config.devices import DataParallel, Device
+from qewton.config.devices import DataParallel, Device, device_named
 from qewton.config.errors import DataConfigMismatchError, StructureUnknown
 from qewton.config.variables import Variable
 from qewton.config.saving.saving import Serializable, Transient
@@ -229,7 +229,7 @@ class Graph(Serializable):
 
     def _follow_moves(self) -> None:
         """Match again if nodes moved to another backend since the last
-        matching (`Node.to_backend`, counted by `moves`): their ports
+        matching (`Node.to`, counted by `moves`): their ports
         resolve to the new backend, and what was planned, compiled or
         computed before belongs to the old one."""
         if self._moves == moves():
@@ -237,47 +237,6 @@ class Graph(Serializable):
         self._plan, self._values, self._kept, self._compiled = None, {}, None, False
         self._rematch()
         self._moves = moves()
-
-    def to_backend(
-        self, backend: type, device: Device | str | None = None, from_backend: type | None = None
-    ) -> None:
-        """Move the nodes of this graph, inside GraphNodes too, to `backend`
-        (see :meth:`Node.to_backend`). The graph matches again before its
-        next run; the values of the last run are dropped.
-
-        A graph holding nodes of several backends (e.g. a part computing in
-        NumPy) moves only those of `from_backend`, so no part moves
-        unnoticed.
-
-        Args:
-            backend: The backend to move to.
-            device: The device of the moved tensors; None (default) keeps
-                each on its device.
-            from_backend: The backend whose nodes move; needed only if the
-                graph holds nodes of several backends.
-
-        Raises:
-            ValueError: If the graph holds nodes of several backends and
-                `from_backend` is not given.
-        """
-        if from_backend is None:
-            held = self._backends_held()
-            if len(held) > 1:
-                names = ", ".join(sorted(b.__name__ for b in held))
-                raise ValueError(
-                    f"The graph holds nodes of {names}; give `from_backend` to say whose move."
-                )
-        from qewton.graphs.control_nodes.graph_node import GraphNode
-
-        with moving(backend, device) as move:
-            if not move.begin(self, None):
-                return
-            for node in self.nodes:
-                if node.backend is Backend and isinstance(node, GraphNode):
-                    node.inner_graph.to_backend(backend, device, from_backend)
-                elif from_backend is None or node.backend is from_backend:
-                    node.to_backend(backend, device)
-            self._plan, self._values, self._kept, self._compiled = None, {}, None, False
 
     def _backends_held(self) -> set:
         """The concrete backends of the nodes of this graph, inside
@@ -1319,25 +1278,68 @@ class Graph(Serializable):
             self._values = {place: _constant(value) for place, value in self._values.items()}
         plan.assign_states(self._values)
 
-    def to(self, placement: Device | DataParallel) -> None:
-        """Place the nodes of this graph: on one device, or over several ranks.
+    def to(
+        self,
+        placement: Device | DataParallel | str | None = None,
+        backend: type[Backend] | None = None,
+        from_backend: type[Backend] | None = None,
+    ) -> None:
+        """Move the nodes of this graph, inside GraphNodes too, to the device
+        of `placement` and to `backend` (see :meth:`Node.to`); None keeps
+        each. Moved to another backend, the graph matches again before its
+        next run, and the values of the last run are dropped. A graph
+        holding nodes of several backends (e.g. a part computing in NumPy)
+        moves only those of `from_backend` to `backend`, so no part moves
+        unnoticed.
 
-        Placed over several ranks (:class:`~qewton.config.devices.DataParallel`),
-        every rank computes on its own device; its sources provide the
-        rank's part of their samples, and reductions over them combine
-        across the ranks (:class:`~qewton.graphs.splits.Splits`), so that
-        every rank gets the results over all samples. The graph then runs
-        in every rank, as started by `run_on_ranks` or a launcher. A
-        placement is not saved.
+        Placed (`placement` given, the graph not moved as part of a node):
+        on one device, or over several ranks. Placed over several ranks
+        (:class:`~qewton.config.devices.DataParallel`), every rank computes
+        on its own device; its sources provide the rank's part of their
+        samples, and reductions over them combine across the ranks
+        (:class:`~qewton.graphs.splits.Splits`), so that every rank gets the
+        results over all samples. The graph then runs in every rank, as
+        started by `run_on_ranks` or a launcher. A placement is not saved.
+
+        Args:
+            placement: A device, or a placement over several ranks; None
+                (default) keeps each tensor on its device.
+            backend: The backend to move to; None (default) keeps it.
+            from_backend: The backend whose nodes move to `backend`; needed
+                only if the graph holds nodes of several backends.
 
         Raises:
-            ValueError: If the number of ranks running differs from the
-                number of devices of the placement.
+            ValueError: If the graph holds nodes of several backends and
+                `from_backend` is not given; if the number of ranks running
+                differs from the number of devices of the placement.
         """
         from qewton.data.dataloaders.base import DataNode
+        from qewton.graphs.control_nodes.graph_node import GraphNode
 
-        for node in self.nodes:
-            node.to(placement.local_device)
+        if isinstance(placement, str):
+            placement = device_named(placement)
+        if backend is not None and from_backend is None:
+            held = self._backends_held()
+            if len(held) > 1:
+                names = ", ".join(sorted(b.__name__ for b in held))
+                raise ValueError(
+                    f"The graph holds nodes of {names}; give `from_backend` to say whose move."
+                )
+        device = None if placement is None else placement.local_device
+        with moving(self, device, backend) as move:
+            if move is None:
+                return
+            for node in self.nodes:
+                if backend is not None and node.backend is Backend and isinstance(node, GraphNode):
+                    node.inner_graph.to(device, backend, from_backend)
+                    node.to(device, backend)  # its device; the inner graph moved already
+                elif backend is None or from_backend is None or node.backend is from_backend:
+                    node.to(device, backend)
+            if backend is not None:
+                self._plan, self._values, self._kept, self._compiled = None, {}, None, False
+            placed_here = move.root is self
+        if placement is None or not placed_here:
+            return
         if placement.world > 1:  # the ranks draw from the keys of rank 0
             for backend in {step.node.backend for step in self.plan.steps if isinstance(step.node, DataNode)}:
                 self._seed = agreed(backend, self.run_seed(backend))

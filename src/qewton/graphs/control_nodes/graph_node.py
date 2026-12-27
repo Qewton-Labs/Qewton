@@ -304,7 +304,9 @@ class GraphNode(Node[TensorType]):
         Sets up the encapsulated graph and its port mappings.
 
         This method is intended to be called during the `setup` phase of the node,
-        not during initialization, to allow for dynamic graph construction.
+        not during initialization, to allow for dynamic graph construction. The
+        nodes of `graph` are placed on the device of this node before they
+        are set up, so what they make (e.g. drawn parameters) is made there.
 
         Args:
             graph (Graph): The graph to encapsulate.
@@ -314,6 +316,9 @@ class GraphNode(Node[TensorType]):
                 mapping.
         """
         self._graph = graph
+        if self._device is not None:
+            for node in graph.nodes:
+                node.to(self._device)
         self.update_inner_input_ports(input_ports)
         self.update_inner_output_ports(output_ports)
         self._graph.setup(plan=False)
@@ -364,17 +369,6 @@ class GraphNode(Node[TensorType]):
             node.reset()
         super().reset()
 
-    def to(self, device):
-        """
-        Moves all nodes within the encapsulated graph to a specified device (e.g.,
-        GPU, CPU).
-
-        Args:
-            device: The target device.
-        """
-        for node in self._graph.nodes:
-            node.to(device=device)
-
     def unfreeze(self):
         """Unfreezes the node, allowing modifications. (Currently a placeholder)."""
         # for zooming into the graph and modifying stuff
@@ -420,10 +414,8 @@ class GraphNode(Node[TensorType]):
 
     @property
     def memory_consumption(self) -> int:
-        total_bytes = 0
-        for node in self._graph.nodes:
-            total_bytes += node.memory_consumption
-        return total_bytes
+        """The bytes of its own data and of the nodes of its inner graph."""
+        return super().memory_consumption + sum(node.memory_consumption for node in self._graph.nodes)
 
 
 class FusedGraphNode(GraphNode):

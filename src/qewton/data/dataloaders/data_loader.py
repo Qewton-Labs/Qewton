@@ -5,7 +5,8 @@ import json
 import math
 import numpy as np
 
-from qewton.backends import Backend, BackendData, TensorType
+from qewton.backends import Backend, TensorType
+from qewton.backends.moving import Move
 from qewton.backends.transfer import CompletedTransfer, Transfer
 from qewton.config.axes import BatchAxes, AxesDim
 from qewton.config.data_configurations import DataConfiguration
@@ -86,9 +87,11 @@ class DataLoader(DataNode[TensorType]):
             training split has fewer samples than one batch.
     """
 
-    data_set: BackendData[DataSet]
-    test_data_set: BackendData[DataSet | None]
-    _phase_data_sets: BackendData[dict]
+    #: The data sets move to another backend with the loader but keep
+    #: their devices (see `_moved_with`).
+    data_set: DataSet
+    test_data_set: DataSet | None
+    _phase_data_sets: dict
     #: What it holds on its device; started anew on another device.
     _on_device = Transient(factory=lambda: LoaderDeviceState())
 
@@ -449,22 +452,21 @@ class DataLoader(DataNode[TensorType]):
             if self.data_set.data_set_loaded:
                 self._setup_iteration()
 
-    def to(self, device):
-        """Move the loader to `device`: what was started or placed on the
-        device before (`LoaderDeviceState`) is dropped and made anew on the
-        new device."""
-        if device != self._device:
+    def _moved_with(self, move: Move) -> None:
+        """Move the loader (see :meth:`Node.to`): what was started or placed
+        on its device before (`LoaderDeviceState`) is dropped and made anew.
+        Its data sets move to another backend with it but stay on their
+        devices: the loader gives its batches to its own device. The order
+        of the batches goes on where it was."""
+        source = self.backend
+        changes_backend = move.changes_backend(source)
+        if changes_backend or (move.device is not None and move.device != self._device):
             self._on_device = LoaderDeviceState()
-        super().to(device)
-
-    def to_backend(self, backend, device=None) -> None:
-        """Move the loader and its data sets to `backend` (see
-        :meth:`Node.to_backend`); as in :meth:`to`, what was started or
-        placed before is dropped and made anew. The order of the batches
-        goes on where it was."""
-        if backend is not self.backend:
-            self._on_device = LoaderDeviceState()
-        super().to_backend(backend, device)
+        super()._moved_with(move)
+        if changes_backend:
+            with move.devices_kept():
+                for data_sets in (self.data_set, self.test_data_set, self._phase_data_sets):
+                    move.value(data_sets, source)
 
     def _collect_serializable_attributes(self) -> tuple[list, list]:
         # A numpy Generator can not be saved: the states of the bit

@@ -49,11 +49,6 @@ class Cylinder(ContinuousGeometry[TensorType]):
         self.radius = self.backend.build_tensor(radius, dtype=Float32)
         self.height = self.backend.build_tensor(height, dtype=Float32)
 
-    def _move_data(self, device: Device | str) -> None:
-        self.center = self.backend.to(self.center, device=device)
-        self.radius = self.backend.to(self.radius, device=device)
-        self.height = self.backend.to(self.height, device=device)
-
     def _contains(self, points):
         center = self._on(self.center, self._device_of(points))
         radius = self._on(self.radius, self._device_of(points))

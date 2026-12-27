@@ -185,7 +185,7 @@ def trained(backend, name: str, optimizer: str, devices: list, save_path: str, c
     with use_backend(backend):
         graph, loss = _graphs(backend)[name]()
         graph.seed(0)
-        made = {"adam": Adam, "lbfgs": LBFGS}[optimizer](backend=backend)
+        made = {"adam": Adam, "lbfgs": LBFGS}[optimizer]()
         phase = OptimizationPhase(optimizer=made, lr=0.01, max_iterations=3)
         placement = devices[0] if len(devices) == 1 else DataParallel(devices)
         trainer = GraphBasedTrainer(
@@ -245,7 +245,7 @@ def failing_training(backend, devices: list, save_path: str, failure_name: str) 
     with use_backend(backend):
         graph, loss = _graphs(backend)["fcn-data"]()
         trainer = GraphBasedTrainer(
-            [OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=8)], [graph], [loss.node],
+            [OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=8)], [graph], [loss.node],
             callbacks=[FailsOnRank(Failure[failure_name])], device=DataParallel(devices), save_path=save_path,
             enable_logging=False,
         )
@@ -279,7 +279,7 @@ def logged(backend, devices: list, save_path: str) -> dict:
     with use_backend(backend):
         graph, loss = _graphs(backend)["fcn-data"]()
         graph.seed(0)
-        phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=3)
+        phase = OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=3)
         placement = devices[0] if len(devices) == 1 else DataParallel(devices)
         trainer = GraphBasedTrainer(
             [phase], [graph], [loss.node], callbacks=[CSVLogger()], device=placement,
@@ -310,7 +310,7 @@ def measured(backend, devices: list, save_path: str) -> tuple[dict, dict]:
         graph.seed(0)
         callbacks = [TrainingTimeCallback(window=3), MemoryCallback(), TraceCallback(units=2, skip=1), MemorySplitCallback()]
         trainer = GraphBasedTrainer(
-            [OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=8)], [graph], [loss.node],
+            [OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=8)], [graph], [loss.node],
             callbacks=list(callbacks), device=devices[0] if len(devices) == 1 else DataParallel(devices),
             save_path=save_path, enable_logging=False, compile=False,
         )

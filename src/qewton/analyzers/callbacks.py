@@ -202,7 +202,7 @@ class MemorySplitCallback(MeasuringCallback):
 
     def on_optimization_phases_end(self, state: TrainerState) -> None:
         phase = state.current_optimization_phase
-        backend = phase.optimizer.backend
+        backend = phase.backend
         self._measurement.resident(
             sum(backend.memory_consumption(value) for value in phase.parameters.values()),
             backend.optim.state_size(phase.optimizer_obj),
@@ -249,7 +249,11 @@ class ModelParameterSizeCallback(Callback):
         state.callback_objectives[self.memory_key] = ConstraintObjective.MINIMIZE
 
     def on_training_start(self, state: TrainerState) -> None:
-        total_size = sum(node.memory_consumption for node in self.parameter_nodes)
+        total_size = sum(
+            node.backend.memory_consumption(value)
+            for node in self.parameter_nodes
+            for value in node.trainable_parameters.values()
+        )
         state.callback_info[self.memory_key] = round(total_size / self.memory_scale, 2)
 
 

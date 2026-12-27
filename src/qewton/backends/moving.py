@@ -1,8 +1,8 @@
-"""Moving objects from one backend to another (`Node.to_backend`,
-`Graph.to_backend`).
+"""Moving objects to another device or backend (`Node.to`, `Graph.to`,
+`Geometry.to`, `ArrayLikeDataSet.to`).
 
-A class marks the attributes that hold data of its backend with
-`BackendData`, where it declares their types::
+A class marks the attributes that hold its data with `BackendData`, where
+it declares their types::
 
     class StateNode(Node[TensorType]):
         initial_value: BackendData[TensorType]
@@ -10,28 +10,35 @@ A class marks the attributes that hold data of its backend with
 
 A move converts exactly these attributes; subclasses inherit the marks.
 An attribute may hold a tensor, lists, tuples, dicts and sets of them,
-or an object that moves itself: one with a `to_backend` method (a node,
-a graph) or with marked attributes of its own (e.g. a data set or a
-geometry, whose `backend` becomes the new one too). Each object moves
-once per move, also when several others hold it; a data set shared by
-two data loaders moves with the first, and the second no longer matches
-it (`DataConfigMismatchError` when its graph matches again). A class
-whose data cannot be marked so overrides `to_backend`.
+or an object that moves itself: one with a `to` method (a node, a graph,
+a geometry, a data set) or with marked attributes of its own. Each object
+moves once per move, also when several others hold it, and each tensor
+too: a tensor held in two places stays one tensor. A data set shared by
+two data loaders moves to another backend with the first, and the second
+no longer matches it (`DataConfigMismatchError` when its graph matches
+again). A class whose data cannot be marked so extends its move
+(`Node._moved_with`).
 
-A moved tensor shares the memory of the old one where the target can
-compute on its device and the old one is dense (DLPack, without a copy;
-e.g. from torch to JAX on the same GPU): a change of the old tensor in place, e.g. one still held
-outside the moved objects, changes the moved one. A parameter is copied
-(`ParameterNode`), as optimizers write it in place. Otherwise the data
-goes through the host.
+A move to another device keeps every object in its backend. A move to
+another backend keeps every tensor on its device unless a device is
+given. A tensor moved to another backend shares the memory of the old one
+where the target can compute on its device and the old one is dense
+(DLPack, without a copy; e.g. from torch to JAX on the same GPU): a
+change of the old tensor in place, e.g. one still held outside the moved
+objects, changes the moved one. A parameter is copied (`ParameterNode`),
+as optimizers write it in place. Otherwise the data goes through the
+host.
 
-Afterwards no tensor of the old backend may be left in the moved
-objects: one in an attribute not marked raises, naming where, so a mark
-cannot be forgotten silently.
+Afterwards no tensor may be left behind in the moved objects: one of the
+old backend, or one not on the device of the move, in an attribute not
+marked raises, naming where, so a mark cannot be forgotten silently.
 
-Every move counts (`moves`): a graph matches its configurations again
-when moves happened since it matched last, so the nodes moved show in
-every graph they are part of.
+Every move to another backend counts (`moves`): a graph matches its
+configurations again when such moves happened since it matched last, so
+the nodes moved show in every graph they are part of.
+
+Each class also reads its marks for the memory its data takes
+(`memory_of`).
 """
 
 from __future__ import annotations
@@ -46,10 +53,10 @@ from typing import Annotated, Any, get_args, get_origin
 
 from qewton.backends.base import Backend
 from qewton.backends.selection import backend_of
-from qewton.config.devices import Device
+from qewton.config.devices import Device, device_named
 
 _moves = 0
-_current: ContextVar[BackendMove | None] = ContextVar("backend_move", default=None)
+_current: ContextVar[Move | None] = ContextVar("move", default=None)
 
 #: Values a move passes unchanged without looking into them.
 _ATOMIC = (type(None), bool, int, float, complex, str, bytes, type, Enum, Device)
@@ -67,8 +74,8 @@ _MARK = _Moves()
 
 class BackendData:
     """`BackendData[T]` marks an attribute of type `T` as data of the
-    object's backend, which moves with it (see the module). For type
-    checkers it is `T`."""
+    object, held in its backend and on its device, which moves with it
+    (see the module). For type checkers it is `T`."""
 
     def __class_getitem__(cls, item: Any) -> Any:
         return Annotated[item, _MARK]
@@ -92,7 +99,8 @@ def _own_annotations(cls: type) -> dict[str, Any]:
     try:
         import annotationlib  # Python 3.14
     except ImportError:
-        return dict(cls.__dict__.get("__annotations__", {}))
+        annotations = cls.__dict__.get("__annotations__", {})
+        return dict(annotations) if isinstance(annotations, dict) else {}  # e.g. functions
     return annotationlib.get_annotations(cls, format=annotationlib.Format.FORWARDREF)
 
 
@@ -108,71 +116,120 @@ def backend_data_of(cls: type) -> tuple[str, ...]:
 
 
 def moves() -> int:
-    """How many moves between backends happened in this process, e.g. for
-    a graph to tell whether its matching is still valid."""
+    """How many moves to another backend happened in this process, e.g.
+    for a graph to tell whether its matching is still valid."""
     return _moves
 
 
+def _moves_itself(value: Any) -> bool:
+    """Whether `value` is an object that moves itself (`to`), not a tensor."""
+    return not isinstance(value, type) and callable(getattr(value, "to", None))
+
+
+def _own_backend(obj: Any) -> type[Backend] | None:
+    """The concrete backend `obj` computes with, if it has one."""
+    own = obj.__dict__.get("backend")
+    if isinstance(own, type) and issubclass(own, Backend) and own is not Backend:
+        return own
+    return None
+
+
 @contextmanager
-def moving(backend: type[Backend], device: Device | str | None = None) -> Iterator[BackendMove]:
-    """The move to `backend` in progress, started here unless one is.
-
-    Each `to_backend` enters it, so a move started by one object carries
-    on through the objects it reaches. When the outermost one ends, no
-    tensor of an old backend may be left in the moved objects.
-
-    Args:
-        backend: The backend to move to.
-        device: The device of the moved tensors; None keeps each on its
-            device.
+def moving(
+    obj: Any, device: Device | str | None, backend: type[Backend] | None
+) -> Iterator[Move | None]:
+    """The move of `obj` to `device` (a device or its name, see
+    :func:`~qewton.config.devices.device_named`) and `backend` (None keeps
+    each), within
+    the move in progress or one started here. Yields the move while `obj`
+    moves, after its marked attributes moved and before its `backend`
+    becomes the new one, for what the class moves beyond its marks; None
+    if `obj` moved in this move already. Each `to` enters it, so a move
+    started by one object carries on through the objects it reaches. When
+    the outermost one ends, no tensor may be left behind (see the module).
 
     Raises:
         ValueError: If a move to another backend or device is in
-            progress, or a tensor of an old backend is left.
+            progress, or a tensor is left behind.
     """
     global _moves
+    if isinstance(device, str):
+        device = device_named(device)
     current = _current.get()
     if current is not None:
-        if current.target is not backend or current.device != device:
+        if backend is not current.target or (device is not None and device != current.device):
             raise ValueError(
-                f"A move to {current.target.__name__} is in progress; an object it reaches "
-                f"cannot move to {backend.__name__} or another device."
+                f"A move to {current} is in progress; an object it reaches cannot "
+                f"move to another backend or device."
             )
-        yield current
+        with current.devices_kept(device is None and current.device is not None):
+            with current.moving(obj) as moved:
+                yield moved
         return
-    move = BackendMove(backend, device)
+    move = Move(device, backend, obj)
     token = _current.set(move)
     try:
-        yield move
+        with move.moving(obj) as moved:
+            yield moved
         move.check_nothing_left()
     finally:
         _current.reset(token)
-        # also after a failed move: what moved shows in every graph
-        _moves += 1
+        if backend is not None:  # also after a failed move: what moved shows in every graph
+            _moves += 1
 
 
-class BackendMove:
-    """One move to `target` (see the module): the objects moved so far,
-    each with the backend it moved from."""
+class Move:
+    """One move to `device` and `target` (see the module), started by
+    `root`: the objects moved so far, each with the backend it moved from."""
 
-    def __init__(self, target: type[Backend], device: Device | str | None):
-        self.target = target
+    def __init__(self, device: Device | str | None, target: type[Backend] | None, root: Any):
         self.device = device
+        self.target = target
+        self.root = root
         self._moved: dict[int, tuple[Any, type[Backend] | None]] = {}
-        # per tensor moved: (it, its moved tensor), so a tensor held in two
-        # places stays one tensor (e.g. the vertices of a mesh and the points
-        # of its geometry)
         self._tensors: dict[int, tuple[Any, Any]] = {}
         self._checked_devices: set = set()
         self._available: list[Device] | None = None
 
-    def begin(self, obj: Any, source: type[Backend] | None) -> bool:
-        """Whether `obj` moves now, from `source`: False if it has moved in
-        this move already (e.g. a node reached twice)."""
+    def __str__(self) -> str:
+        parts = [] if self.device is None else [str(self.device)]
+        if self.target is not None:
+            parts.append(self.target.__name__)
+        return " and ".join(parts)
+
+    @contextmanager
+    def devices_kept(self, keep: bool = True) -> Iterator[None]:
+        """Within it, the objects reached keep their devices (e.g. the data
+        sets of a data loader, which gives its batches to its device)."""
+        device = self.device
+        if keep:
+            self.device = None
+        try:
+            yield
+        finally:
+            self.device = device
+
+    @contextmanager
+    def moving(self, obj: Any) -> Iterator[Move | None]:
+        """Move `obj` (see :func:`moving`)."""
+        source = _own_backend(obj)
         if id(obj) in self._moved:
-            return False
+            yield None
+            return
         self._moved[id(obj)] = (obj, source)
-        return True
+        self.marked(obj, source)
+        yield self
+        if source is not None and self.target is not None:
+            obj.backend = self.target
+
+    def source_of(self, obj: Any) -> type[Backend] | None:
+        """The backend `obj` moves from in this move (None for an object
+        without a concrete backend, e.g. a GraphNode)."""
+        return self._moved[id(obj)][1]
+
+    def changes_backend(self, source: type[Backend] | None) -> bool:
+        """Whether this move takes data of `source` to another backend."""
+        return self.target is not None and source is not None and self.target is not source
 
     def marked(self, obj: Any, source: type[Backend] | None) -> None:
         """Move the attributes `obj` marks with `BackendData` (see
@@ -185,17 +242,17 @@ class BackendMove:
                     obj.__dict__[name] = moved
 
     def value(self, value: Any, source: type[Backend] | None) -> Any:
-        """`value` moved: a tensor of `source` converted to the target, the
-        lists, tuples, dicts and sets in it rebuilt with their items moved,
-        objects that move themselves moved in place (see the module).
-        Anything else is returned as it is."""
+        """`value` moved: a tensor of `source` moved to the device and
+        backend of the move, the lists, tuples, dicts and sets in it rebuilt
+        with their items moved, objects that move themselves moved in place
+        (see the module). Anything else is returned as it is."""
         if isinstance(value, _ATOMIC):
             return value
         owner = backend_of(value)
         if owner is not None:
-            return self.tensor(value) if owner is source and source is not self.target else value
-        if hasattr(value, "to_backend"):
-            value.to_backend(self.target, self.device)
+            return self.tensor(value) if owner is source else value
+        if _moves_itself(value):
+            value.to(self.device, self.target)
             return value
         if isinstance(value, (list, tuple, set, frozenset)):
             items = [self.value(item, source) for item in value]
@@ -210,43 +267,41 @@ class BackendMove:
                 return value
             return moved if type(value) is dict else type(value)(moved)
         if backend_data_of(type(value)):
-            self.object(value, source)
+            with self.moving(value):
+                pass
         return value
 
-    def object(self, obj: Any, source: type[Backend] | None) -> None:
-        """Move `obj`, an object with marked attributes but no `to_backend`
-        (e.g. a data set): its marked attributes, and its `backend` if it
-        has one."""
-        own = obj.__dict__.get("backend")
-        if isinstance(own, type) and issubclass(own, Backend) and own is not Backend:
-            source = own
-        if not self.begin(obj, source):
-            return
-        self.marked(obj, source)
-        if own is source and source is not None:
-            obj.backend = self.target
+    def moved_as(self, tensor: Any) -> Any:
+        """The tensor `tensor` moved to in this move, or None if it has not
+        moved (e.g. to tell whether a parameter moved as an initial value)."""
+        entry = self._tensors.get(id(tensor))
+        return None if entry is None else entry[1]
 
     def tensor(self, value: Any) -> Any:
-        """The tensor `value` as a tensor of the target, with its dtype, on
-        the device of the move or else on its own; the same moved tensor
-        for the same tensor.
+        """The tensor `value` moved, with its dtype, to the device of the
+        move or else its own, and to the backend of the move or else its
+        own; the same moved tensor for the same tensor.
 
-        Where the target computes on the device of `value`, it takes the
-        memory of `value` (DLPack), without a copy; else the data goes
-        through the host."""
+        Where the target backend computes on the device of `value`, it
+        takes the memory of `value` (DLPack), without a copy; else the data
+        goes through the host."""
         if id(value) in self._tensors:
             return self._tensors[id(value)][1]
         source = backend_of(value)
+        target = self.target if self.target is not None else source
         here = source.device_of(value)
         device = self.device if self.device is not None else here
-        self._check_device(device)
-        if here in self._target_devices():
-            moved = self.target.from_exchanged(source.exchanged(value))
-            # memory may lie elsewhere than its library says (TensorFlow's int32)
-            if not isinstance(device, Device) or self.target.device_of(moved) is not device:
-                moved = self.target.to(moved, device)
+        if target is source:
+            moved = value if device == here else source.to(value, device)
         else:
-            moved = self.target.build_tensor(source.to_numpy(value), source.dtype_of(value), device)
+            self._check_device(device)
+            if here in self._target_devices():
+                moved = target.from_exchanged(source.exchanged(value))
+                # memory may lie elsewhere than its library says (TensorFlow's int32)
+                if not isinstance(device, Device) or target.device_of(moved) != device:
+                    moved = target.to(moved, device)
+            else:
+                moved = target.build_tensor(source.to_numpy(value), source.dtype_of(value), device)
         self._tensors[id(value)] = (value, moved)
         return moved
 
@@ -260,7 +315,7 @@ class BackendMove:
         library, e.g. ``"cuda:0"``, is left to the library)."""
         if not isinstance(device, Device) or device in self._checked_devices:
             return
-        available = self.target.available_devices()
+        available = self._target_devices()
         if device not in available:
             raise ValueError(
                 f"{self.target.__name__} cannot compute on {device}; it has "
@@ -268,21 +323,49 @@ class BackendMove:
             )
         self._checked_devices.add(device)
 
+    def _left_behind(self, tensor: Any, source: type[Backend]) -> bool:
+        if self.changes_backend(source):
+            return True
+        return isinstance(self.device, Device) and source.device_of(tensor) != self.device
+
     def check_nothing_left(self) -> None:
         """Raise if a moved object still holds a tensor of the backend it
-        moved from (see the module)."""
+        moved from, or one not on the device of the move (see the module)."""
         left = []
         for obj, source in self._moved.values():
-            if source is None or source is self.target or source is Backend:
+            if source is None:
                 continue
-            for path in _tensors_of(obj, source):
+            for path in _tensors_of(obj, source, lambda tensor, s=source: self._left_behind(tensor, s)):
                 left.append(f"{_label(obj)}.{path}")
         if left:
             raise ValueError(
-                f"Tensors of the old backend are left after the move to {self.target.__name__}: "
-                f"{', '.join(left)}. Mark the attributes holding them with BackendData, or "
-                "extend `to_backend` of their class."
+                f"Tensors are left behind after the move to {self}: {', '.join(left)}. Mark "
+                "the attributes holding them with BackendData, or extend the move of their class."
             )
+
+
+def memory_of(obj: Any) -> int:
+    """The bytes of the tensors `obj` holds in its marked attributes, each
+    tensor once; not of the objects in them that move themselves (nodes,
+    graphs, geometries, data sets), which count on their own."""
+    seen: dict[int, int] = {}
+
+    def visit(value: Any) -> None:
+        if isinstance(value, _ATOMIC) or id(value) in seen:
+            return
+        owner = backend_of(value)
+        if owner is not None:
+            seen[id(value)] = owner.memory_consumption(value)
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            for item in value:
+                visit(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                visit(item)
+
+    for name in backend_data_of(type(obj)):
+        visit(obj.__dict__.get(name))
+    return sum(seen.values())
 
 
 def _label(obj: Any) -> str:
@@ -290,12 +373,12 @@ def _label(obj: Any) -> str:
     return f"{type(obj).__name__}({name!r})" if isinstance(name, str) else type(obj).__name__
 
 
-def _tensors_of(obj: Any, source: type[Backend]) -> list[str]:
+def _tensors_of(obj: Any, source: type[Backend], left_behind) -> list[str]:
     """The paths of the tensors of `source` reached from the attributes of
-    `obj`: through containers and objects of Qewton's classes; not into
-    objects that move on their own (nodes, graphs, objects with marked
-    attributes), which a partial move may leave in the old backend and
-    which are checked themselves when they move."""
+    `obj` for which `left_behind` holds: through containers and objects of
+    Qewton's classes; not into objects that move on their own (nodes,
+    graphs, objects with marked attributes), which a partial move may leave
+    behind and which are checked themselves when they move."""
     found: list[str] = []
     seen: set[int] = {id(obj)}
 
@@ -305,10 +388,10 @@ def _tensors_of(obj: Any, source: type[Backend]) -> list[str]:
         seen.add(id(value))
         owner = backend_of(value)
         if owner is not None:
-            if owner is source:
+            if owner is source and left_behind(value):
                 found.append(path)
             return
-        if hasattr(value, "to_backend") or backend_data_of(type(value)):
+        if _moves_itself(value) or backend_data_of(type(value)):
             return
         if isinstance(value, (list, tuple, set, frozenset)):
             for i, item in enumerate(value):

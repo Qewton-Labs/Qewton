@@ -15,7 +15,7 @@ import numpy as np  # noqa: E402
 jax.config.update("jax_enable_x64", True)
 
 from qewton.backends.base import DeepLearningBackend, checked_outputs, load_array, save_array  # noqa: E402
-from qewton.backends.jax.device import get_jax_device, qewton_device  # noqa: E402
+from qewton.backends.jax.device import computing_on, get_jax_device, on_device_of, qewton_device  # noqa: E402
 from qewton.backends.jax.dtypes import DTYPES  # noqa: E402
 from qewton.backends.jax.grad import JaxGradBackend  # noqa: E402
 from qewton.backends.jax.linalg import JaxLinAlgBackend  # noqa: E402
@@ -81,6 +81,14 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
             return qewton_device(jax.local_devices()[0])
         (device,) = data.devices()
         return qewton_device(device)
+
+    @classmethod
+    def placed(cls, values: tuple | list):
+        return on_device_of(values)
+
+    @classmethod
+    def on(cls, device: Device | str):
+        return computing_on(device)
 
     @classmethod
     def to(cls, data: jax.Array, device) -> jax.Array:

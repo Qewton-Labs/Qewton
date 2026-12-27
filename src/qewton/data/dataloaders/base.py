@@ -10,7 +10,7 @@ from qewton.graphs.node_properties import NodeProperty
 from qewton.backends import Backend, TensorType
 from qewton.backends.profile import Component
 from qewton.config.axes import Axes
-from qewton.config.devices import Device, cpu
+from qewton.config.devices import cpu
 from qewton.config.saving.saving import Transient
 
 from qewton.optim.base import EvaluationPhase
@@ -235,15 +235,6 @@ class DataNode(Node[TensorType]):
                 otherwise, False.
         """
         return False
-
-    def to(self, device: str | Device):
-        """Move the data node to the specified device.
-
-        Args:
-            device (str, Device): The device to move the data node to
-                (e.g., 'cpu', 'cuda').
-        """
-        self._device = device
 
     def visualize(
         self,

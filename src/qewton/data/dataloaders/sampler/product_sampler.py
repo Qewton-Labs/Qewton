@@ -204,13 +204,3 @@ class ProductSampler(PointSampler[TensorType]):
             *self.sampler_a.sampled_geometries,
             *self.sampler_b.sampled_geometries,
         ]
-
-    def to(self, device: str | Device):
-        """Move this sampler and both factor samplers to `device`.
-
-        Args:
-            device: The target device.
-        """
-        self.sampler_a.to(device=device)
-        self.sampler_b.to(device=device)
-        super().to(device)
