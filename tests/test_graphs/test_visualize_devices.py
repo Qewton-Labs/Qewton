@@ -123,15 +123,15 @@ def test_every_plot_works_on_every_device(case, model_device, visualize_device):
 
 
 @needs_gpu
-@pytest.mark.xfail(
-    reason="Without `device`, visualize() meshes on the sampler's device, which "
-    "differs from the model's here. Needs a device property on nodes.",
-    strict=True,
-)
-def test_model_on_gpu_and_sampler_on_cpu_without_device():
-    graph, model, kwargs = _field_2d()
+@pytest.mark.parametrize("case", list(CASES))
+def test_a_model_on_the_gpu_is_drawn_with_a_new_sampler(case):
+    """As after a training on the GPU, in a graph of its own."""
+    graph, model, kwargs = CASES[case]()
     model.to(cuda(0))
-    graph.visualize(model.output_ports[0], **kwargs)
+    layout = graph.visualize(model.output_ports[0], **kwargs)
+    for plot in layout.plots:
+        assert np.all(np.isfinite(np.asarray(plot.data)))
+    assert model.device == cuda(0) and graph.plan.transfers
 
 
 @pytest.mark.parametrize("model_device", MODEL_DEVICES)

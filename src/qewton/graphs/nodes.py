@@ -38,7 +38,7 @@ from qewton.config.saving.saving import Serializable, Serializer, Transient
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
 from qewton.backends.selection import backend_or_in_use
-from qewton.backends.moving import Move, memory_of, moving
+from qewton.backends.moving import Move, count_placing, memory_of, moving
 from qewton.config.devices import DataParallel, Device
 
 # region: Ports
@@ -768,8 +768,9 @@ class Node(ABC, Serializable, Generic[TensorType]):
         for port in self.input_ports:
             if port.node is self:  # defaults are data of the node, e.g. a fitted mean
                 port.default = move.value(port.default, move.source_of(self))
-        if move.placement is not None:
+        if move.placement is not None and move.placement != self._placement:
             self._placement = move.placement
+            count_placing()
 
     def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
         """What the node declares about itself when it runs in `mode`;

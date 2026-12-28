@@ -60,7 +60,8 @@ if nothing has to change: same devices and same divided dims.
 2. A node without placement computes where its inputs are, if all of them
    have one placement; without inputs (a source never placed) on the CPU.
 3. A node without placement whose inputs have different placements is an
-   error (P6): nothing tells which side is meant; the error names the
+   error of the run (P6), not of planning, since a graph is planned before a
+   trainer places it: nothing tells which side is meant; the error names the
    node, the placements and `to`.
 4. Wherever a value's placement differs from the one its consumer expects,
    the edge is a transfer edge.
@@ -84,8 +85,8 @@ the graph; a frontend may draw it like a small one.
 
 A bundle (a mesh on a port) is transferred as a copy of the tensors its
 `BackendData` marks name. A derivative with respect to a value transferred
-between devices (S3) needs no special case, as the transfer lies on its path
-like any step. Compiled regions end at transfers. A training that needs a
+between devices (S3) is taken with respect to the copy if all of u depends on
+it, else with respect to the value itself, through the transfer. Compiled regions end at transfers. A training that needs a
 gradient through a conversion is refused before it runs.
 
 **Visibility**: `Graph.transfers` lists the transfer edges with both ends. A
@@ -171,7 +172,7 @@ CPU → GPU, GPU → CPU and GPU 0 → GPU 1; every gradient lies on the device
 of its parameter. torch compiles no differentiated region
 (`TorchBackend.compile`), so derivatives across a copy run eagerly there.
 Not yet checked: TF's placement of the operations inside compiled regions
-next to a transfer (`test_matrix_placement` will).
+next to a transfer (the values are checked in `test_matrix_transfers`).
 
 ## Open questions
 
@@ -184,8 +185,12 @@ next to a transfer (`test_matrix_placement` will).
 - **Q5** The placement type of R24 (a mesh and the dims it divides) and
   how `DataParallel` becomes one case of it.
 - **Q6** A node without placement that holds data (e.g. a parameter node
-  never placed): its placement is unknown; today no transfer is inserted at
+  never placed): its placement is unknown; no transfer is inserted at
   it. Whether `setup` should give it the CPU like a source.
+- **Q8** Parameters on several devices in one training: the optimizers of all
+  backends keep their state (and learning rate) on one device and update all
+  parameters in one function. It is an error until stage 5, which needs an
+  optimizer state per device, and losses summed over devices.
 - **Q7** `problems` (branch `NewEquations`) has a class `Placement` with
   another meaning; one of the two needs another name before the merge.
 
@@ -234,12 +239,12 @@ Open in it:
 1. (built 2026-12-28) `Node.placement` with the derived `Node.device`; `Graph.to`, trainer
    and `GraphNode` set placements; `DataParallel` as placement of nodes
    (P1).
-2. Placements of values and resolution in the plan; transfer steps; regions end at
+2. (built 2026-12-28) Placements of values and resolution in the plan; transfer steps; regions end at
    transfers; errors of P6 (P2, P3, P4, P6).
 3. Visibility: `Graph.transfers`, `Component.TRANSFER`, the trainer's
    report (P5).
 4. Transfer edges between backends (P12).
-5. Trainer default and saving (P7, P8); `visualize` moves back (P9).
+5. Trainer default (with Q8) and saving (P7, P8); `visualize` moves back (P9).
 6. Available devices from the backends (P10).
 7. Documents: graphs, backends, optim, config README/DECISIONS/
    REQUIREMENTS; this file and SPEC deleted.

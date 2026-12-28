@@ -275,6 +275,10 @@ class OptimBackend(Backend[TensorType], protocol=True):
     so that every backend can differentiate and compile it in its own way.
     """
 
+    #: Whether a step compiled as a whole (`Compilation.STEP`) may compute
+    #: on several devices.
+    steps_over_devices: bool = True
+
     @staticmethod
     @abstractmethod
     def adam(parameters: list, lr: float, **options: Any) -> Any:

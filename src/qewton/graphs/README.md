@@ -106,4 +106,25 @@ them; no compiled region communicates. After such a run, `value_of` of
 a value that holds the rank's part of the samples gathers it whole from
 every rank (every rank asks for it), e.g. for a plot.
 
+### Nodes on different devices
+
+`node.to(device)` places a single node. Where connected nodes compute on
+different devices, the plan copies the value between them, once per device
+however many nodes read it there; values, derivatives and gradients are those
+of a run on one device. A node never placed computes where its inputs lie. So a
+model trained on a GPU runs in a new graph with a new sampler on the CPU:
+
+```python
+graph = Graph()
+graph.connect(GridSampler(domain, n_points=1000), model)   # the model is on cuda(0)
+graph.setup()
+graph.plan.transfers                                       # the points, copied to cuda(0)
+```
+
+A run raises where placements leave it open where to compute: a node never
+placed whose inputs lie on different devices (place it, or the whole graph),
+or a value between a placement over several ranks and another one. `setup`
+does not raise, as a graph may be placed afterwards. Each transfer runs in
+a scope of its own (`Component.TRANSFER`), where a profiler shows its time.
+
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

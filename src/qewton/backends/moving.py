@@ -57,6 +57,7 @@ from qewton.backends.selection import backend_of
 from qewton.config.devices import DataParallel, Device, device_named
 
 _moves = 0
+_placings = 0
 _current: ContextVar[Move | None] = ContextVar("move", default=None)
 
 #: Values a move passes unchanged without looking into them.
@@ -120,6 +121,18 @@ def moves() -> int:
     """How many moves to another backend happened in this process, e.g.
     for a graph to tell whether its matching is still valid."""
     return _moves
+
+
+def placings() -> int:
+    """How many nodes were given another placement in this process, e.g.
+    for a graph to tell whether its transfers are still valid."""
+    return _placings
+
+
+def count_placing() -> None:
+    """Count a node given another placement (`Node.to`)."""
+    global _placings
+    _placings += 1
 
 
 def _moves_itself(value: Any) -> bool:

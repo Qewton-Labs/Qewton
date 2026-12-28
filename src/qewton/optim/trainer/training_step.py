@@ -89,7 +89,7 @@ class _GraphPart:
         self._split()
 
     def _current_layout(self) -> tuple:
-        return tuple(step.node.runs_in_step for step in self.graph.plan.steps if not step.sources)
+        return tuple(step.node.runs_in_step for step in self.graph.plan.evaluations if not step.sources)
 
     def _split(self) -> None:
         self.host, self.function = self.graph.plan.split(self.bound)
@@ -169,11 +169,18 @@ class GraphTrainingStep(TrainingStep):
         parameters: The trainable parameters of the trainer.
         state_nodes: The StateNodes of the trainer.
         backend: The backend of the parameters (makes the weights arrays).
-        device: The device of the weights.
+        device: The device of the weights of constraints never placed; the
+            others lie on the device of their constraint.
         compile: How the step is compiled (:class:`~qewton.backends.optim.Compilation`;
             True is `STEP`, False `NONE`). `STEP` runs as `REGIONS` if a
             step of the function is not traceable in one backend (with a
             warning naming the node).
+
+    Raises:
+        ValueError: If the parameters lie on several devices; if the nodes
+            cannot run with their placements
+            (:meth:`~qewton.graphs.plan.Plan.check_placements`); if `STEP`
+            would compute on several devices and the backend compiles for one.
     """
 
     def __init__(self, graphs, constraints, parameters, state_nodes: list, backend, device,
@@ -189,6 +196,20 @@ class GraphTrainingStep(TrainingStep):
             (node for part in self.parts if (node := part.function.untraceable()) is not None), None
         )
         requested = Compilation.of(compile)
+        devices = {group.node.device for group in parameters} - {None}
+        if len(devices) > 1:
+            raise ValueError(
+                f"The parameters to train lie on several devices ({', '.join(sorted(map(str, devices)))}); an "
+                "optimizer updates parameters on one device. Place their nodes alike."
+            )
+        for part in self.parts:
+            part.graph.plan.check_placements()
+            if (requested is Compilation.STEP and part.function.spans_devices
+                    and not backend.optim.steps_over_devices):
+                raise ValueError(
+                    f"{backend.__name__} compiles a whole training step for one device only, but the nodes "
+                    "of a training graph compute on several; train with compile=Compilation.REGIONS."
+                )
         #: How the step is compiled.
         self.compilation = requested
         if requested is Compilation.STEP and blocking is not None:
@@ -211,7 +232,7 @@ class GraphTrainingStep(TrainingStep):
             value *= constraint.activation_condition(iteration)
         cached = self._weights.get(constraint.name)
         if cached is None or cached[0] != value:
-            cached = (value, self.backend.build_tensor(value, dtype=qd.Float32, device=self.device))
+            cached = (value, self.backend.build_tensor(value, dtype=qd.Float32, device=constraint.device or self.device))
             self._weights[constraint.name] = cached
         return cached[1]
 

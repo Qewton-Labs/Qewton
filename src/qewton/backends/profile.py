@@ -48,6 +48,9 @@ class Component(Enum):
     #: Communication between the ranks of a run over several devices
     #: (combining a reduction, averaging the gradients).
     COMMUNICATION = "communication"
+    #: Copying a value to another device, between nodes placed on different
+    #: ones.
+    TRANSFER = "transfer"
 
 
 class Copy(Enum):

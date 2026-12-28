@@ -31,7 +31,7 @@ from qewton.graphs.edges import Edge
 from qewton.graphs.node_set import NodeSet
 from qewton.backends.selection import backend_of
 from qewton.backends.base import Backend
-from qewton.backends.moving import moves, moving
+from qewton.backends.moving import moves, moving, placings
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
 from qewton.graphs.splits import Splits
 from qewton.backends.parallel import agreed, check_ranks, gathered
@@ -120,6 +120,12 @@ class Graph(Serializable):
         # The number of moves between backends when the matching was made
         # (see `_follow_moves`).
         self._moves = moves()
+        # The steps before planning, the placements of their nodes when
+        # planned, and the number of nodes placed until then (see
+        # `_follow_placings`).
+        self._steps: list[Step] = []
+        self._placements: tuple = ()
+        self._placings = placings()
 
     # What a run leaves behind, rebuilt from the structure when needed.
     mode = Transient(EvaluationPhase.ALWAYS)
@@ -137,6 +143,9 @@ class Graph(Serializable):
     _splits = Transient(factory=dict)
     #: The moves to another backend it has followed (`_follow_moves`).
     _moves = Transient(factory=moves)
+    _steps = Transient(factory=list)
+    _placements = Transient(())
+    _placings = Transient(factory=placings)
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
@@ -236,6 +245,16 @@ class Graph(Serializable):
         self._plan, self._values, self._kept, self._compiled = None, {}, None, False
         self._rematch()
         self._moves = moves()
+
+    def _follow_placings(self) -> None:
+        """Plan the steps again if nodes of them were placed elsewhere since
+        (`Node.to`, counted by `placings`): the transfers between their
+        devices are part of the plan. The matching stays valid."""
+        if self._plan is None or self._placings == placings():
+            return
+        if self._placements != tuple(step.node.placement for step in self._steps):
+            self._plan_steps()
+        self._placings = placings()
 
     def _backends_held(self) -> set:
         """The concrete backends of the nodes of this graph, inside
@@ -1169,6 +1188,7 @@ class Graph(Serializable):
 
     def _ensure_plan(self) -> None:
         self._follow_moves()
+        self._follow_placings()
         if self._plan is None:
             self._make_plan()
 
@@ -1192,10 +1212,17 @@ class Graph(Serializable):
         self._splits = {}
         self._rebuild(refine=True)
         inner_runs: set = set()
-        steps = self._list_steps((), inner_runs)
+        self._steps = self._list_steps((), inner_runs)
         self._inner_runs = frozenset(inner_runs)
-        self._plan = plan_steps(steps, lambda place: self._matched_config(*place))
+        self._plan_steps()
         self._key_initial_values()
+
+    def _plan_steps(self) -> None:
+        """Plan the listed steps for the placements their nodes have."""
+        self._placings = placings()
+        self._placements = tuple(step.node.placement for step in self._steps)
+        self._splits = {}
+        self._plan = plan_steps(self._steps, lambda place: self._matched_config(*place))
 
     def _key_initial_values(self, draw: bool = False) -> None:
         """Give every node, inside GraphNodes too, the key of its initial
@@ -1330,7 +1357,7 @@ class Graph(Serializable):
                 return
             placed_here = placement is not None and move.root is self
             if placed_here:  # before anything moves
-                for step in self.plan.steps:
+                for step in self.plan.evaluations:
                     if isinstance(step.node, DataNode):
                         check_ranks(backend or step.node.backend, placement)
             for node in self.nodes:
@@ -1344,7 +1371,7 @@ class Graph(Serializable):
         if not placed_here:
             return
         if placement.world > 1:  # the ranks draw from the keys of rank 0
-            for backend in {step.node.backend for step in self.plan.steps if isinstance(step.node, DataNode)}:
+            for backend in {step.node.backend for step in self.plan.evaluations if isinstance(step.node, DataNode)}:
                 self._seed = agreed(backend, self.run_seed(backend))
         self._splits = {}
 
