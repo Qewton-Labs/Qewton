@@ -369,6 +369,16 @@ class GraphNode(Node[TensorType]):
             node.reset()
         super().reset()
 
+    def fix_node_state(self) -> None:
+        """Fix every node of the inner graph as well (see
+        :meth:`Node.fix_node_state`), so that none of its parameters is
+        trained. Values that runs change (a StateNode, e.g. the running
+        statistics of a batch normalization) still change."""
+        super().fix_node_state()
+        if self.state == NodeState.FIXED:
+            for node in self._graph.nodes:
+                node.fix_node_state()
+
     def unfreeze(self):
         """Unfreezes the node, allowing modifications. (Currently a placeholder)."""
         # for zooming into the graph and modifying stuff

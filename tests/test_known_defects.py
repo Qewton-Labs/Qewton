@@ -186,25 +186,6 @@ def test_a_relative_loss_bears_zeros_of_the_target():
     assert float(error) < 1e-2
 
 
-@defect("F8", "a GraphNode ignores its own state")
-def test_a_fixed_model_is_not_trained():
-    features = Variable("h", 3)
-    loader = DataLoader(data_set((torch.rand(8, 1), X), (torch.rand(8, 1), U)), 4)
-    fixed, trained = network(X, features, name="fixed"), network(
-        features, U, name="trained"
-    )
-    graph, constraint = fit_graph(loader, fixed, trained)
-    graph.setup()
-    fixed.fix_node_state()
-    before = [value.detach().clone() for value in fixed.trainable_parameters.values()]
-    GraphBasedTrainer(OptimizationPhase(Adam(), 0.01, 5), [graph], [constraint]).run(
-        show_progress=False
-    )
-    assert all(
-        torch.equal(a, b) for a, b in zip(before, fixed.trainable_parameters.values())
-    )
-
-
 # endregion
 # region: What belongs to a place or a run
 
