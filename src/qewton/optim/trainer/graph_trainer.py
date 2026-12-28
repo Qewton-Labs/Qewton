@@ -51,7 +51,8 @@ class GraphBasedTrainer(Trainer):
             ``evaluated_in_mode`` must be ``TRAIN`` or ``ALWAYS``.
         callbacks: Additional callbacks.
         validation_interval: The number of iterations between validation
-            evaluations.
+            evaluations. Each evaluates one batch of the validation data; a
+            warning says so where the data has more.
         device: The device to train on, e.g. ``"cpu"`` or ``"cuda"``; or a
             placement over several devices
             (:class:`~qewton.config.devices.DataParallel`): every rank (a
@@ -397,8 +398,24 @@ class GraphBasedTrainer(Trainer):
             device=self.device.local_device,
             compile=self.compile,
         )
+        if self.train_state.is_main_process:
+            self._warn_of_partial_validation()
 
         return super().on_training_start()
+
+    def _warn_of_partial_validation(self) -> None:
+        """Warn of data nodes whose validation samples do not fit into one
+        batch: a validation evaluates one batch of them."""
+        nodes = {node for graph in self.validation_graphs for node in _nodes_inside(graph.nodes)}
+        for node in sorted(nodes, key=lambda node: node.node_id):
+            if isinstance(node, DataNode) and node.validation_batches > 1:
+                warnings.warn(
+                    f"A validation evaluates one batch of {node.name}, not all of its "
+                    f"{node.validation_batches} validation batches, so the validation loss "
+                    "changes with the batch. A `validation_batch_size` of the number of "
+                    "validation samples evaluates all of them.",
+                    RuntimeWarning,
+                )
 
     def _prepared(self, placement):
         """The trainable parameters of all nodes, after setting up the graphs

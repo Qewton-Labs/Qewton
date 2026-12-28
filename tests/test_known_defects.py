@@ -10,7 +10,6 @@ the reason of each mark.
 from __future__ import annotations
 
 import ast
-import csv
 import importlib.util
 import threading
 from pathlib import Path
@@ -42,16 +41,7 @@ from qewton.geometries import GridGeometry, Interval, Mesh, MeshGeometry
 from qewton.geometries.base import DiscreteGeometry, Structure
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node
-from qewton.optim import (
-    SGD,
-    Adam,
-    ContinuousHyperparameter,
-    DiscreteHyperparameter,
-    GraphBasedTrainer,
-    GridSearchTuner,
-    LBFGS,
-    OptimizationPhase,
-)
+from qewton.optim import SGD, GraphBasedTrainer, OptimizationPhase
 from qewton.optim.base import EvaluationPhase
 
 TRAIN, VALIDATION = EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION

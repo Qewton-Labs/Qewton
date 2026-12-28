@@ -170,6 +170,13 @@ class DataNode(Node[TensorType]):
     def training_batches(self) -> int:
         return len(self)
 
+    @property
+    def validation_batches(self) -> int:
+        """The number of batches that hold the validation samples; 1 for a
+        node without a fixed set of them (e.g. a sampler, which draws the
+        points of every batch)."""
+        return 1
+
     def provide_part(self, rank: int, world: int) -> None:
         """Provide only the part of rank `rank` of `world` ranks of the
         samples of every batch: an equal, contiguous part along

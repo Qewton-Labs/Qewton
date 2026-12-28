@@ -254,6 +254,11 @@ class DataLoader(DataNode[TensorType]):
         return math.ceil(samples / self.batch_size)
 
     @property
+    def validation_batches(self) -> int:
+        samples = int(self.splitting_ratio[1] * len(self.data_set))
+        return math.ceil(samples / self.validation_batch_size)
+
+    @property
     def input_ports(self) -> list[InputPort]:
         return []
 
