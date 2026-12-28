@@ -24,7 +24,7 @@ class DummyPointSampler(PointSampler):
         super().__init__(geometry, n_points, backend=backend)
         self._points = points
 
-    def sample_points(self):
+    def sample_points(self, n):
         if self._points is None:
             points = self.backend.build_tensor([[0.25], [0.75]])
         else:

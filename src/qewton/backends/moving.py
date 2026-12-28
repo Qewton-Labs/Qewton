@@ -43,6 +43,7 @@ Each class also reads its marks for the memory its data takes
 
 from __future__ import annotations
 
+import copy
 import functools
 import re
 from collections.abc import Iterator
@@ -277,6 +278,12 @@ class Move:
                 pass
         return value
 
+    @property
+    def moved_any(self) -> bool:
+        """Whether a tensor reached so far was moved, not only found where
+        it should be."""
+        return any(moved is not value for value, moved in self._tensors.values())
+
     def moved_as(self, tensor: Any) -> Any:
         """The tensor `tensor` moved to in this move, or None if it has not
         moved (e.g. to tell whether a parameter moved as an initial value)."""
@@ -348,6 +355,21 @@ class Move:
                 f"Tensors are left behind after the move to {self}: {', '.join(left)}. Mark "
                 "the attributes holding them with BackendData, or extend the move of their class."
             )
+
+
+def on_device(obj: Any, device: Device) -> Any:
+    """`obj`, an object holding tensors (e.g. a mesh), on `device`: itself
+    if its data lies there, else a copy moved there; `obj` stays where it
+    is."""
+    copied = copy.deepcopy(obj)
+    move = Move(device, None, copied)
+    token = _current.set(move)
+    try:
+        move.value(copied, _own_backend(copied))
+        move.check_nothing_left()
+    finally:
+        _current.reset(token)
+    return copied if move.moved_any else obj
 
 
 def memory_of(obj: Any) -> int:

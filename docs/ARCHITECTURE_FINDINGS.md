@@ -22,7 +22,6 @@ concepts named under "Fix" are proposals (section 8 there).
 | **F7** | The same for `u[x]`, a slice by Variable: it takes the columns of the graph matched last. Listed as a gap of PL3. | `array_operations.py:83`: `relate` writes to the node. | A binding, kept by the place. |
 | **F8** | `fix_node_state()` on a model does nothing: its weights are trained on. | `graph_node.py:258` ignores the node's own state, and the nodes inside keep theirs. | Fix the nodes inside; later the parameters of an `Objective`. |
 | **F9** | A derivative through a node that couples the points is wrong, and differently so in reverse and forward mode. For u = x · mean(x): 1.0 everywhere in reverse mode, 0.67 to 1.33 in forward mode, 0.53 to 0.67 is right. It concerns batch normalization, attention, global pooling or a GNN between x and u. | `grad.py:66` assumes that points do not depend on each other; nothing checks it. | Check the path when planning, with the analysis of `Splits` (prototype: 32 lines, no false alarm). |
-| **F10** | `graph.run()` without a phase moves samples between training and validation data: after one pass, 5 of 10 validation samples came from the training split. | `data_loader.py:234`: the order for `ALWAYS` is a view of the splits and is shuffled in place. | Fixed on `GraphNeuralNetwork` (a copy); take that commit over. Later: sources as functions of the step. |
 | **F11** | A mesh on a port is a constant of a compiled JAX program: a run after the vertices moved gives the old result (0 instead of 10), every mesh compiles anew, and training as a whole step (the default) stops with a `TypeError`. Torch is not affected on the CPU; a GPU was not available for this review. | `backends/jax/base.py:235`: whatever is no array is static. | Hand over the tensors of a bundle. Needed before `MeshDataLoader` is merged. |
 | **F12** | Values of one graph are drawn at the points of another, if both use one sampler and the other ran last (`visualize(run=False)`). | `point_sampler.py:520` keeps the points of a run in the geometry. | Read the points from the run: they are the value of the sampler's port. |
 
@@ -40,7 +39,6 @@ concepts named under "Fix" are proposals (section 8 there).
 
 | | What happens | Cause | Fix |
 |---|---|---|---|
-| **F18** | "Runs of the same step repeat one evaluation" (RU4, `Graph.run`) does not hold for data: step 0 asked for again gives another batch, a new graph starting at step 2 gets the batch of step 0. | The `DataLoader` keeps a position; only the last step is repeated. | Sources as functions of seed, phase and step. |
 | **F19** | Tracking is a flag of the process: a node computing in another thread is recorded in the graph being built and returns a `TrackingObject`. The frontend plans to train and edit in one process. | `nodes.py:342`, `graphs.py:2295`: class attributes. | A `ContextVar`, as for the backend in use. |
 | **F20** | Geometries hold float32 whatever they are given. The size h of a cell computed from them has a relative error of about 6e-8/h, too much for classical solvers on fine meshes. | `Float32` is written into the geometries 43 times. | A precision that is set once, with R18. |
 | **F21** | algorithms, constraints, data, graphs, optim and visualization import each other. | `optim/parameters`, `EvaluationPhase`, `graphs/pipelines` and `data/data_processing` lie in the wrong package. | Three moves; computed, not only estimated. |
@@ -68,8 +66,8 @@ Not looked at in depth: visualization, analyzers, TensorFlow, everything on a GP
 
 ## In which order
 
-1. F1, F2, F3, F5, F8, F10, F17 and F23: small, and most give users wrong numbers. A
+1. F1, F2, F3, F5, F8, F17 and F23: small, and most give users wrong numbers. A
    warning for F4.
 2. F6, F7, F12–F16 and F19 together, as they change where things belong.
 3. F11 before the GNN branch is merged. F9 at any time.
-4. F4, F18, F20, F21, F22 with the work they belong to (F20 with R18).
+4. F4, F20, F21, F22 with the work they belong to (F20 with R18).

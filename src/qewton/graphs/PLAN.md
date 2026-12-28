@@ -189,7 +189,7 @@ next to a transfer (`test_matrix_placement` will).
 - **Q7** `problems` (branch `NewEquations`) has a class `Placement` with
   another meaning; one of the two needs another name before the merge.
 
-## Proposal: data nodes (not agreed)
+## Data nodes (agreed and built 2026-12-28)
 
 The case it is checked against: `MeshDataLoader` (branch
 `GraphNeuralNetwork`), whose batches hold samples of one mesh each and output
@@ -213,6 +213,9 @@ replaces `MeshDataLoader`.
 samples for the current step (`samples(n)`, random draws from the key of the
 step).
 
+**Another way to put batches together** (balanced, curriculum) is a
+`DataLoader` that overrides `epoch_batches`.
+
 **The framework does the rest**, once for every source: the part of the rank,
 the order of the samples as a function of seed, phase and step (F18; so a
 step repeated gives the same batch without remembering it), preparing the next
@@ -221,18 +224,17 @@ so data in host memory stay there and no step waits.
 
 Open in it:
 
-- a group may end in a batch smaller than the number of ranks, an error today;
-- gathering batches inside a compiled step (data on the device) must stay as
-  fast as today;
-- `ProductSampler`, mesh mode and `cache` of the samplers have to fit
-  `samples(n)`.
+- a group ending in a batch smaller than the number of ranks raises at the
+  start of the phase; dividing it needs ranks without samples;
+- samples of a source on the host are made when the step asks for them, not
+  ahead (the `DataLoader` prepares its batches ahead).
 
 ## Stages
 
 1. (built 2026-12-28) `Node.placement` with the derived `Node.device`; `Graph.to`, trainer
    and `GraphNode` set placements; `DataParallel` as placement of nodes
    (P1).
-2. (after the data nodes are decided) Placements of values and resolution in the plan; transfer steps; regions end at
+2. Placements of values and resolution in the plan; transfer steps; regions end at
    transfers; errors of P6 (P2, P3, P4, P6).
 3. Visibility: `Graph.transfers`, `Component.TRANSFER`, the trainer's
    report (P5).

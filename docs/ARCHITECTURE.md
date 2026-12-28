@@ -79,7 +79,7 @@ findings (F) are in
 | | Rule | Broken by |
 |---|---|---|
 | R1 | A declaration never changes and belongs to one port. | F13, F15 |
-| R2 | A node holds what all its places share, a place what differs between them, a run what it computes. | F6, F7, F10, F12, F18, F19 |
+| R2 | A node holds what all its places share, a place what differs between them, a run what it computes. | F6, F7, F12, F19 |
 | R3 | What an axis runs over has an identity; equal content is equal. | F14, F16 |
 | R4 | A node says along which axes it mixes values, and every analysis uses that. | F9 |
 | R5 | Objects are told apart by where they are, not by their name. | F2, F3 |

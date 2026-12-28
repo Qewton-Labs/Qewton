@@ -21,7 +21,6 @@ from qewton.backends import TensorType, ComputingBackend
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.axes import AxesDim, FeatureAxes, GeometryAxes  # BatchAxes
 from qewton.config.variables import Variable
-from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.number_hyperparameter import (
     DiscreteHyperparameter,
 )
@@ -395,7 +394,7 @@ class PointSampler(DataNode[TensorType]):
         run_sampling = max(n_batches, 1)
         point_list, normal_list = [], []
         for _ in range(run_sampling):
-            points, normals = self.sample_points()
+            points, normals = self.sample_points(self.batch_size)
             point_list.append(self.backend.math.unsqueeze(points, axis=0))
             if self.compute_normals:
                 normal_list.append(self.backend.math.unsqueeze(normals, axis=0))
@@ -411,29 +410,25 @@ class PointSampler(DataNode[TensorType]):
         self.normal_cache = None
         self.created_cache = False
 
-    def provides_data_in_phase(self, phase: EvaluationPhase) -> bool:
-        """Return whether the sampler provides data in `phase`.
-
-        Args:
-            phase: The evaluation phase.
-
-        Returns:
-            bool: Always ``True``.
-        """
-        return True
-
     @abstractmethod
-    def sample_points(self) -> tuple[TensorType, TensorType | None]:
-        """Sample one batch of points.
+    def sample_points(self, n: int) -> tuple[TensorType, TensorType | None]:
+        """Sample `n` points.
 
         Returns:
             tuple of TensorType: The points and the normals, or ``None`` for
                 the normals if `compute_normals` is not set.
         """
-        pass
 
-    def forward(self) -> TensorType | tuple[TensorType, TensorType | None]:
-        """Return the points (and normals) for one batch.
+    @property
+    def draws_its_part(self) -> bool:
+        """As :attr:`DataNode.draws_its_part`; the points of a cache, a mesh
+        or a discretization are given, not drawn."""
+        given = self.created_cache or self.mesh_mode or self._active_discretization is not None
+        return super().draws_its_part and not given
+
+    def samples(self, n: int) -> TensorType | tuple[TensorType, TensorType | None]:
+        """Return the points (and normals) for one batch: `n` sampled ones,
+        or those of a cache, a mesh or a discretization, as many as it has.
 
         Returns:
             TensorType or tuple of TensorType: The points, or
@@ -442,29 +437,10 @@ class PointSampler(DataNode[TensorType]):
                 ``(n_points, dim)`` and moved to the sampler's device; mesh
                 mode points are on the device set by `set_mesh_mode`.
 
-        In a run placed over several ranks (`provide_part`), only the
-        rank's part of the points of the batch: random samplers draw only
-        their part, from the key of their rank.
-
         Raises:
             NotImplementedError: If normals are requested together with
                 `active_discretization` or mesh mode.
         """
-        if self._part == (0, 1):
-            return self._batch_of_all_ranks()
-        return self._batch_of_part()
-
-    def _batch_of_part(self) -> TensorType | tuple[TensorType, TensorType | None]:
-        """The rank's part of the points (and normals) of one batch: its part
-        of the batch of all ranks, the same on every rank."""
-        points = self._batch_of_all_ranks()
-        if isinstance(points, tuple):
-            part = self._part_of(self.backend.math.shape(points[0])[0])
-            return tuple(value[part] for value in points)
-        return points[self._part_of(self.backend.math.shape(points)[0])]
-
-    def _batch_of_all_ranks(self) -> TensorType | tuple[TensorType, TensorType | None]:
-        """The points (and normals) of one batch over all ranks."""
         if self._active_discretization is not None:
             if self.compute_normals:
                 raise NotImplementedError(
@@ -514,7 +490,7 @@ class PointSampler(DataNode[TensorType]):
             return points
 
         # Sample points on the fly
-        points, normals = self.sample_points()
+        points, normals = self.sample_points(n)
 
         # for plotting: store the current points and cells
         self.sampled_geometry.set_current_discretization(points, None)

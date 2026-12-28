@@ -2,7 +2,6 @@
 Base classes for data loading and node-based data sampling in the graph.
 """
 
-from abc import abstractmethod
 from typing import TYPE_CHECKING
 
 from qewton.graphs.nodes import NodeState
@@ -67,10 +66,29 @@ class PhaseBatchSize(HyperParameter):
 
 
 class DataNode(Node[TensorType]):
-    """
-    Creates a DataNode which task is to generate/load data for evaluation
-    in the graph. This is a base class and should be subclassed for
-    specific data loading implementations.
+    """A source of the graph: a node without inputs that gives samples.
+
+    Data that exists is a :class:`~qewton.data.datasets.DataSet` for a
+    :class:`~qewton.data.dataloaders.data_loader.DataLoader`. A subclass of
+    DataNode makes its samples itself: it declares its output ports and
+    :attr:`sample_axes`, and :meth:`samples` makes `n` samples on
+    :attr:`device`. The part of a rank is taken here::
+
+        class Noise(DataNode):
+            properties = DataNode.properties | {NodeProperty.RANDOM}
+
+            def __init__(self, n):
+                super().__init__(batch_size=n)
+                self.axes = BatchAxes(AxesDim(self._phase_batch_size))
+                config = DataConfiguration(self.axes, FeatureAxes(Z))
+                self._output_ports = [OutputPort(config, self, name="z")]
+
+            @property
+            def sample_axes(self):
+                return self.axes
+
+            def samples(self, n):
+                return self.backend.random.normal((n, Z.dim), device=self.device)
 
     A data node is only `STATEFUL`: every run gives the next batch or new
     samples, drawn with its own random numbers outside the backend's
@@ -164,13 +182,51 @@ class DataNode(Node[TensorType]):
             return self.test_batch_size
         return self.batch_size
 
-    @abstractmethod
     def __len__(self) -> int:
-        pass
+        """The number of batches until the samples repeat; 1 for a source
+        without an end."""
+        return 1
 
     @property
     def training_batches(self) -> int:
+        """The number of batches of an epoch of training."""
         return len(self)
+
+    def samples(self, n: int) -> TensorType | tuple[TensorType, ...]:
+        """`n` samples for the current step (:attr:`step`) and phase
+        (:attr:`mode`), on :attr:`device`: the first axis of every value
+        counts them.
+
+        A node with `NodeProperty.RANDOM` draws them with
+        ``self.backend.random``, from the key of the run; `n` is then the
+        rank's part. Any other gives the samples of all ranks, the same on
+        each.
+
+        Returns:
+            The value of the output port, or a tuple of one value per port.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not make samples.")
+
+    @property
+    def draws_its_part(self) -> bool:
+        """Whether a rank draws its part of the samples on its own; else it
+        takes the part from the samples of all ranks."""
+        return NodeProperty.RANDOM in self.properties
+
+    def forward(self) -> TensorType | tuple[TensorType, ...]:
+        """The samples of one batch; in a run placed over several ranks the
+        rank's part of them."""
+        n = self.current_batch_size
+        if self._part == (0, 1) or self.sample_axes is None:
+            return self.samples(n)
+        if self.draws_its_part:
+            part = self._part_of(n)
+            return self.samples(part.stop - part.start)
+        values = self.samples(n)
+        if not isinstance(values, tuple):
+            return values[self._part_of(self.backend.math.shape(values)[0])]
+        part = self._part_of(self.backend.math.shape(values[0])[0])
+        return tuple(value[part] for value in values)
 
     def provide_part(self, rank: int, world: int) -> None:
         """Provide only the part of rank `rank` of `world` ranks of the
@@ -246,10 +302,10 @@ class DataNode(Node[TensorType]):
                 data provision capability.
 
         Returns:
-            bool: If True, the node can provide data in the specified phase,
-                otherwise, False.
+            bool: If True (the default), the node can provide data in the
+                specified phase, otherwise, False.
         """
-        return False
+        return True
 
     def visualize(
         self,

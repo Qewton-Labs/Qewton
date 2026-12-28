@@ -319,23 +319,6 @@ def test_a_derivative_at_every_point_through_coupled_points():
     assert torch.allclose(graph.value_of(gradient.output_ports[0]).ravel(), expected)
 
 
-@defect("F10", "the order of a run without a phase shares its memory with the splits")
-def test_runs_without_a_phase_keep_the_splits():
-    loader = DataLoader(
-        data_set((torch.arange(20.0)[:, None], X)),
-        5,
-        splitting_ratio=(0.5, 0.5, 0.0),
-        shuffle_seed=0,
-    )
-    validation = set(loader._permutation_splits[VALIDATION].tolist())
-    graph = Graph()
-    graph.add_node(loader)
-    graph.setup()
-    for _ in range(5):
-        graph.run()
-    assert set(loader._permutation_splits[VALIDATION].tolist()) == validation
-
-
 @defect("F12", "the points of a run are kept in the geometry of the sampler")
 def test_the_points_of_a_graph_belong_to_its_values():
     sampler, graphs = RandomUniformSampler(Interval(X, 0.0, 1.0), 4), []
@@ -349,21 +332,6 @@ def test_the_points_of_a_graph_belong_to_its_values():
     graph, port = graphs[0]
     points = graph.config_of(port).geometry_axes.geometry.discretization_points
     assert torch.allclose(graph.value_of(port), points**2)
-
-
-@defect("F18", "a DataLoader repeats only the batch of its last step (RU4)")
-def test_runs_of_one_step_repeat_one_batch():
-    loader = DataLoader(data_set((torch.arange(12.0)[:, None], X)), 3, shuffle_seed=0)
-    graph = Graph()
-    graph.add_node(loader)
-    graph.setup()
-    batches = {}
-    for step in (0, 1, 0, 1):
-        graph.run(TRAIN, step=step)
-        batches.setdefault(step, []).append(
-            graph.value_of(loader.output_ports[0]).ravel().tolist()
-        )
-    assert all(first == again for first, again in batches.values())
 
 
 @defect("F19", "tracking is a flag of the process")

@@ -66,42 +66,38 @@ class GridSampler(PointSampler[TensorType]):
                 backend=self.backend,
             )
 
-    def sample_points(self):
+    def sample_points(self, n: int):
         # Already created some points once
         if self.point_cache is not None:
             return self.point_cache, self.normal_cache
 
         if self.filter_fn is None:
-            self.point_cache, self.normal_cache = self._direct_grid_sampling(
-                self.batch_size
-            )
+            self.point_cache, self.normal_cache = self._direct_grid_sampling(n)
             return self.point_cache, self.normal_cache
-        self.point_cache, self.normal_cache = self._sample_with_filter()
+        self.point_cache, self.normal_cache = self._sample_with_filter(n)
         return self.point_cache, self.normal_cache
 
-    def _sample_with_filter(self):
+    def _sample_with_filter(self, n: int):
         # With filters sample first, then increase number of points:
         first_points, first_normals, correct_points, _ = (
-            self._sample_grid_and_check_filter(self.batch_size)
+            self._sample_grid_and_check_filter(n)
         )
         # Found enough points
-        if correct_points == self.batch_size:
+        if correct_points == n:
             return first_points, first_normals
         # Else increase the number of points
-        scaled_n = int(self.batch_size / (correct_points + 1)) * self.batch_size
+        scaled_n = int(n / (correct_points + 1)) * n
         new_points, new_normals, correct_points, c_idx = (
             self._sample_grid_and_check_filter(scaled_n)
         )
-        if correct_points >= self.batch_size:
-            return self._slice_output(new_points, new_normals)
+        if correct_points >= n:
+            return self._slice_output(new_points, new_normals, n)
         # Finally add some random points
-        self.helper_sampler._batch_size.current_value = (  # pylint: disable=W0212
-            self.batch_size - correct_points
-        )
+        missing = n - int(correct_points)
         # If we did not find any grid points just fall back to random
         if correct_points == 0:
-            return self.helper_sampler.sample_points()
-        rand_points, rand_normals = self.helper_sampler.sample_points()
+            return self.helper_sampler.sample_points(missing)
+        rand_points, rand_normals = self.helper_sampler.sample_points(missing)
         points = self.backend.math.concatenate(
             (new_points[c_idx], rand_points), axis=0  # type: ignore
         )
@@ -112,10 +108,10 @@ class GridSampler(PointSampler[TensorType]):
             )
         return points, normals
 
-    def _slice_output(self, points, normals):
+    def _slice_output(self, points, normals, n: int):
         if self.compute_normals:
-            return points[: self.batch_size], normals[: self.batch_size]
-        return points[: self.batch_size], None
+            return points[:n], normals[:n]
+        return points[:n], None
 
     def _sample_grid_and_check_filter(self, n_points):
         first_points, first_normals = self._direct_grid_sampling(n_points)
