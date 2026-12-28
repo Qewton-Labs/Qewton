@@ -38,7 +38,7 @@ Status: done, partial (with the gap named), open.
 | ID | Requirement | Acceptance | Tests | Status |
 |---|---|---|---|---|
 | R1 | Every op of `math`, `random` (distribution, not values), `linalg`, `nn` gives the result of the reference within the tolerance of its dtype. | Ops matrix green for every installed backend. | T1 | done |
-| R2 | `grad`, `param`, `optim`: derivatives, parameter handling and optimizer/scheduler steps give the result of the reference. | DL matrix green. | T2 | done |
+| R2 | `grad`, `param`, `optim`: derivatives, parameter handling and optimizer/scheduler steps give the result of the reference. | DL matrix green. | T2 | done; deviation: weight decay moves a parameter without gradient outside torch (DECISIONS) |
 | R3 | Models with the same weights give the same output, derivatives, loss and weights after optimizer steps in every backend; training converges comparably. | Model matrix green for FCN (PINN), FNO, DeepONet. | T3 | done |
 | R4 | The backend is chosen in one place; a script differs between backends only there. | One example script per scenario S1–S3 parametrized by the backend. | T4 | done |
 | R5 | A training step costs at most 10 % more time than a native implementation in the same backend, or at most 0.2 ms more where that is larger (steps under 2 ms); its peak device memory is at most 25 % above native. L-BFGS is compared with a native L-BFGS loop. | Benchmark per backend against a hand-written native loop (T5 cases), compiled: time and peak memory per step. | T5 | done (see Measurements) |

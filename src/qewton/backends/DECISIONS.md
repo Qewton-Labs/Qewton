@@ -167,6 +167,13 @@ as variables for everything, +10 % peak memory; moments as tensors too:
 +60 %). Complex parameters are optimized as real and imaginary part, as
 torch does.
 
+A parameter without gradient (the bias of a last layer under a loss of
+derivatives only) is the known deviation: torch skips it, JAX's gradient
+is zero and TF treats it so. Without weight decay the step is the same
+(zero moments, no update); with weight decay JAX and TF move the parameter
+towards zero, torch leaves it. JAX cannot tell a missing gradient from a
+zero one; `test_a_parameter_without_gradient_stays` records it.
+
 L-BFGS in TF and JAX is torch's algorithm once for all backends
 (`backends/lbfgs.py`, on the `math` protocol): two-loop recursion,
 tolerances, `max_eval`, strong Wolfe line search, on the parameters as one
@@ -644,7 +651,9 @@ and checks its shapes; the optimizer descriptions of `qewton.optim`
 (`Adam`, ...) are not used for it, since the backends do not depend on
 that package. TF and JAX keep L-BFGS's
 history at a fixed size, oldest first, unused entries zero: a taken entry
-has `ro > 0`, which tells the entries apart. Schedules carry their steps
+has `ro > 0`, which tells the entries apart. torch keeps no Adam moments
+of a parameter that never got a gradient; its state gives them as zero,
+which they are in the other backends. Schedules carry their steps
 (`schedule_steps`); the learning rate follows from the phase and the
 schedule. Each backend translates only between its own state and this
 form, not between each pair.

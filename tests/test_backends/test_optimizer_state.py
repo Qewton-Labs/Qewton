@@ -3,7 +3,9 @@
 or another backend, takes the steps the other would have taken.
 
 Each backend minimizes a fixed function of a real and a complex
-parameter with its own step function (`step_function`, eager); k steps,
+parameter with its own step function (`step_function`, eager); a third
+parameter, first in the list, is not used by the loss and gets no
+gradient, as the bias of a last layer under a loss of derivatives. k steps,
 the state carried over, then k steps of the second optimizer give the
 values of 2k steps of the first: exactly within a backend, up to the
 rounding of the kernels across backends.
@@ -29,13 +31,18 @@ CASES = {
     "lbfgs-wolfe": ("lbfgs", {"max_iter": 3, "history_size": 2, "line_search_fn": "strong_wolfe"}, 1.0),
 }
 STEPS = 3
+#: cases whose step moves a parameter without gradient in JAX and TensorFlow
+#: (weight decay on a zero gradient) but not in torch, which skips it
+MOVES_WITHOUT_GRADIENT = {"adam-amsgrad", "sgd-nesterov"}
 INPUTS = RunInputs([], [], [])
 REAL = np.array([0.5, -1.0, 2.0], np.float32)
 COMPLEX = np.array([[1 + 1j, -0.5j], [0.25, 2 - 1j]], np.complex64)
+UNUSED = np.array([0.3, -0.7], np.float32)
 
 
-def _values(backend, real=REAL, complex_=COMPLEX):
-    return [backend.param.initialize(backend.build_tensor(real, qd.Float32)),
+def _values(backend, real=REAL, complex_=COMPLEX, unused=UNUSED):
+    return [backend.param.initialize(backend.build_tensor(unused, qd.Float32)),
+            backend.param.initialize(backend.build_tensor(real, qd.Float32)),
             backend.param.initialize(backend.build_tensor(complex_, qd.Complex64))]
 
 
@@ -43,7 +50,7 @@ def _losses_of(backend):
     math = backend.math
 
     def losses_of(values, states, inputs):
-        real, complex_ = values
+        _, real, complex_ = values
         loss = math.sum((real - 1.0) ** 2 + 0.1 * real**4)
         loss = loss + math.sum(math.abs(complex_ - 0.5) ** 2)
         return {"loss": loss}, states
@@ -73,8 +80,8 @@ class _Training:
 def _moved(training, target, case):
     """A training of `target` going on from `training`: its values and its
     optimizer's state."""
-    real, complex_ = training.arrays()
-    moved = _Training(target, case, _values(target, real, complex_))
+    unused, real, complex_ = training.arrays()
+    moved = _Training(target, case, _values(target, real, complex_, unused))
     target.optim.load_state(moved.optimizer, training.backend.optim.state_of(training.optimizer), moved.values)
     return moved
 
@@ -94,8 +101,29 @@ def test_the_state_carries_over_within_a_backend(backend, case):
 def test_the_state_carries_over_to_another_backend(source, target, case):
     expected = _Training(source, case).run(2 * STEPS).arrays()
     got = _moved(_Training(source, case).run(STEPS), target, case).run(STEPS).arrays()
+    if case in MOVES_WITHOUT_GRADIENT and _torch_and_other(source, target):
+        # the parameter without gradient follows another algorithm on either
+        # side (`test_a_parameter_without_gradient_stays`)
+        got, expected = got[1:], expected[1:]
     for g, e in zip(got, expected):
         np.testing.assert_allclose(g, e, rtol=1e-4, atol=1e-5)
+
+
+def _torch_and_other(source, target):
+    return (source.__name__ == "TorchBackend") != (target.__name__ == "TorchBackend")
+
+
+@pytest.mark.parametrize("backend", DL_BACKENDS, ids=lambda b: b.__name__)
+@pytest.mark.parametrize("case", CASES)
+def test_a_parameter_without_gradient_stays(request, backend, case):
+    """torch leaves a parameter without gradient as it is, also under weight
+    decay; JAX sees a zero gradient and TensorFlow treats it so, and weight
+    decay moves it."""
+    if case in MOVES_WITHOUT_GRADIENT and backend.__name__ != "TorchBackend":
+        request.applymarker(pytest.mark.xfail(
+            strict=True, reason="weight decay moves a parameter without gradient outside torch"))
+    unused = _Training(backend, case).run(2 * STEPS).arrays()[0]
+    np.testing.assert_array_equal(unused, UNUSED)
 
 
 @pytest.mark.parametrize("backend", DL_BACKENDS, ids=lambda b: b.__name__)

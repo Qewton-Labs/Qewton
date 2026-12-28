@@ -95,14 +95,19 @@ class TorchOptimBackend(OptimBackend[torch.Tensor]):
             return exported
         states = [optimizer.state.get(p, {}) for p in params]
         if isinstance(optimizer, torch.optim.Adam):
-            if not states or "exp_avg" not in states[0]:
+            started = [s for s in states if "exp_avg" in s]
+            if not started:
                 return AdamState()
+            # torch keeps no moments of a parameter that never got a gradient;
+            # in torch's terms they are zero, as in the other backends
+            moment = lambda s, p, key: _array(s[key] if key in s else torch.zeros_like(p))  # noqa: E731
             amsgrad = optimizer.param_groups[0]["amsgrad"]
             return AdamState(
-                step=int(states[0]["step"]),
-                exp_avg=[_array(s["exp_avg"]) for s in states],
-                exp_avg_sq=[_array(s["exp_avg_sq"]) for s in states],
-                max_exp_avg_sq=[_array(s["max_exp_avg_sq"]) for s in states] if amsgrad else None,
+                step=int(started[0]["step"]),
+                exp_avg=[moment(s, p, "exp_avg") for s, p in zip(states, params)],
+                exp_avg_sq=[moment(s, p, "exp_avg_sq") for s, p in zip(states, params)],
+                max_exp_avg_sq=([moment(s, p, "max_exp_avg_sq") for s, p in zip(states, params)]
+                                if amsgrad else None),
             )
         if isinstance(optimizer, torch.optim.SGD):
             buffers = [s.get("momentum_buffer") for s in states]
