@@ -162,7 +162,7 @@ class TuneResultCollector:
         for obj in self.tuning_objectives:
             phase = obj.evaluated_in_mode
             if phase == EvaluationPhase.ALWAYS:
-                if obj in result.train_state.losses[EvaluationPhase.VALIDATION]:
+                if obj.name in result.train_state.losses[EvaluationPhase.VALIDATION]:
                     phase = EvaluationPhase.VALIDATION
                 else:
                     phase = EvaluationPhase.TRAIN

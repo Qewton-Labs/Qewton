@@ -150,35 +150,6 @@ def test_only_training_objectives_are_optimized():
     assert float(weight.trainable_parameters.values()[0]) == pytest.approx(1.0, abs=1e-3)
 
 
-@defect("F3", "the results table looks a constraint up among names")
-def test_tuning_results_list_the_validation_loss(capsys):
-    target = torch.cat(
-        [torch.zeros(20, 1), torch.ones(20, 1)]
-    )  # training targets 0, validation targets 1
-    loader = DataLoader(
-        data_set((target * 0, X), (target, U)),
-        20,
-        splitting_ratio=(0.5, 0.5, 0.0),
-        shuffle_data=False,
-    )
-    width = DiscreteHyperparameter((4, 8), 4, default_grid=[4, 8], name="width")
-    graph, constraint = fit_graph(loader, network(X, U, hidden=width))
-    trainer = GraphBasedTrainer(
-        OptimizationPhase(Adam(), 0.01, 200), [graph], [constraint], validation_interval=1
-    )
-    GridSearchTuner(
-        trainer,
-        [constraint],
-        trial_number=2,
-        use_multiprocessing=False,
-        save_path="tuned",
-    ).run()
-    (table,) = Path("tuned").rglob("*.csv")
-    with open(table) as file:
-        rows = list(csv.DictReader(file))
-    assert all(float(row["mse"]) == pytest.approx(1.0, abs=0.1) for row in rows)
-
-
 @defect("F4", "a validation runs the graph once, on one batch")
 def test_a_validation_sees_every_validation_sample(monkeypatch):
     values = torch.arange(40.0)[:, None]
