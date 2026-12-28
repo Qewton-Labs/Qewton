@@ -1,6 +1,7 @@
 from __future__ import annotations
 import operator
 from collections.abc import Iterable
+from typing import Any
 
 from qewton.optim.parameters.helpers import HyperParameterState, HyperParameterCondition
 from qewton.config.saving.saving import Serializable
@@ -34,6 +35,9 @@ class HyperParameter(Serializable):
             values of other Hyperparameters. Accordingly this parameters is only
             sampled/set when the condition is fulfilled. See both
             HyperParameterCondition and HyperParameterDAG.
+
+    Hyperparameters are told apart by identity. The name is what results
+    show, so several may have the same one.
     """
 
     def __init__(
@@ -205,7 +209,7 @@ class HyperParameter(Serializable):
             return self.default_grid
         return self.sample_parameter_grid(self.default_grid)
 
-    def is_active(self, config: dict = {}) -> bool:
+    def is_active(self, config: dict[HyperParameter, Any] | None = None) -> bool:
         """Checks whether this HyperParameter is active under the
         given configuration. This is the case if there is some connection to
         HyperParameters. The concrete values of the Parameters are provided in
@@ -245,42 +249,38 @@ class HyperParameter(Serializable):
     def __hash__(self):
         return id(self)
 
-    def _get_value(self, config):
-        if config is None:
-            return self.current_value
-        return config[self.name]
+    def value_in(self, config: dict[HyperParameter, Any] | None) -> Any:
+        """The value in `config`, a value per hyperparameter; the current
+        value if `config` is None."""
+        return self.current_value if config is None else config[self]
 
-    def _binary_condition(self, other, op):
-        if isinstance(other, HyperParameter):
-            return HyperParameterCondition(
-                lambda config: op(
-                    self._get_value(config),
-                    other._get_value(config),  # pylint: disable=protected-access
-                ),
-                deps={self, other},
-            )
-        return HyperParameterCondition(
-            lambda config: op(self._get_value(config), other),
-            deps={self},
-        )
+    @property
+    def sources(self) -> list[HyperParameter]:
+        """The hyperparameters whose values determine the value of this one:
+        itself, or for an operation those it is computed from."""
+        return [self]
+
+    def _binary_condition(self, other, name: str) -> HyperParameterCondition:
+        deps = {self, other} if isinstance(other, HyperParameter) else {self}
+        return HyperParameterCondition(Comparison(name, self, other), deps)
 
     def __eq__(self, other):  # type: ignore[override]
-        return self._binary_condition(other, operator.eq)
+        return self._binary_condition(other, "eq")
 
     def __lt__(self, other):
-        return self._binary_condition(other, operator.lt)
+        return self._binary_condition(other, "lt")
 
     def __gt__(self, other):
-        return self._binary_condition(other, operator.gt)
+        return self._binary_condition(other, "gt")
 
     def __le__(self, other):
-        return self._binary_condition(other, operator.le)
+        return self._binary_condition(other, "le")
 
     def __ge__(self, other):
-        return self._binary_condition(other, operator.ge)
+        return self._binary_condition(other, "ge")
 
     def __ne__(self, other):  # type: ignore[override]
-        return self._binary_condition(other, operator.ne)
+        return self._binary_condition(other, "ne")
 
     # Arithmetic: an operation on HyperParameters is a HyperParameter whose
     # value follows theirs. A number operand is a constant of the operation,
@@ -321,6 +321,27 @@ class HyperParameter(Serializable):
     @property
     def dependencies(self) -> set[HyperParameter]:
         return set() if self.condition is None else self.condition.deps
+
+
+class Comparison(Serializable):
+    """A comparison (`operator.eq`, `lt`, ...) of the value of a
+    HyperParameter with that of another one or with a constant, as a
+    function of the values of a trial. Saved by its name.
+
+    Args:
+        name (str): The name of the comparison in the `operator` module.
+        first (HyperParameter): The first operand.
+        second: The second operand, a HyperParameter or a constant.
+    """
+
+    def __init__(self, name: str, first: HyperParameter, second: Any):
+        self.name = name
+        self.first = first
+        self.second = second
+
+    def __call__(self, config: dict[HyperParameter, Any] | None) -> bool:
+        second = self.second.value_in(config) if isinstance(self.second, HyperParameter) else self.second
+        return getattr(operator, self.name)(self.first.value_in(config), second)
 
 
 class Arithmetic(Serializable):
@@ -372,6 +393,13 @@ class HyperParameterOperation(HyperParameter):
     def dependencies(self) -> set[HyperParameter]:
         return set(self.hp_dependencies)
 
+    @property
+    def sources(self) -> list[HyperParameter]:
+        return hyperparameters_in(hp.sources for hp in self.hp_dependencies)
+
+    def value_in(self, config: dict[HyperParameter, Any] | None) -> Any:
+        return self.operation(*(hp.value_in(config) for hp in self.hp_dependencies))
+
     def set_value(self, new_value):
         raise RuntimeError(
             "Cannot set value of HyperParameterOperation. The value is determined by the operation on the dependencies."
@@ -391,10 +419,6 @@ class HyperParameterOperation(HyperParameter):
 
     def sample_parameter_random(self):
         values = [hp.sample_parameter_random() for hp in self.hp_dependencies]
-        return self.operation(*values)
-
-    def sample_from_config(self, config):
-        values = [config[hp.name] for hp in self.hp_dependencies]
         return self.operation(*values)
 
     def sample_from_unit(self, x: float):

@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from typing import Any, Callable
 
 from qewton.optim.trainer.base_trainer import Trainer
@@ -25,8 +26,8 @@ class FunctionBasedTrainer(Trainer):
         model_nodes (list[Node]): List of all models that should be trained
             by this trainer; set to the mode of the phase (`TRAIN` or
             `VALIDATION`) before its functions are evaluated.
-        hyperparameters (set[HyperParameter] | None, optional): All HyperParameters
-            that appear in the problem. Defaults to None.
+        hyperparameters (Iterable[HyperParameter] | None, optional): All
+            HyperParameters that appear in the problem. Defaults to None.
         validation_functions (list[Callable[[int, TrainerState], Any]] | None, optional):
             Additional functions that are used to validate the trainings results.
             Defaults to None.
@@ -47,7 +48,7 @@ class FunctionBasedTrainer(Trainer):
         optimization_phases: OptimizationPhase | list[OptimizationPhase],
         training_functions: list[Callable[[int, TrainerState], Any]],
         model_nodes: list[Node],
-        hyperparameters: set[HyperParameter] | None = None,
+        hyperparameters: Iterable[HyperParameter] | None = None,
         validation_functions: list[Callable[[int, TrainerState], Any]] | None = None,
         validation_interval: int = 100,
         callbacks: Callback | list[Callback] | None = None,
@@ -58,7 +59,7 @@ class FunctionBasedTrainer(Trainer):
         progress_bar: ProgressBarCallback | None = None,
     ) -> None:
         if hyperparameters is None:
-            hyperparameters = set[HyperParameter]()
+            hyperparameters = []
         if callbacks is None:
             callbacks = []
         elif isinstance(callbacks, Callback):

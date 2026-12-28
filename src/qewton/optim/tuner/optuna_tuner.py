@@ -1,4 +1,3 @@
-from copy import deepcopy
 import math
 import queue
 import multiprocessing as mp
@@ -12,6 +11,7 @@ from qewton.optim.tuner.tuning_callbacks.state import TuningState
 from qewton.optim.tuner.tuning_callbacks.tuning_callback import TuningCallback
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.trainer.base_trainer import Trainer
+from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.parameters.categorical_hyperparameter import (
     CategoricalHyperparameter,
     BooleanHyperparameter,
@@ -54,40 +54,39 @@ def optuna_objective(
     result_queue,
 ):
     # Sample hyperparameters from trial
-    config = {}
-    for hp in hp_dag.sorted_nodes:
+    config: dict[HyperParameter, Any] = {}
+    for name, hp in hp_dag.names.items():
         if not hp.is_active(config):
             continue
         if isinstance(hp, DiscreteHyperparameter):
-            config[hp.name] = trial.suggest_int(
-                hp.name,
+            config[hp] = trial.suggest_int(
+                name,
                 hp.parameter_range[0],
                 hp.parameter_range[1],
                 log=hp.scale == HyperParameterScale.LOG,
             )
         elif isinstance(hp, ContinuousHyperparameter):
-            config[hp.name] = trial.suggest_float(
-                hp.name,
+            config[hp] = trial.suggest_float(
+                name,
                 hp.parameter_range[0],
                 hp.parameter_range[1],
                 log=hp.scale == HyperParameterScale.LOG,
             )
         elif isinstance(hp, BooleanHyperparameter):
-            config[hp.name] = trial.suggest_categorical(hp.name, hp.parameter_range)
+            config[hp] = trial.suggest_categorical(name, hp.parameter_range)
         elif isinstance(hp, CategoricalHyperparameter):
-            config[hp.name] = trial.suggest_categorical(hp.name, hp.categories)
+            config[hp] = trial.suggest_categorical(name, hp.categories)
 
     # Run evaluation
-    local_trainer: Trainer = deepcopy(trainer)
+    local_trainer = trainer.copied_with(config)
     local_trainer.reset_optimizers()  # every trial starts its optimizers anew
     if isinstance(device, str):
         local_trainer.set_device(device)
-    local_trainer.set_hyperparameter(config)
     local_trainer.run(show_progress=False)
     local_trainer.train_state.losses = local_trainer.train_state.detach_data(
         local_trainer.train_state.losses
     )
-    result_queue.put(TrainResult(config, local_trainer.train_state))
+    result_queue.put(TrainResult(hp_dag.named(config), local_trainer.train_state))
 
     # TODO: Allow for multiple constraints to be optimized
     total_loss = None
@@ -132,7 +131,7 @@ class OptunaTuner(Tuner):
         self.study = optuna_study
         assert len(self.tuning_objectives) == 1, "Currently only one objective supported!"
 
-    def _get_trial_parameters(self) -> list[dict[str, dict[str, Any]]]:
+    def _get_trial_parameters(self) -> list[dict[HyperParameter, Any]]:
         return []
 
     def run(self):

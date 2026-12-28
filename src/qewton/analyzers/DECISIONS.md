@@ -202,9 +202,9 @@ waited for only where a measurement needs it, so the measured time is
 that of the work and not of an added synchronization.
 
 `sweep_training` sets the values as a trial of the tuner does
-(`set_hyperparameter` on a copy of the trainer), so a sweep and a tuning
-change the same things, and names follow the tuner's rule (a name that
-is none or several hyperparameters is an error). It is not built on the
+(`Trainer.copied_with`), so a sweep and a tuning change the same things,
+and both take the hyperparameters themselves and name them in their
+tables by the same rule (`unique_names`). It is not built on the
 tuner: a sweep evaluates resources and keeps every combination, also one
 that ran out of device memory (`out_of_memory`), where the sweep goes on.
 

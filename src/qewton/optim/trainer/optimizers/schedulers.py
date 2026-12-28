@@ -1,7 +1,7 @@
 from typing import Any
 
 from qewton.backends.base import DeepLearningBackend
-from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.optim.parameters.hyperparameter_base import HyperParameter, hyperparameters_in
 
 
 class LR_Scheduler:
@@ -18,17 +18,13 @@ class LR_Scheduler:
         """
         raise NotImplementedError("Optimizers are implemented via subclasses.")
 
-    def hyper_parameters(self) -> set[HyperParameter]:
+    def hyper_parameters(self) -> list[HyperParameter]:
         """
-        Returns the set of HyperParameter instances referenced by this scheduler.
+        Returns the HyperParameter instances referenced by this scheduler.
         Returns:
-            set[HyperParameter]: Hyperparameters used by this scheduler.
+            list[HyperParameter]: Hyperparameters used by this scheduler.
         """
-        hp_set = set[HyperParameter]()
-        for attr_name in dir(self):
-            if isinstance(getattr(self, attr_name), HyperParameter):
-                hp_set.add(getattr(self, attr_name))
-        return hp_set
+        return hyperparameters_in(vars(self).values())
 
 
 ##################################################################################

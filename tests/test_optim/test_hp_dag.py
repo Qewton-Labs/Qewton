@@ -50,13 +50,28 @@ def test_dag_init_single():
     assert dag.sorted_nodes == [h]
 
 
-def test_dag_duplicate_names():
-    h1 = DummyHP("x")
-    h2 = DummyHP("x")
-    with pytest.raises(
-        ValueError, match="Found at least two HyperParameters with the name 'x'"
-    ):
-        HyperParameterDAG({h1, h2})
+def test_dag_tells_hyperparameters_of_one_name_apart():
+    h1, h2 = DummyHP("x", grid=[1]), DummyHP("x", grid=[2])
+    dag = HyperParameterDAG([h1, h2])
+    assert dag.names["x"] is h1 and dag.names["x_2"] is h2
+    (sample,) = dag.create_grid_samples(1)
+    assert dag.named(sample) == {"x": 1, "x_2": 2}
+
+
+def test_dag_keeps_the_given_order():
+    hps = [DummyHP(name) for name in "dbca"]
+    hps[1]._dependencies = {hps[3]}  # after the one it depends on
+    assert list(HyperParameterDAG(hps).names) == ["d", "c", "a", "b"]
+
+
+def test_dag_knows_what_an_operation_is_computed_from():
+    a, b = DummyHP("a", grid=[1, 3]), DummyHP("b", grid=[7])
+    b.condition = (a * 2 > 4) & (a < 5)
+    b._dependencies = b.condition.deps
+    b._active = b.condition.evaluate
+    dag = HyperParameterDAG([b])
+    assert list(dag.names) == ["a", "b"]
+    assert [dag.named(sample) for sample in dag.create_grid_samples(2)] == [{"a": 1}, {"a": 3, "b": 7}]
 
 
 def test_dag_build_graph_structure():
@@ -140,24 +155,24 @@ def test_random_samples_keys():
     h2 = DummyHP("b")
     dag = HyperParameterDAG({h1, h2})
     sample = dag.create_random_samples(1)[0]
-    assert set(sample.keys()) == {"a", "b"}
+    assert set(dag.named(sample)) == {"a", "b"}
 
 
 def test_random_samples_inactive_skipped():
     h1 = DummyHP("a", random_val=0)
     # b is inactive if a is 0
-    h2 = DummyHP("b", dependencies={h1}, active=lambda c: c["a"] != 0)
+    h2 = DummyHP("b", dependencies={h1}, active=lambda c: c[h1] != 0)
     dag = HyperParameterDAG({h1, h2})
-    samples = dag.create_random_samples(1)
+    samples = [dag.named(s) for s in dag.create_random_samples(1)]
     assert "a" in samples[0]
     assert "b" not in samples[0]
 
 
 def test_random_samples_active_included():
     h1 = DummyHP("a", random_val=1)
-    h2 = DummyHP("b", dependencies={h1}, active=lambda c: c["a"] == 1, random_val=99)
+    h2 = DummyHP("b", dependencies={h1}, active=lambda c: c[h1] == 1, random_val=99)
     dag = HyperParameterDAG({h1, h2})
-    samples = dag.create_random_samples(1)
+    samples = [dag.named(s) for s in dag.create_random_samples(1)]
     assert samples[0]["a"] == 1
     assert samples[0]["b"] == 99
 
@@ -171,11 +186,11 @@ def test_random_samples_all_inactive():
 
 def test_random_samples_complex_dependency_chain():
     h1 = DummyHP("h1", random_val=1)
-    h2 = DummyHP("h2", dependencies={h1}, active=lambda c: c["h1"] == 1, random_val=2)
-    h3 = DummyHP("h3", dependencies={h2}, active=lambda c: c.get("h2") == 2, random_val=3)
+    h2 = DummyHP("h2", dependencies={h1}, active=lambda c: c[h1] == 1, random_val=2)
+    h3 = DummyHP("h3", dependencies={h2}, active=lambda c: c.get(h2) == 2, random_val=3)
     dag = HyperParameterDAG({h1, h2, h3})
     sample = dag.create_random_samples(1)[0]
-    assert sample == {"h1": 1, "h2": 2, "h3": 3}
+    assert dag.named(sample) == {"h1": 1, "h2": 2, "h3": 3}
 
 
 # --- Grid Sampling Tests ---
@@ -186,7 +201,7 @@ def test_grid_samples_basic():
     h2 = DummyHP("b", grid=[10])
     dag = HyperParameterDAG({h1, h2})
     with pytest.warns(UserWarning):
-        samples = dag.create_grid_samples(10)
+        samples = [dag.named(s) for s in dag.create_grid_samples(10)]
     assert len(samples) == 2
     assert {"a": 1, "b": 10} in samples
     assert {"a": 2, "b": 10} in samples
@@ -196,7 +211,7 @@ def test_grid_samples_single_value():
     h1 = DummyHP("a", grid=[5])
     dag = HyperParameterDAG({h1})
     with pytest.warns(UserWarning):
-        grid = dag.create_grid_samples(10)
+        grid = [dag.named(s) for s in dag.create_grid_samples(10)]
     assert grid == [{"a": 5}]
 
 
@@ -220,10 +235,10 @@ def test_grid_samples_resampling_deterministic():
 def test_grid_samples_conditional_active():
     h1 = DummyHP("a", grid=[0, 1])
     # b active only if a=1
-    h2 = DummyHP("b", dependencies={h1}, grid=[100], active=lambda c: c.get("a") == 1)
+    h2 = DummyHP("b", dependencies={h1}, grid=[100], active=lambda c: c.get(h1) == 1)
     dag = HyperParameterDAG({h1, h2})
     with pytest.warns(UserWarning):
-        samples = dag.create_grid_samples(10)
+        samples = [dag.named(s) for s in dag.create_grid_samples(10)]
     # Combos from product: (a=0, b=100), (a=1, b=100)
     # Resulting configs after activity check: {"a": 0}, {"a": 1, "b": 100}
     assert len(samples) == 2
@@ -236,7 +251,7 @@ def test_grid_samples_conditional_inactive():
     h2 = DummyHP("b", dependencies={h1}, active=False, grid=[10, 20])
     dag = HyperParameterDAG({h1, h2})
     with pytest.warns(UserWarning):
-        samples = dag.create_grid_samples(10)
+        samples = [dag.named(s) for s in dag.create_grid_samples(10)]
     # Grid has 2 combos, but b is always inactive
     assert samples == [{"a": 1}, {"a": 1}]
 
@@ -247,7 +262,7 @@ def test_grid_samples_multiple_layers():
     h3 = DummyHP("c", dependencies={h2}, grid=[3])
     dag = HyperParameterDAG({h1, h2, h3})
     with pytest.warns(UserWarning):
-        grid = dag.create_grid_samples(10)
+        grid = [dag.named(s) for s in dag.create_grid_samples(10)]
     assert grid == [{"a": 1, "b": 2, "c": 3}]
 
 
@@ -270,11 +285,11 @@ def test_dag_complex_activity_chain():
     # h2 active if h1=1 -> h2 is 2
     # h3 active if h2=2 -> h3 is 3
     h1 = DummyHP("h1", grid=[1])
-    h2 = DummyHP("h2", dependencies={h1}, grid=[2], active=lambda c: c.get("h1") == 1)
-    h3 = DummyHP("h3", dependencies={h2}, grid=[3], active=lambda c: c.get("h2") == 2)
+    h2 = DummyHP("h2", dependencies={h1}, grid=[2], active=lambda c: c.get(h1) == 1)
+    h3 = DummyHP("h3", dependencies={h2}, grid=[3], active=lambda c: c.get(h2) == 2)
     dag = HyperParameterDAG({h1, h2, h3})
     with pytest.warns(UserWarning):
-        grid = dag.create_grid_samples(10)
+        grid = [dag.named(s) for s in dag.create_grid_samples(10)]
 
     assert grid == [{"h1": 1, "h2": 2, "h3": 3}]
 
@@ -284,7 +299,7 @@ def test_dag_grid_with_size_zero_range():
     dag = HyperParameterDAG({h1})
     # product(*) with an empty list results in empty list
     with pytest.warns(UserWarning):
-        samples = dag.create_grid_samples(10)
+        samples = [dag.named(s) for s in dag.create_grid_samples(10)]
     assert len(samples) == 2
 
 

@@ -14,10 +14,9 @@ Expected:
   kernels there (T4);
 - a callback that works every other step forms a variant of its own
   (T4);
-- a training swept over two hyperparameters (one given by itself, one by
-  its name) has a row per combination and phase, with a line plot (per
-  a swept value) and a heatmap; a name that is none of the trainer's
-  hyperparameters, or one swept twice, raises ValueError;
+- a training swept over two hyperparameters has a row per combination and
+  phase, with a line plot (per a swept value) and a heatmap; what is none
+  of the trainer's hyperparameters, e.g. a name, raises ValueError;
 - the trace export holds an event per interval and opens as JSON (T4);
 - reports save and load unchanged, filter by their columns (T6);
 - the Qewton and the native step of a benchmark case compare per
@@ -28,6 +27,7 @@ Expected:
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 import logging
 import time
 
@@ -187,7 +187,7 @@ def test_sweep_of_a_training(backend, device, tmp_path):
     width = DiscreteHyperparameter((4, 32), name="hidden_neurons")
     trainer, _ = _trainer(backend, device, False, "adam", [TrainingTimeCallback(window=1), MemoryCallback()], tmp_path,
                           batch_size=batch, hidden_neurons=width)
-    report = sweep_training(trainer, {batch: [10, 30], "hidden_neurons": [4, 32]}, label="sweep")
+    report = sweep_training(trainer, {batch: [10, 30], width: [4, 32]}, label="sweep")
     assert report.parameters == ("batch_size", "hidden_neurons") and report.out_of_memory == []
     analyzer = ResourceAnalyzer([report])
     table = analyzer.sweep()
@@ -198,18 +198,30 @@ def test_sweep_of_a_training(backend, device, tmp_path):
     analyzer.sweep_heatmap(batch, "hidden_neurons").draw()
 
 
-#: Grids a training sweep rejects, by the swept width (a hyperparameter).
-REJECTED = {"unknown name": lambda width: {"width": [4]},
-            "swept twice": lambda width: {width: [4], "hidden_neurons": [8]}}
+def test_swept_hyperparameters_of_one_name_have_columns_of_their_own(tmp_path):
+    """A plot of one of them asks for its column."""
+    batch, width = (DiscreteHyperparameter((4, 32), name="size") for _ in range(2))
+    trainer, _ = _trainer(DL_BACKEND_PARAMS[0].values[0], cpu, False, "adam", [TrainingTimeCallback(window=1)],
+                          tmp_path, batch_size=batch, hidden_neurons=width)
+    report = sweep_training(trainer, {batch: [10], width: [4, 8]})
+    analyzer = ResourceAnalyzer([report])
+    assert set(zip(analyzer.sweep()["size"], analyzer.sweep()["size_2"])) == {(10, 4), (10, 8)}
+    analyzer.sweep_plot(x="size_2").draw()
+    with pytest.raises(ValueError, match="Several swept hyperparameters are named 'size'"):
+        analyzer.sweep_plot(x=width)
 
 
-@pytest.mark.parametrize("grid_of", REJECTED.values(), ids=REJECTED)
-def test_sweep_of_a_training_rejects_names(grid_of, tmp_path):
+#: What a training sweep does not take for the swept width.
+REJECTED = {"its name": lambda width: width.name, "another of its name": deepcopy}
+
+
+@pytest.mark.parametrize("key_of", REJECTED.values(), ids=REJECTED)
+def test_sweep_of_a_training_takes_its_hyperparameters_only(key_of, tmp_path):
     width = DiscreteHyperparameter((4, 32), name="hidden_neurons")
     trainer, _ = _trainer(DL_BACKEND_PARAMS[0].values[0], cpu, False, "adam", [TrainingTimeCallback()], tmp_path,
                           hidden_neurons=width)
-    with pytest.raises(ValueError, match="none of|twice"):
-        sweep_training(trainer, grid_of(width))
+    with pytest.raises(ValueError, match="'hidden_neurons' is not a hyperparameter of this training"):
+        sweep_training(trainer, {key_of(width): [4]})
 
 
 @pytest.mark.slow

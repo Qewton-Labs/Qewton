@@ -8,6 +8,8 @@ and tracks training state.
 The main training is controlled via callbacks.
 """
 
+from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from typing import Any, Callable
 
 from qewton.backends.profile import Component, Scope
@@ -18,7 +20,7 @@ from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallb
 from qewton.optim.trainer.training_controllers import OptimizationPhase, TrainerState
 from qewton.optim.trainer.training_step import TrainingStep
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
-from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.optim.parameters.hyperparameter_base import HyperParameter, hyperparameters_in
 from qewton.config.devices import Device, cpu, device_named
 
 
@@ -42,8 +44,8 @@ class Trainer:
             One or more optimization phases defining the training workflow.
         callbacks (Callback | list[Callback]): One or more callback objects
             used to receive training events.
-        hyperparameters (set[HyperParameter]): A set of global hyperparameters
-            used during training.
+        hyperparameters (Iterable[HyperParameter]): The global hyperparameters
+            used during training. Results list them in this order.
         device (str): Target device string for training, e.g. "cpu" or "cuda".
         save_path (str): Directory or file path where training results are stored.
         progress_bar (ProgressBarCallback | None, optional): Optional progress bar
@@ -56,7 +58,7 @@ class Trainer:
         self,
         optimization_phases: OptimizationPhase | list[OptimizationPhase],
         callbacks: Callback | list[Callback],
-        hyperparameters: set[HyperParameter],
+        hyperparameters: Iterable[HyperParameter],
         device: str | Device = cpu,
         save_path: str = "train_results",
         progress_bar: ProgressBarCallback | None = None,
@@ -79,9 +81,13 @@ class Trainer:
         callbacks.append(progress_bar)  # add progress bar by default
         self.callbacks = sorted(callbacks, key=lambda cb: cb.priority)
 
-        self.hyperparameters = hyperparameters
-        for stage in self.optimization_phases:
-            self.hyperparameters |= stage.get_hyperparameter()
+        #: Every hyperparameter once, those of the phases last.
+        self.hyperparameters = hyperparameters_in(
+            [
+                *hyperparameters,
+                *(hp for phase in self.optimization_phases for hp in phase.get_hyperparameter()),
+            ]
+        )
 
         self.set_device(device)
         self.train_state = TrainerState(save_path, enable_logging=enable_logging, log_interval=log_interval)
@@ -217,41 +223,58 @@ class Trainer:
         if not self.train_state.stop_training:
             self.train_state.stop_training_timer("Training finished")
 
-    def set_hyperparameter(self, param_dict: dict[str, Any]):
-        """Update hyperparameter values from a dictionary (see
-        :meth:`hyperparameter_named` for names that several have).
+    def set_hyperparameter(self, values: Mapping[HyperParameter, Any]) -> None:
+        """Set hyperparameters of this training, e.g.
+        ``trainer.set_hyperparameter({phase.lr: 1e-3})``.
 
         Args:
-            param_dict (dict[str, Any]): Mapping of hyperparameter names
-                to new values.
+            values: The new value of each hyperparameter, by the
+                hyperparameter itself. A copy of the trainer holds copies of
+                them, see :meth:`copied_with`.
 
         Raises:
-            ValueError: If a name does not tell which hyperparameter is
-                meant.
+            ValueError: If one is not a hyperparameter of this training.
         """
-        named = {name: self.hyperparameter_named(name) for name in param_dict}
-        for name, param in named.items():
-            if param is not None:
-                param.set_value(param_dict[name])
+        self.check_hyperparameters(values)
+        for parameter, value in values.items():
+            parameter.set_value(value)
 
-    def hyperparameter_named(self, name: str) -> HyperParameter | None:
-        """The hyperparameter of this training that `name` stands for; None
-        if none has the name. If several have it (e.g. the learning rates of
-        two phases), it stands for the only one that is tuned.
+    def copied_with(self, values: Mapping[HyperParameter, Any]) -> "Trainer":
+        """A copy of this trainer with hyperparameters set, e.g. for a trial.
+
+        Args:
+            values: The new value of each hyperparameter, by the
+                hyperparameter of this trainer, which stays as it is; its
+                copy in the copied trainer is set.
+        """
+        # copied together, so the copies are those the copied trainer holds
+        copied, hyperparameters = deepcopy((self, list(values)))
+        copied.set_hyperparameter(dict(zip(hyperparameters, values.values())))
+        return copied
+
+    def check_hyperparameters(self, hyperparameters: Iterable[HyperParameter]) -> None:
+        """Check that `hyperparameters` are those of this training or some
+        that these depend on.
 
         Raises:
-            ValueError: If several have the name and not exactly one of them
-                is tuned.
+            ValueError: If one is not.
         """
-        found = [param for param in self.hyperparameters if param.name == name]
-        if len(found) > 1:
-            found = [param for param in found if not param.is_fixed]
-            if len(found) != 1:
+        known: dict[HyperParameter, None] = {}
+        todo = list(self.hyperparameters)
+        while todo:
+            parameter = todo.pop()
+            if parameter not in known:
+                known[parameter] = None
+                todo.extend(parameter.dependencies)
+        for parameter in hyperparameters:
+            if parameter not in known:
+                given = parameter.name if isinstance(parameter, HyperParameter) else parameter
+                names = ", ".join(repr(hp.name) for hp in self.hyperparameters) or "none"
                 raise ValueError(
-                    f"Several hyperparameters are named {name!r}, so it is not clear which one "
-                    "to set. Give them names of their own."
+                    f"{given!r} is not a hyperparameter of this training. Give the hyperparameter "
+                    "itself, e.g. `phase.lr`, not its name; a copy of a trainer has copies of "
+                    f"them. This training has: {names}."
                 )
-        return found[0] if found else None
 
     def set_device(self, device):
         """Set the target device for training: a device, its name (see

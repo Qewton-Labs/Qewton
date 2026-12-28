@@ -258,16 +258,15 @@ class OptimizationPhase:
         self.lr_scheduler_obj = None
         self.backend = None
 
-    def get_hyperparameter(self) -> set[HyperParameter]:
-        """Return the set of HyperParameter instances referenced by this phase.
+    def get_hyperparameter(self) -> list[HyperParameter]:
+        """Return the HyperParameter instances referenced by this phase.
 
         Returns:
-            set[HyperParameter]: Hyperparameters used by this optimization phase.
+            list[HyperParameter]: Hyperparameters used by this optimization
+                phase, each once.
         """
-        hp_set = set(hyperparameters_in(vars(self).values()))
-        if self.lr_scheduler is not None:
-            hp_set.update(self.lr_scheduler.hyper_parameters())
-        return hp_set
+        of_schedule = [] if self.lr_scheduler is None else self.lr_scheduler.hyper_parameters()
+        return hyperparameters_in([*vars(self).values(), of_schedule])
 
     def setup_optimizer(self, trainer):
         """Build the backend optimizer object for this phase and the step

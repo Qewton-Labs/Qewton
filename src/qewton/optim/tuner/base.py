@@ -1,4 +1,3 @@
-from copy import deepcopy
 import os
 import multiprocessing as mp
 import sys
@@ -15,13 +14,17 @@ from qewton.optim.tuner.results.tune_results import TrainResult, TuneResultColle
 
 
 def worker(
-    trainer,
+    trainer: Trainer,
+    hyperparameters: dict[str, HyperParameter],
     device,
     tune_state: TuningState,
     task_queue,
     result_queue,
     stop_event,
 ):
+    """Run the trials of `task_queue` in this process. A trial gives values
+    by the names of `hyperparameters` (`HyperParameterDAG.names`), which came
+    here together with `trainer`, so they are those it holds."""
     while True:
         params = task_queue.get()
         local_trainer: None | Trainer = None  # type: ignore
@@ -30,7 +33,9 @@ def worker(
             break
 
         try:
-            local_trainer: Trainer = deepcopy(trainer)
+            local_trainer = trainer.copied_with(
+                {hyperparameters[name]: value for name, value in params.items()}
+            )
             if isinstance(device, str):
                 local_trainer.set_device(device)
 
@@ -43,7 +48,6 @@ def worker(
                 for cb in local_trainer.callbacks:
                     if isinstance(cb, TuningCallback):
                         cb.set_tune_state(tune_state)
-            local_trainer.set_hyperparameter(params)
             local_trainer.run(show_progress=False)
         except Exception as e:
             if local_trainer is not None:
@@ -197,12 +201,9 @@ class Tuner:
             HyperParameterDAG: A DAG representing the dependencies and structure of
                 tunable hyperparameters.
         """
-        hyperparameter_set = trainer.hyperparameters
-        tunable_parameters = set[HyperParameter]()
-        for hp in hyperparameter_set:
-            if not hp.is_fixed:
-                tunable_parameters.add(hp)
-
+        # those an operation is computed from (``width`` of ``width * 2``) too
+        sources = (source for hp in trainer.hyperparameters for source in hp.sources)
+        tunable_parameters = [hp for hp in sources if not hp.is_fixed]
         if len(tunable_parameters) == 0:
             raise ValueError("Can not tune a problem without tunable parameters.")
 
@@ -221,8 +222,9 @@ class Tuner:
         if not self.use_multiprocessing:
             print("--- Start Tuning (Sequential) ---")
             self.print_update_text(done_counter, len(trial_params))
-            for params in trial_params:
-                local_trainer = deepcopy(self.trainer)
+            for values in trial_params:
+                params = self.hp_dag.named(values)
+                local_trainer = self.trainer.copied_with(values)
                 if self.devices:
                     local_trainer.set_device(self.devices[0])
 
@@ -231,7 +233,6 @@ class Tuner:
                         if isinstance(cb, TuningCallback):
                             cb.set_tune_state(self.tuning_state)
 
-                local_trainer.set_hyperparameter(params)
                 local_trainer.run(show_progress=False)
                 local_trainer.train_state.losses = local_trainer.train_state.detach_data(
                     local_trainer.train_state.losses
@@ -273,6 +274,7 @@ class Tuner:
                     target=worker,
                     args=(
                         self.trainer,
+                        self.hp_dag.names,
                         device,
                         self.tuning_state,
                         self.task_queue,
@@ -288,8 +290,8 @@ class Tuner:
             trial_params = self._get_trial_parameters()
 
             print("--- Start Tuning ---")
-            for params in trial_params:
-                self.task_queue.put(params)
+            for values in trial_params:
+                self.task_queue.put(self.hp_dag.named(values))
 
             self.print_update_text(done_counter, len(trial_params))
             for _ in range(len(trial_params)):
@@ -330,9 +332,10 @@ class Tuner:
         )
         print(f"Working on trials {done_counter} - {upper_limit}")
 
-    def _get_trial_parameters(self) -> list[dict[str, dict[str, Any]]]:
+    def _get_trial_parameters(self) -> list[dict[HyperParameter, Any]]:
         """
-        Abstract method to generate the next set of hyperparameters for trials.
+        Abstract method to generate the next set of hyperparameters for trials,
+        a value per hyperparameter each.
         Args:
             current_trial (int): The current trial number (used for seeding or progress
                 tracking).

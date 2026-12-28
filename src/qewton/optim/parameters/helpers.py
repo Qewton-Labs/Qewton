@@ -1,4 +1,5 @@
 from enum import Enum
+from functools import partial
 
 
 class HyperParameterState(Enum):
@@ -41,9 +42,10 @@ class HyperParameterCondition:
     """A condition that describes when HyperParameters should be active.
 
     Args:
-        func (Callable) : The function obtains a config dictionary of
-            HyperParameter names and current values and returns true
-            if some condition is fulfilled.
+        func (Callable) : The function obtains the values of a trial, a
+            dictionary from HyperParameters to values (None for the current
+            values), and returns true if some condition is fulfilled. The
+            processes of a tuning get it pickled, so it is no lambda there.
         deps (set[HyperParameter]) : All HyperParameters that this condition
             depends on.
     """
@@ -56,31 +58,26 @@ class HyperParameterCondition:
         """Evaluates the condition.
 
         Args:
-            config (dict) : A config dictionary of HyperParameter names
-                and current values
+            config (dict) : The values of a trial by HyperParameter; without
+                the value of one it depends on, the condition does not hold.
         """
         if config is not None:
-            for node in self.deps:
-                if not node.name in config:
-                    return False
+            if any(source not in config for dep in self.deps for source in dep.sources):
+                return False
         return self.func(config)
 
     def __and__(self, other):
         return _HyperParameterConditionCombination(
-            lambda config: self.evaluate(config) and other.evaluate(config),
-            self.deps.union(other.deps),
+            partial(_all_hold, self, other), self.deps.union(other.deps)
         )
 
     def __or__(self, other):
         return _HyperParameterConditionCombination(
-            lambda config: self.evaluate(config) or other.evaluate(config),
-            self.deps.union(other.deps),
+            partial(_any_holds, self, other), self.deps.union(other.deps)
         )
 
     def __invert__(self):
-        return _HyperParameterConditionCombination(
-            lambda config: not self.evaluate(config), deps=self.deps
-        )
+        return _HyperParameterConditionCombination(partial(_holds_not, self), deps=self.deps)
 
     def __bool__(self):
         raise RuntimeError(
@@ -94,3 +91,19 @@ class _HyperParameterConditionCombination(HyperParameterCondition):
 
     def evaluate(self, config) -> bool:
         return self.func(config)
+
+
+# Functions of the module, not lambdas: they can be pickled, and a copied
+# condition holds the copies of its hyperparameters.
+
+
+def _all_hold(first: HyperParameterCondition, second: HyperParameterCondition, config) -> bool:
+    return first.evaluate(config) and second.evaluate(config)
+
+
+def _any_holds(first: HyperParameterCondition, second: HyperParameterCondition, config) -> bool:
+    return first.evaluate(config) or second.evaluate(config)
+
+
+def _holds_not(condition: HyperParameterCondition, config) -> bool:
+    return not condition.evaluate(config)

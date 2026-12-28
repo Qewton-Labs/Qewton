@@ -1,5 +1,6 @@
 from typing import Any
 
+from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.tuner.base import Tuner
 from qewton.optim.tuner.results.tune_results import TuneResultCollector
 from qewton.optim.tuner.tuning_callbacks.state import TuningState
@@ -40,5 +41,5 @@ class GridSearchTuner(Tuner):
                 combinations. The number of trials is reduced accordingly.")
             self.trial_number = len(self.grid_params)
 
-    def _get_trial_parameters(self) -> list[dict[str, dict[str, Any]]]:
+    def _get_trial_parameters(self) -> list[dict[HyperParameter, Any]]:
         return self.grid_params

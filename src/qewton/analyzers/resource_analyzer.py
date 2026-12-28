@@ -472,19 +472,19 @@ class ResourceAnalyzer:
             log_axes: Swept values (or `y`) on a log axis.
             title: The title of the figure."""
         table, names = self._swept()
-        x_name = _name(x) if x is not None else names[0]
-        line_name = _name(lines) if lines is not None else next(
+        x_name = _name(x, names) if x is not None else names[0]
+        line_name = _name(lines, names) if lines is not None else next(
             (n for n in names if n != x_name and table[n].nunique() <= MAX_LINES), None)
         columns = [y] if y is not None else [c for c in SWEEP_COLUMNS if c in table]
         if per is not None:
-            divisor = _name(per)
+            divisor = _name(per, names)
             table = table.assign(**{f"{c} per {divisor}": table[c].astype(float) / table[divisor].astype(float)
                                     for c in columns})
             columns = [f"{c} per {divisor}" for c in columns]
         others = [c for c in table.columns if c not in (x_name, line_name, *SWEEP_COLUMNS) and c not in columns]
         controls = _controls(table, others) + ([OverlayAxis(line_name)] if line_name is not None else [])
         plot = TableLine(table, x=x_name, y=columns[0] if len(columns) == 1 else Selector(columns),
-                         log_columns=[_name(a) for a in log_axes], controls=controls, title=title)
+                         log_columns=[_name(a, names) for a in log_axes], controls=controls, title=title)
         return Figure(plot)
 
     def sweep_heatmap(self, x: HyperParameter | str, y: HyperParameter | str, color: str | None = None,
@@ -502,13 +502,13 @@ class ResourceAnalyzer:
             log_axes: Swept values on a log axis (their rectangles in log
                 space).
             title: The title of the figure."""
-        table, _ = self._swept()
-        x_name, y_name = _name(x), _name(y)
+        table, names = self._swept()
+        x_name, y_name = _name(x, names), _name(y, names)
         others = [c for c in table.columns if c not in (x_name, y_name, *SWEEP_COLUMNS)]
         columns = [color] if color is not None else [c for c in SWEEP_COLUMNS if c in table]
         plot = TableHeatMap(table, x=x_name, y=y_name, color=columns[0] if len(columns) == 1 else Selector(columns),
                             bins_x=table[x_name].nunique(), bins_y=table[y_name].nunique(),
-                            log_columns=[_name(a) for a in log_axes], controls=_controls(table, others), title=title)
+                            log_columns=[_name(a, names) for a in log_axes], controls=_controls(table, others), title=title)
         return Figure(plot)
 
     def _swept(self) -> tuple[pd.DataFrame, list[str]]:
@@ -833,9 +833,19 @@ def _accepts(value: Any) -> Callable[[Any], bool]:
     return lambda v: v == value
 
 
-def _name(key: HyperParameter | str) -> str:
-    """The column of a swept hyperparameter, given by itself or its name."""
-    return key.name if isinstance(key, HyperParameter) else key
+def _name(key: HyperParameter | str, names: Collection[str]) -> str:
+    """The column of a swept hyperparameter among the swept `names`, given
+    by itself or its name.
+
+    Raises:
+        ValueError: If several swept ones have its name: the report knows
+            them by the names of the columns only.
+    """
+    if not isinstance(key, HyperParameter):
+        return key
+    if f"{key.name}_2" in names:
+        raise ValueError(f"Several swept hyperparameters are named {key.name!r}; give the column, one of {list(names)}.")
+    return key.name
 
 
 def _controls(table: pd.DataFrame, keys: list[str]) -> list[ControlAxis]:

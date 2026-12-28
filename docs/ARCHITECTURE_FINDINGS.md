@@ -7,8 +7,8 @@ state the expected behaviour, one per finding as far as a test makes sense, as s
 xfails. The rules R1–R7 are in [ARCHITECTURE.md](ARCHITECTURE.md), section 5; the
 concepts named under "Fix" are proposals (section 8 there).
 
-Fixed and removed from the tables: F2 (a name stands for the only tuned hyperparameter
-that has it, or is refused; addresses are still to come), F3, F8, F10, F17, F23.
+Fixed and removed from the tables: F2 (hyperparameters are set by identity instead of by
+name), F3, F8, F10, F17, F23.
 
 ---
 

@@ -1,15 +1,18 @@
 """Trainer that trains models defined as graphs."""
 
 import warnings
+from collections.abc import Mapping
+from typing import Any
 
 from qewton.backends.optim import Compilation
+from qewton.optim.names import unique_names
 from qewton.optim.trainer.base_trainer import Trainer
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallback
 from qewton.optim.trainer.callbacks.training_callbacks import GraphEvalCallback
 from qewton.optim.trainer.training_controllers import OptimizationPhase
 from qewton.optim.trainer.training_step import GraphTrainingStep
-from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.optim.parameters.hyperparameter_base import HyperParameter, hyperparameters_in
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs import Graph
 from qewton.graphs.node_set import NodeSet
@@ -261,13 +264,8 @@ class GraphBasedTrainer(Trainer):
         for constraint in [*self.training_objectives, *in_graphs]:
             if not any(constraint is c for c in ordered):
                 ordered.append(constraint)
-        taken: set[str] = set()
-        for constraint in ordered:
-            name, index = constraint.name, 2
-            while name in taken:
-                name, index = f"{constraint.name}_{index}", index + 1
+        for constraint, name in zip(ordered, unique_names(c.name for c in ordered)):
             constraint.name = name
-            taken.add(name)
 
     def _find_training_graphs(self, constraints: list[Constraint]) -> set[Graph]:
         found_constraints = set()
@@ -305,37 +303,26 @@ class GraphBasedTrainer(Trainer):
             ), f"Constraint {c} is not part of the training or validation constraints \
                   of this trainer."
 
-    def collect_graph_hyperparameters(self) -> set[HyperParameter]:
+    def collect_graph_hyperparameters(self) -> list[HyperParameter]:
         """Collect the hyperparameters of all nodes.
 
         Returns:
-            set of HyperParameter: The hyperparameters of all nodes of all
-                graphs.
+            list of HyperParameter: The hyperparameters of all nodes of all
+                graphs, each once, in the order the nodes were created in.
         """
-        hyperparameter_set = set[HyperParameter]()
-        for node in self.all_nodes:
-            node_params = node.hyperparameters
-            for hp in node_params:
-                hyperparameter_set.add(hp)
-        return hyperparameter_set
+        return hyperparameters_in(node.hyperparameters for node in self.all_nodes)
 
-    def set_hyperparameter(self, param_dict: dict) -> None:
-        """Update hyperparameter values from a dictionary; a node whose
-        hyperparameters change is built again at its next setup.
+    def set_hyperparameter(self, values: Mapping[HyperParameter, Any]) -> None:
+        """Set hyperparameters of this training (see
+        :meth:`Trainer.set_hyperparameter`); a node with one of them, or
+        with one computed from them, is built again at its next setup.
 
         Args:
-            param_dict (dict[str, Any]): Mapping of hyperparameter names to new
-                values.
-
-        Raises:
-            ValueError: If a name does not tell which hyperparameter is
-                meant (see :meth:`hyperparameter_named`).
+            values: The new value of each hyperparameter.
         """
-        super().set_hyperparameter(param_dict)
-        # by id, since == builds a condition
-        given = {id(self.hyperparameter_named(name)) for name in param_dict}
+        super().set_hyperparameter(values)
         for node in _nodes_inside(self.all_nodes):
-            changed = any(id(hp) in given for hp in node.hyperparameters)
+            changed = any(source in values for hp in node.hyperparameters for source in hp.sources)
             if changed and node.state != NodeState.FIXED:
                 node.set_state(NodeState.UNINITIALIZED)
 

@@ -7,6 +7,22 @@ Losses are recorded and looked up in the trainer state by name. The
 creation. When losses are recorded, two different owners with the same name
 raise a `ValueError` instead of silently overwriting each other.
 
+## Hyperparameters are told apart by identity
+Default names repeat ("Learning Rate" of every phase), so a name does not
+say which hyperparameter is meant. `set_hyperparameter`, the samples of a
+tuning and the conditions of `active_when` therefore take the
+hyperparameter itself; what is none of the training raises.
+
+- A copy of a trainer holds copies of its hyperparameters.
+  `Trainer.copied_with` copies both together and sets those of the copy.
+- Results, Optuna and the queue to the processes of a tuning need text:
+  `HyperParameterDAG.names` gives every tuned hyperparameter a name of its
+  own (the second one gets `_2`, as constraints do). The processes get
+  this table together with the trainer, so its hyperparameters are those
+  the trainer holds there.
+- The names stay the same from run to run, since the hyperparameters have
+  an order: that of the nodes, then of the phases.
+
 ## The trainer gives the backend the losses as a function of the parameters
 An `OptimizationPhase` builds the backend's optimizer from the parameter
 values (`trainable_parameters.values()`) and gives the backend's step the

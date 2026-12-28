@@ -16,7 +16,8 @@ class TrainResult:
     A class to store the results of a training process.
 
     Attributes:
-        params (dict): The parameters used for training.
+        params (dict): The values of the hyperparameters used for training, by
+            their names (`HyperParameterDAG.names`).
         score (float): The score achieved with these parameters.
     """
 
@@ -63,7 +64,7 @@ class TuneResultCollector:
             tuning_objectives (list): The list of tuning objectives.
         """
         self.hp_dag = hp_dag
-        self.param_names = [hp.name for hp in hp_dag.sorted_nodes]
+        self.param_names = list(hp_dag.names)
         self.tuning_objectives = tuning_objectives
         self.objective_names = [con.name for con in tuning_objectives]
 

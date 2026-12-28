@@ -39,8 +39,8 @@ from qewton.analyzers import PeakMemory, ResourceAnalyzer, Timing, analyze, swee
 report = analyze(lambda: graph.run(compiled=True), [Timing(), PeakMemory()], label="fno")
 report = sweep(lambda v: make_step(v["batch_size"]), {"batch_size": [256, 1024, 4096]},
                [Timing(), PeakMemory()])
-report = sweep_training(trainer, {loader_batch: [256, 1024], "hidden_neurons": [64, 256]})
-ResourceAnalyzer([report]).sweep_plot(x=loader_batch, lines="hidden_neurons")
+report = sweep_training(trainer, {batch_size: [256, 1024], model.hidden_neurons: [64, 256]})
+ResourceAnalyzer([report]).sweep_plot(x=batch_size, lines=model.hidden_neurons)
 ```
 
 - `analyze(f, measurements, warmup=1, units=100, label, accuracy)` calls
@@ -49,8 +49,8 @@ ResourceAnalyzer([report]).sweep_plot(x=loader_batch, lines="hidden_neurons")
 - `sweep(f_of_values, grid, measurements, ...)`: a group per combination
   of `grid`, each measured as `analyze` does; `f_of_values(values)`
   builds its function.
-- `sweep_training(trainer, grid)`: `grid` maps hyperparameters (objects
-  or names, as for tuning) to values; each combination trains a copy of
+- `sweep_training(trainer, grid)`: `grid` maps the hyperparameters of the
+  trainer to values; each combination trains a copy of
   the trainer with its measuring callbacks.
 - A combination that runs out of device memory is noted
   (`out_of_memory`), the sweep goes on.

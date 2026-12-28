@@ -1,40 +1,47 @@
-from collections import defaultdict, deque
+from collections.abc import Iterable
 from typing import Any
 from itertools import product
 import warnings
 import random
 import math
 
-from qewton.optim.parameters.hyperparameter_base import (
-    HyperParameter,
-    HyperParameterOperation,
-)
+from qewton.optim.names import unique_names
+from qewton.optim.parameters.hyperparameter_base import HyperParameter, hyperparameters_in
 
 
 class HyperParameterDAG:
-    """A directed acyclic graph (DAG) representing HyperParameter dependencies."""
+    """A directed acyclic graph (DAG) representing HyperParameter dependencies.
 
-    def __init__(self, hyperparameters: set[HyperParameter]):
-        name_list = []
-        for hp in hyperparameters:
-            if hp.name in name_list:
-                raise ValueError(
-                    f"Found at least two HyperParameters with the name '{hp.name}'. "
-                    "Can not uniquely carry out the tuning process."
-                )
-            name_list.append(hp.name)
+    Args:
+        hyperparameters (Iterable[HyperParameter]): The hyperparameters; those
+            they depend on (`active_when`) are added.
 
+    Attributes:
+        sorted_nodes (list[HyperParameter]): The hyperparameters, each after
+            those it depends on, else in the given order.
+        names (dict[str, HyperParameter]): The hyperparameters by a name of
+            their own, in the order of `sorted_nodes`: their name, with an
+            index if several have it (``"Learning Rate"``,
+            ``"Learning Rate_2"``). Results show them under it, and it tells
+            them apart in another process, where they are copies.
+    """
+
+    def __init__(self, hyperparameters: Iterable[HyperParameter]):
         self.graph = self.build_graph(hyperparameters)
         self.sort()
+        self.names = dict(
+            zip(unique_names(hp.name for hp in self.sorted_nodes), self.sorted_nodes)
+        )
 
-    def build_graph(self, hyperparameters: set[HyperParameter]):
-        graph = defaultdict(set)
-        for hp in hyperparameters:
-            for dep in hp.dependencies:
+    def build_graph(
+        self, hyperparameters: Iterable[HyperParameter]
+    ) -> dict[HyperParameter, set[HyperParameter]]:
+        """The hyperparameters depending on each one."""
+        graph: dict[HyperParameter, set[HyperParameter]] = {hp: set() for hp in hyperparameters}
+        for hp in list(graph):
+            for dep in hyperparameters_in(d.sources for d in hp.dependencies):
                 # Edge from parameter to parameters that depend on it
-                graph[dep].add(hp)
-            if hp not in graph:
-                graph[hp] = set()
+                graph.setdefault(dep, set()).add(hp)
         return graph
 
     def sort(self):
@@ -43,33 +50,30 @@ class HyperParameterDAG:
             for dep in deps:
                 in_degree[dep] += 1
 
-        queue = deque(node for node, deg in in_degree.items() if deg == 0)
         self.sorted_nodes: list[HyperParameter] = []
-
-        while queue:
-            node = queue.popleft()
+        while ready := [node for node, degree in in_degree.items() if degree == 0]:
+            node = ready[0]
+            del in_degree[node]
             self.sorted_nodes.append(node)
             for dep in self.graph[node]:
                 in_degree[dep] -= 1
-                if in_degree[dep] == 0:
-                    queue.append(dep)
 
-        # If two nodes depend on each other, they can never be added to the
-        # queue, hence we can compare the length to check for cycles:
-        if len(self.sorted_nodes) != len(self.graph):
+        # Nodes that depend on each other are never ready:
+        if in_degree:
             raise ValueError("Cycle detected in hyperparameter dependencies!")
 
-    def create_random_samples(self, n_samples: int) -> list[dict[str, Any]]:
+    def named(self, values: dict[HyperParameter, Any]) -> dict[str, Any]:
+        """The `values` of a trial by the names of the hyperparameters
+        (`names`)."""
+        return {name: values[hp] for name, hp in self.names.items() if hp in values}
+
+    def create_random_samples(self, n_samples: int) -> list[dict[HyperParameter, Any]]:
         random_samples = []
         for _ in range(n_samples):
             random_sample = {}
             for node in self.sorted_nodes:
                 if node.is_active(random_sample):
-                    if isinstance(node, HyperParameterOperation):
-                        value = node.sample_from_config(random_sample)
-                    else:
-                        value = node.sample_parameter_random()
-                    random_sample[node.name] = value
+                    random_sample[node] = node.sample_parameter_random()
             random_samples.append(random_sample)
         return random_samples
 
@@ -83,11 +87,8 @@ class HyperParameterDAG:
             combo.append(grid[r])
         return tuple(reversed(combo))
 
-    def create_grid_samples(self, n_samples: int) -> list[dict[str, Any]]:
-        hp_grids = []
-        for hp in self.sorted_nodes:
-            if not isinstance(hp, HyperParameterOperation):
-                hp_grids.append(hp.tuning_grid)
+    def create_grid_samples(self, n_samples: int) -> list[dict[HyperParameter, Any]]:
+        hp_grids = [hp.tuning_grid for hp in self.sorted_nodes]
 
         total_size = math.prod(len(g) for g in hp_grids) if hp_grids else 0
 
@@ -111,15 +112,8 @@ class HyperParameterDAG:
         grid_samples = []
         for current_params in total_param_grid:
             config = {}
-            param_idx = 0  # separate counter, aligned with hp_grids/current_params
-            for hp in self.sorted_nodes:
+            for hp, value in zip(self.sorted_nodes, current_params):
                 if hp.is_active(config):
-                    if isinstance(hp, HyperParameterOperation):
-                        value = hp.sample_from_config(config)
-                    else:
-                        value = current_params[param_idx]
-                    config[hp.name] = value
-                if not isinstance(hp, HyperParameterOperation):
-                    param_idx += 1
+                    config[hp] = value
             grid_samples.append(config)
         return grid_samples
