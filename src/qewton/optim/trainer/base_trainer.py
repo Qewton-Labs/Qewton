@@ -218,15 +218,40 @@ class Trainer:
             self.train_state.stop_training_timer("Training finished")
 
     def set_hyperparameter(self, param_dict: dict[str, Any]):
-        """Update hyperparameter values from a dictionary.
+        """Update hyperparameter values from a dictionary (see
+        :meth:`hyperparameter_named` for names that several have).
 
         Args:
             param_dict (dict[str, Any]): Mapping of hyperparameter names
                 to new values.
+
+        Raises:
+            ValueError: If a name does not tell which hyperparameter is
+                meant.
         """
-        for param in self.hyperparameters:
-            if param.name in param_dict:
-                param.set_value(param_dict[param.name])
+        named = {name: self.hyperparameter_named(name) for name in param_dict}
+        for name, param in named.items():
+            if param is not None:
+                param.set_value(param_dict[name])
+
+    def hyperparameter_named(self, name: str) -> HyperParameter | None:
+        """The hyperparameter of this training that `name` stands for; None
+        if none has the name. If several have it (e.g. the learning rates of
+        two phases), it stands for the only one that is tuned.
+
+        Raises:
+            ValueError: If several have the name and not exactly one of them
+                is tuned.
+        """
+        found = [param for param in self.hyperparameters if param.name == name]
+        if len(found) > 1:
+            found = [param for param in found if not param.is_fixed]
+            if len(found) != 1:
+                raise ValueError(
+                    f"Several hyperparameters are named {name!r}, so it is not clear which one "
+                    "to set. Give them names of their own."
+                )
+        return found[0] if found else None
 
     def set_device(self, device):
         """Set the target device for training: a device, its name (see

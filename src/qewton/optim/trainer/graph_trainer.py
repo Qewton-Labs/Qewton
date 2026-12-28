@@ -325,10 +325,16 @@ class GraphBasedTrainer(Trainer):
         Args:
             param_dict (dict[str, Any]): Mapping of hyperparameter names to new
                 values.
+
+        Raises:
+            ValueError: If a name does not tell which hyperparameter is
+                meant (see :meth:`hyperparameter_named`).
         """
         super().set_hyperparameter(param_dict)
+        # by id, since == builds a condition
+        given = {id(self.hyperparameter_named(name)) for name in param_dict}
         for node in _nodes_inside(self.all_nodes):
-            changed = any(hp.name in param_dict for hp in node.hyperparameters)
+            changed = any(id(hp) in given for hp in node.hyperparameters)
             if changed and node.state != NodeState.FIXED:
                 node.set_state(NodeState.UNINITIALIZED)
 

@@ -150,17 +150,6 @@ def test_only_training_objectives_are_optimized():
     assert float(weight.trainable_parameters.values()[0]) == pytest.approx(1.0, abs=1e-3)
 
 
-@defect("F2", "hyperparameters are addressed by name")
-def test_a_trial_sets_only_the_tuned_hyperparameter():
-    loader = DataLoader(data_set((torch.rand(8, 1), X), (torch.rand(8, 1), U)), 4)
-    graph, constraint = fit_graph(loader, network(X, U))
-    adam = OptimizationPhase(Adam(), ContinuousHyperparameter((1e-4, 1e-2), 1e-3), 1)
-    lbfgs = OptimizationPhase(LBFGS(), 1.0, 1)
-    trainer = GraphBasedTrainer([adam, lbfgs], [graph], [constraint])
-    trainer.set_hyperparameter({adam.lr.name: 5e-3})
-    assert (adam.lr.value, lbfgs.lr.value) == (5e-3, 1.0)
-
-
 @defect("F3", "the results table looks a constraint up among names")
 def test_tuning_results_list_the_validation_loss(capsys):
     target = torch.cat(
