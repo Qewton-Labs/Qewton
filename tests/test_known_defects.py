@@ -260,23 +260,6 @@ def test_a_derivative_at_every_point_through_coupled_points():
     assert torch.allclose(graph.value_of(gradient.output_ports[0]).ravel(), expected)
 
 
-@defect("F10", "the order of a run without a phase shares its memory with the splits")
-def test_runs_without_a_phase_keep_the_splits():
-    loader = DataLoader(
-        data_set((torch.arange(20.0)[:, None], X)),
-        5,
-        splitting_ratio=(0.5, 0.5, 0.0),
-        shuffle_seed=0,
-    )
-    validation = set(loader._permutation_splits[VALIDATION].tolist())
-    graph = Graph()
-    graph.add_node(loader)
-    graph.setup()
-    for _ in range(5):
-        graph.run()
-    assert set(loader._permutation_splits[VALIDATION].tolist()) == validation
-
-
 @defect("F12", "the points of a run are kept in the geometry of the sampler")
 def test_the_points_of_a_graph_belong_to_its_values():
     sampler, graphs = RandomUniformSampler(Interval(X, 0.0, 1.0), 4), []

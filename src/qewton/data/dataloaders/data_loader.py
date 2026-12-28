@@ -127,6 +127,7 @@ class DataLoader(DataNode[TensorType]):
         self._rng = np.random.default_rng(self._order_seed)
         self._phase_rngs: dict[EvaluationPhase, np.random.Generator] = {}
         self.permutation = []
+        self.unsplit_permutation = []
         self.test_permutation = []
         self._permutation_splits = {}
         self._phase_data_sets = {}
@@ -200,6 +201,7 @@ class DataLoader(DataNode[TensorType]):
             self.permutation = np.arange(len(self.data_set))
             if self.test_data_set is not None:
                 self.test_permutation = np.arange(len(self.test_data_set))
+        self.unsplit_permutation = self.permutation.copy()
 
     def _setup_iteration(self):
         """Draws the order of the samples and splits it for the evaluation
@@ -212,8 +214,9 @@ class DataLoader(DataNode[TensorType]):
 
     def _split_permutation(self):
         """Splits the order of the samples for the evaluation phases. The
-        splits are views of `permutation`: reshuffling one changes the order
-        of all samples too."""
+        splits are views of `permutation`; the order of `ALWAYS`, which
+        holds the samples of all splits, is one of its own, since
+        reshuffling it would move samples between them."""
         n_samples = len(self.permutation)
         r_train, r_val, _ = self.splitting_ratio
 
@@ -231,7 +234,7 @@ class DataLoader(DataNode[TensorType]):
             EvaluationPhase.TRAIN: self.permutation[0:train_end],
             EvaluationPhase.VALIDATION: self.permutation[train_end:val_end],
             EvaluationPhase.TEST: test_indices,
-            EvaluationPhase.ALWAYS: self.permutation[0:n_samples],
+            EvaluationPhase.ALWAYS: self.unsplit_permutation,
         }
         self._phase_data_sets = {
             EvaluationPhase.TRAIN: self.data_set,
@@ -494,6 +497,8 @@ class DataLoader(DataNode[TensorType]):
             for phase, state in json.loads(self._phase_rngs)
         }
         self._permutation_splits = {}
+        # files saved before `ALWAYS` had an order of its own
+        self.__dict__.setdefault("unsplit_permutation", np.array(self.permutation))
         # a loader that was set up has an order (an array; else an empty list)
         if len(self.permutation) > 0:
             self._split_permutation()

@@ -207,10 +207,32 @@ class TestDataLoaderPhaseBatchSizes:
             )
 
 
+def test_batches_of_all_samples_leave_the_splits_as_they_are():
+    """Passes without a phase (`ALWAYS`) reshuffle all samples, but move
+    none between training and validation."""
+    X = Variable("x", 1)
+    config = DataConfiguration(BatchAxes(AxesDim(20)), FeatureAxes(X))
+    loader = DataLoader(
+        ArrayLikeDataSet(torch.arange(20.0)[:, None], config),
+        batch_size=5,
+        splitting_ratio=(0.5, 0.5, 0.0),
+        shuffle_seed=0,
+    )
+
+    def samples(phase: EvaluationPhase, batches: int) -> set[float]:
+        loader.set_mode(phase)
+        return {value for _ in range(batches) for value in loader.forward().ravel().tolist()}
+
+    training, validation = (samples(p, 2) for p in (EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION))
+    for _ in range(3):
+        assert samples(EvaluationPhase.ALWAYS, 4) == set(range(20))
+    assert samples(EvaluationPhase.TRAIN, 2) == training
+    assert samples(EvaluationPhase.VALIDATION, 2) == validation
+
+
 def test_a_loaded_data_loader_shuffles_on_where_the_saved_one_stopped(tmp_path):
     """The order and the reshuffles of each phase go on as in the saved
-    loader, and the splits stay parts of one order: a reshuffle of the
-    training split changes the order of all samples too."""
+    loader; `ALWAYS`, reshuffled as well, has an order of its own."""
     from qewton.config.saving.callables import load, save
 
     X = Variable("x", 1)
@@ -226,6 +248,10 @@ def test_a_loaded_data_loader_shuffles_on_where_the_saved_one_stopped(tmp_path):
     # a reshuffle (after 6 samples), and the next batch started ahead
     for _ in range(3):
         loader.forward()
+    loader.set_mode(EvaluationPhase.ALWAYS)
+    for _ in range(5):
+        loader.forward()
+    loader.set_mode(EvaluationPhase.TRAIN)
     save(loader, tmp_path / "loader")
     loaded = load(tmp_path / "loader")
     # the mode is set by each run, not saved (config V3)
