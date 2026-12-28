@@ -99,7 +99,7 @@ class Tuner:
         track_tune_state: bool | TuningState = True,
         tuning_callbacks: list[TuningCallback] | None = None,
         save_path: str = "tuner",
-        result_collector: TuneResultCollector = TuneResultCollector(),
+        result_collector: TuneResultCollector | None = None,
         use_multiprocessing: bool = True,
     ) -> None:
         """
@@ -114,6 +114,8 @@ class Tuner:
                 on each device. Defaults to 1.
             save_path (str, optional): The base directory to save tuning results.
                 Defaults to "tuner_results".
+            result_collector (TuneResultCollector | None, optional): Writes the
+                table of this tuning; one per tuner. None (default) makes one.
         """
         self.tuning_state = None
         if isinstance(track_tune_state, TuningState):
@@ -159,7 +161,7 @@ class Tuner:
 
         # Build saving path
         save_path = self.build_save_path(save_path, self.trainer)
-        self.result_collector = result_collector
+        self.result_collector = TuneResultCollector() if result_collector is None else result_collector
         self.result_collector.save_path = save_path
         self.result_collector.add_callback_info(trainer.train_state)
         self.result_collector.set_hp_and_conditions(

@@ -20,7 +20,7 @@ class GridSearchTuner(Tuner):
         track_tune_state: bool | TuningState = True,
         tuning_callbacks: list[TuningCallback] | None = None,
         save_path: str = "tuner",
-        result_collector: TuneResultCollector = TuneResultCollector(),
+        result_collector: TuneResultCollector | None = None,
         use_multiprocessing: bool = True,
     ) -> None:
         super().__init__(
