@@ -28,7 +28,7 @@ from qewton.graphs.node_properties import DEFAULT_PROPERTIES, NodeProperty
 from qewton.config.variables import Variable
 from qewton.backends import Backend, TensorType
 from qewton.backends.profile import Component
-from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.optim.parameters.hyperparameter_base import HyperParameter, hyperparameters_in
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.trainable_parameters import (
     _TrainableParameterBase,
@@ -672,7 +672,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
     def hyperparameters(self) -> list[HyperParameter]:
         # Scans all instance attributes; subclasses may override this with
         # an explicit list.
-        return [v for v in vars(self).values() if isinstance(v, HyperParameter)]
+        return hyperparameters_in(vars(self).values())
 
     @property
     def open_hyperparameters(self) -> list[HyperParameter]:

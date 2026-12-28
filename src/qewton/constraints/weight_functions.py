@@ -1,6 +1,6 @@
 import math
 
-from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.optim.parameters.hyperparameter_base import HyperParameter, hyperparameters_in
 
 
 class ConstraintWeightFunction:
@@ -28,7 +28,7 @@ class ConstraintWeightFunction:
         Returns:
             A list of hyperparameters for this weight function.
         """
-        return [v for v in vars(self).values() if isinstance(v, HyperParameter)]
+        return hyperparameters_in(vars(self).values())
 
 
 class LinearRampWeight(ConstraintWeightFunction):

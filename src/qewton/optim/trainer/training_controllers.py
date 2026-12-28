@@ -10,7 +10,7 @@ from qewton.backends.parallel import agreed
 from qewton.backends.profile import Component, Scope
 from qewton.constraints.base import ConstraintObjective
 from qewton.optim.base import EvaluationPhase
-from qewton.optim.parameters.hyperparameter_base import HyperParameter
+from qewton.optim.parameters.hyperparameter_base import HyperParameter, hyperparameters_in
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
 from qewton.optim.trainer.optimizers.optimizers import Optimizer
 from qewton.optim.trainer.optimizers.schedulers import LR_Scheduler
@@ -264,26 +264,10 @@ class OptimizationPhase:
         Returns:
             set[HyperParameter]: Hyperparameters used by this optimization phase.
         """
-        hp_set = set[HyperParameter]()
-        self._scan_for_hyperparameter(vars(self).values(), hp_set)
+        hp_set = set(hyperparameters_in(vars(self).values()))
         if self.lr_scheduler is not None:
             hp_set.update(self.lr_scheduler.hyper_parameters())
         return hp_set
-
-    def _scan_for_hyperparameter(self, value_collection, hp_set: set[HyperParameter]):
-        """Recursively scan a collection for HyperParameter instances.
-
-        Args:
-            value_collection: Iterable of values to inspect.
-            hp_set (set[HyperParameter]): Set to populate with discovered params.
-        """
-        for value in value_collection:
-            if isinstance(value, HyperParameter):
-                hp_set.add(value)
-            elif isinstance(value, (list, tuple, set)):
-                self._scan_for_hyperparameter(value, hp_set)
-            elif isinstance(value, dict):
-                self._scan_for_hyperparameter(value.values(), hp_set)
 
     def setup_optimizer(self, trainer):
         """Build the backend optimizer object for this phase and the step

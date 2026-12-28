@@ -1,8 +1,23 @@
 from __future__ import annotations
 import operator
+from collections.abc import Iterable
 
 from qewton.optim.parameters.helpers import HyperParameterState, HyperParameterCondition
 from qewton.config.saving.saving import Serializable
+
+
+def hyperparameters_in(values: Iterable) -> list[HyperParameter]:
+    """The hyperparameters among `values` and in the lists, tuples, sets and
+    dictionaries among them, at any depth; each once, in their order."""
+    found: dict[int, HyperParameter] = {}  # by id, since == builds a condition
+    for value in values:
+        if isinstance(value, HyperParameter):
+            found.setdefault(id(value), value)
+        elif isinstance(value, (list, tuple, set, dict)):
+            inner = value.values() if isinstance(value, dict) else value
+            for parameter in hyperparameters_in(inner):
+                found.setdefault(id(parameter), parameter)
+    return list(found.values())
 
 
 class HyperParameter(Serializable):

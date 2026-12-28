@@ -159,6 +159,16 @@ class TestGraphs(unittest.TestCase):
         self.assertEqual(len(hps), 1)
         self.assertEqual(hps[0], node.hp)
 
+    def test_hyperparameters_in_lists_tuples_and_dictionaries(self):
+        first, second, third = (
+            HyperParameter.from_value(value, f"size_{value}") for value in (1, 2, 3)
+        )
+        node = MockNode()
+        node.sizes = [first, (second, 5)]
+        node.options = {"size": third, "again": first}
+        found = node.hyperparameters
+        self.assertEqual([id(hp) for hp in found], [id(hp) for hp in (first, second, third)])
+
     def test_trainable_parameters_property(self):
         # By default, state is FIXED, so _trainable_parameters should be empty
         self.node.set_state(NodeState.FIXED)

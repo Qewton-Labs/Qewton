@@ -486,22 +486,6 @@ def test_equal_geometries_match():
     assert merged(GeometryAxes(first), GeometryAxes(second))
 
 
-@defect("F17", "only attributes that are hyperparameters themselves are found")
-def test_hyperparameters_in_a_list_are_found():
-    class Layers(Node):
-        def __init__(self) -> None:
-            self.sizes = [
-                DiscreteHyperparameter((8, 64), 8, name=name)
-                for name in ("first", "second")
-            ]
-            super().__init__()
-
-        def forward(self) -> None:
-            pass
-
-    assert [hp.name for hp in Layers().hyperparameters] == ["first", "second"]
-
-
 # endregion
 # region: Structure
 

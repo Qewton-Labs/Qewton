@@ -30,7 +30,6 @@ concepts named under "Fix" are proposals (section 8 there).
 | **F14** | Two loaders that shuffle independently can be compared sample by sample. The MSE of a data set with itself is then 16.5 instead of 0. | `BatchAxes` have no content to compare. | Instances. |
 | **F15** | Element types get lost. The loader drops the type its data set declares; complex values pass an element-wise node into a `Float32` port, whose configuration then says `Float32`; one configuration object on two ports holds the type of the last. | `data_loader.py:173`; types are merged per edge, not as groups like axes; `nodes.py:487` writes into the declared object. | Pass it on; an element type that several annotations share; one configuration per port. |
 | **F16** | Geometries: one without a Variable counts as a placeholder, so 4 edges match 4 vertices. Two equal grids built twice do not match, and the error does not say why ("GeometryAxes([8]) and GeometryAxes([8]) can not be one axes"). | `axes.py:249`; geometries are compared as objects, Variables by content. | Placeholder by type; compare content when objects differ; name both geometries in the error. |
-| **F17** | Hyperparameters in a list attribute of a node are not found, so they are neither tuned nor inferred. | `nodes.py:675` scans attributes only. | Look into lists and tuples, or raise. |
 
 ## C. Promises and structure
 
