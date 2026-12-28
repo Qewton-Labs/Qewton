@@ -20,8 +20,8 @@ returns batch i, gathers batch i+1 and starts it on its way with
 `backend.transfer.start` (backends DECISIONS), before waiting for batch i
 itself. The started batch is used if the next run asks for the same data
 set and indices, else dropped; after the last batch of a split the split
-is reshuffled at once, so the next indices are known. The order of a split
-is placed where its data gather fastest (`DataSet.placed_indices`) once
+starts again (training reshuffled) at once, so the next indices are known.
+The order of a split is placed where its data gather fastest (`DataSet.placed_indices`) once
 per order, so a batch is a slice of it and no indices are copied per
 batch. Indexing GPU data with NumPy indices synchronized host and device
 on every batch. No worker processes: they pay off only for per-sample work
@@ -31,6 +31,13 @@ The order of each epoch is drawn with NumPy on the host. Drawing it on the
 device was tried: in TF every fresh value on a GPU waits for the device's
 queue, so it gained nothing there and would change the order's semantics
 per backend.
+
+## Only training is reshuffled
+The samples are shuffled once before they are split, and the training
+split again for every epoch. Validation and test keep their batches, so
+two validations differ by the model only. `PREDICT`, the phase of a run
+that names none, provides all samples in the order of the data set: value
+i belongs to sample i.
 
 ## A smaller last batch is kept in validation
 A phase has at most two batch shapes, so a compiling backend compiles once

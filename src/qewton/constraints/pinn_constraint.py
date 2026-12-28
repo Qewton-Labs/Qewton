@@ -1,6 +1,7 @@
 """Physics-informed constraint defined by a residual function."""
 
 import inspect
+from collections.abc import Collection
 
 from qewton.algorithms.building_blocks.norms import MSN
 
@@ -17,7 +18,7 @@ from qewton.graphs.control_nodes.graph_node import GraphNode, FromFunctionNode
 
 from qewton.backends import Backend, TensorType
 from qewton.constraints.base import ConstraintObjective
-from qewton.optim.base import EvaluationPhase
+from qewton.optim.base import ALWAYS, EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.graphs.nodes import Node
 
@@ -70,8 +71,8 @@ class PINNConstraint(Constraint, GraphNode):
             derivatives (e.g. a Dirichlet condition) is passed as a
             ``FunctionWrappingNode`` instead. Ignored if `residual` is a node.
         objective: Whether the constraint is minimized or maximized.
-        evaluated_in_mode: The evaluation phase in which the constraint is
-            evaluated.
+        evaluated_in_mode: The evaluation phase, or phases, in which the
+            constraint is evaluated.
         backend: The backend used for computations.
 
     Raises:
@@ -93,7 +94,7 @@ class PINNConstraint(Constraint, GraphNode):
         activation_condition: ConstraintWeightFunction | None = None,
         track_residual: bool = True,
         objective: ConstraintObjective = ConstraintObjective.MINIMIZE,
-        evaluated_in_mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        evaluated_in_mode: EvaluationPhase | Collection[EvaluationPhase] = ALWAYS,
         backend: type[Backend[TensorType]] | None = None,
     ):
         backend = backend_or_in_use(backend)

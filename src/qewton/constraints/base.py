@@ -1,8 +1,9 @@
+from collections.abc import Collection
 from enum import Enum
 
 from qewton.backends import TensorType, Backend
 
-from qewton.optim.base import EvaluationPhase
+from qewton.optim.base import ALWAYS, EvaluationPhase, phases_of
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.backends.profile import Component
 from qewton.graphs.nodes import Node, OutputPort
@@ -36,8 +37,11 @@ class Constraint(Node):
             always active.
         objective (ConstraintObjective, optional): Wether to minimize of maximize
             this constraint. Defaults to ConstraintObjective.MINIMIZE.
-        evaluated_in_mode (EvaluationPhase, optional): When this constraint should
-            be evaluated. Defaults to EvaluationPhase.ALWAYS.
+        evaluated_in_mode (EvaluationPhase | Collection[EvaluationPhase], optional):
+            The phase, or phases, a trainer evaluates this constraint in,
+            e.g. ``{TRAIN, VALIDATION}``. Defaults to `ALWAYS`: every phase
+            there is data for. Held as a tuple of phases; without any, only
+            runs by the user evaluate it.
         name (str, optional): A name for this constraint. Defaults to "Constraint".
         backend (type[Backend[TensorType]], optional): What backend to use.
             Defaults to the backend in use.
@@ -50,7 +54,7 @@ class Constraint(Node):
         weight: float | HyperParameter = 1.0,
         activation_condition: ConstraintWeightFunction | None = None,
         objective: ConstraintObjective = ConstraintObjective.MINIMIZE,
-        evaluated_in_mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        evaluated_in_mode: EvaluationPhase | Collection[EvaluationPhase] = ALWAYS,
         name="Constraint",
         backend: type[Backend[TensorType]] | None = None,
         **kwargs,
@@ -60,7 +64,7 @@ class Constraint(Node):
         self.activation_condition: ConstraintWeightFunction | None = activation_condition
         self.objective: ConstraintObjective = objective
 
-        self.evaluated_in_mode = evaluated_in_mode
+        self.evaluated_in_mode: tuple[EvaluationPhase, ...] = phases_of(evaluated_in_mode)
         super().__init__(name=name, backend=backend, **kwargs)
 
     @property
@@ -113,12 +117,25 @@ class Constraint(Node):
             )
         return [self.weight] + super().hyperparameters
 
-    def set_evaluation_mode(self, new_mode: EvaluationPhase):
+    def set_evaluation_mode(self, new_mode: EvaluationPhase | Collection[EvaluationPhase]):
         """Set the evaluation mode of this constraint. This determines in which
-        phase this constraint will be evaluated.
+        phases this constraint will be evaluated.
 
         Args:
-            new_mode (EvaluationPhase): The new evaluation mode for this constraint.
+            new_mode (EvaluationPhase | Collection[EvaluationPhase]): The new
+                phase, or phases, for this constraint.
         """
-        self.evaluated_in_mode = new_mode
+        self.evaluated_in_mode = phases_of(new_mode)
+
+    def upgrade(self, version: int) -> None:
+        """Files of version 4 and before hold one phase, whose value 3 stood
+        for all of them.
+
+        Args:
+            version: The format version of the file.
+        """
+        super().upgrade(version)
+        if version < 5:
+            phase = self.evaluated_in_mode
+            self.evaluated_in_mode = ALWAYS if phase is EvaluationPhase.PREDICT else phases_of(phase)
 

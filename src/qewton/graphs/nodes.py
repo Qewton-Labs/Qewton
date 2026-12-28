@@ -343,7 +343,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
     properties: frozenset[NodeProperty] = DEFAULT_PROPERTIES
     component: Component = Component.FORWARD
-    mode = Transient(EvaluationPhase.ALWAYS)
+    mode = Transient(EvaluationPhase.PREDICT)
     step = Transient(None)
     _device = Transient(None)
 

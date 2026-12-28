@@ -10,6 +10,7 @@ from qewton.optim.trainer.training_controllers import TrainerState, Optimization
 from qewton.optim.trainer.training_step import NodeIterations
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs.graphs import Graph
+from qewton.graphs.node_set import nodes_inside
 from qewton.constraints.base import Constraint
 from qewton.data.dataloaders.base import DataNode
 
@@ -40,19 +41,32 @@ def _record_losses(state: TrainerState, phase: EvaluationPhase, entries) -> None
         state.losses[phase][key] = loss
 
 
+def _data_nodes(nodes) -> list[DataNode]:
+    """The data nodes among `nodes` and inside them."""
+    return [node for node in nodes_inside(nodes) if isinstance(node, DataNode)]
+
+
 class GraphEvalCallback(Callback):
     """Callback that runs graphs and records the losses of constraints.
 
-    Every `evaluation_interval` steps, all graphs are run in
+    Every `evaluation_interval` steps, all graphs are evaluated in
     `evaluation_phase` and the loss of each constraint is stored in
-    ``state.losses[evaluation_phase]`` under the constraint name. In the
-    training phase the losses include the constraint weights. The step of
-    the runs (see :meth:`Graph.run`) is the trainer's iteration, so all
-    evaluations of one optimization step (e.g. of L-BFGS) see the same
-    batches and random numbers. The parameters are constants in these runs
-    (``grad.constant``): they keep no derivatives with respect to them; the
-    graphs keep the values of the runs as constants (``Graph.run``), so the
-    memory of derivatives computed in them is freed after the run.
+    ``state.losses[evaluation_phase]`` under the constraint name.
+
+    A graph runs once for every batch of the phase, from the first on, and
+    the loss is the mean over the batches weighted by their sizes: that
+    over all samples, for a loss that is a mean over samples. A constraint
+    counts the batches of the data it depends on (of the node with the
+    most batches), so another one in the graph may need more runs. A graph
+    without a fixed set of samples (e.g. of samplers only) runs once.
+
+    In the training phase, a graph runs once, on the batch of the step, and
+    the losses include the constraint weights.
+
+    The parameters are constants in these runs (``grad.constant``): they
+    keep no derivatives with respect to them; the graphs keep the values of
+    the runs as constants (``Graph.run``), so the memory of derivatives
+    computed in them is freed after the run.
 
     Args:
         graphs: The graphs to run.
@@ -90,13 +104,6 @@ class GraphEvalCallback(Callback):
         self.constraints = constraints
         self.compiled = compiled
 
-    def _graph_of(self, constraint: Constraint) -> Graph:
-        """The graph among `graphs` that contains `constraint`."""
-        for graph in self.graphs:
-            if constraint in graph.nodes:
-                return graph
-        raise ValueError(f"{constraint.name} is part of none of the graphs.")
-
     def training_step(self, phase_idx: int, state: TrainerState):
         """Run the graphs and record the losses, if the step is due.
 
@@ -105,35 +112,51 @@ class GraphEvalCallback(Callback):
             state: The trainer state the losses are written to.
 
         Raises:
-            ValueError: If two different constraints have the same name.
+            ValueError: If two different constraints have the same name or
+                one is in none of the graphs.
         """
         if phase_idx % self.evaluation_interval == 0:
+            losses: dict[Constraint, Any] = {}
             with _with_constant_parameters(state):
                 for graph in self.graphs:
-                    graph.run(
-                        self.evaluation_phase,
-                        compiled=self.compiled,
-                        keep=[c.loss_port for c in self.constraints if c in graph.nodes],
-                        step=state.iteration,
-                        constant=True,
-                    )
+                    losses.update(self._losses_of(graph, state.iteration))
+            for constraint in self.constraints:
+                if constraint not in losses:
+                    raise ValueError(f"{constraint.name} is part of none of the graphs.")
+            _record_losses(state, self.evaluation_phase, ((c.name, c, losses[c]) for c in self.constraints))
 
-            _record_losses(
-                state,
-                self.evaluation_phase,
-                (
-                    (
-                        c.name,
-                        c,
-                        c.get_loss(
-                            self._graph_of(c),
-                            self.evaluation_phase == EvaluationPhase.TRAIN,
-                            training_iteration=state.iteration,
-                        ),
-                    )
-                    for c in self.constraints
-                ),
+    def _losses_of(self, graph: Graph, iteration: int) -> dict[Constraint, Any]:
+        """The losses of the constraints of `graph` at `iteration`."""
+        phase, training = self.evaluation_phase, self.evaluation_phase == EvaluationPhase.TRAIN
+        constraints = [c for c in self.constraints if c in graph.nodes]
+        if training:
+            sizes = {c: [1] for c in constraints}
+        else:
+            sizes = {c: self._batch_sizes(graph, c) for c in constraints}
+            for node in _data_nodes(graph.nodes):
+                node.restart(phase)
+        runs = max(map(len, sizes.values()), default=1)
+        losses: dict[Constraint, Any] = {}
+        for run in range(runs):
+            graph.run(
+                phase,
+                compiled=self.compiled,
+                keep=[c.loss_port for c in constraints],
+                step=iteration * runs + run,
+                constant=True,
             )
+            for c in constraints:
+                if run < len(sizes[c]):
+                    share = sizes[c][run] / sum(sizes[c])
+                    loss = c.get_loss(graph, training, training_iteration=iteration) * share
+                    losses[c] = losses[c] + loss if c in losses else loss
+        return losses
+
+    def _batch_sizes(self, graph: Graph, constraint: Constraint) -> list[int]:
+        """The sizes of the batches `constraint` is averaged over."""
+        data_nodes = _data_nodes(graph.nodes_needed_for({constraint}))
+        sizes = [node.batch_sizes_in(self.evaluation_phase) for node in data_nodes]
+        return max(sizes, key=len, default=[1])
 
 
 class FunctionEvalCallback(Callback):

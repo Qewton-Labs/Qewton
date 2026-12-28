@@ -16,7 +16,7 @@ from .parameters.number_hyperparameter import (
 
 from .parameters.dag import HyperParameterDAG
 
-from .base import EvaluationPhase
+from .base import ALWAYS, EvaluationPhase
 
 from .trainer import *
 from .tuner import *

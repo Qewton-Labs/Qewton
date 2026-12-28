@@ -86,7 +86,7 @@ class Graph(Serializable):
         self.nodes = NodeSet()
         self.sorted_nodes: list[Node] = []
         self.graph_was_sorted = False
-        self.mode = EvaluationPhase.ALWAYS
+        self.mode = EvaluationPhase.PREDICT
         # The mesh distance of the last run, None if it sampled as usual;
         # visualize(run=False) reads the configurations in that mode.
         self._discretization = None
@@ -122,7 +122,7 @@ class Graph(Serializable):
         self._moves = moves()
 
     # What a run leaves behind, rebuilt from the structure when needed.
-    mode = Transient(EvaluationPhase.ALWAYS)
+    mode = Transient(EvaluationPhase.PREDICT)
     _discretization = Transient(None)
     _matching = Transient(factory=Matching)
     _waiting = Transient(factory=list)
@@ -1368,7 +1368,7 @@ class Graph(Serializable):
         self,
         inputs: dict[Port, Any],
         outputs: list[Port],
-        mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        mode: EvaluationPhase = EvaluationPhase.PREDICT,
         step: int | None = None,
     ) -> list[Any]:
         """Run this graph with the given values at ports outside of it, e.g.
@@ -1392,7 +1392,7 @@ class Graph(Serializable):
 
     def run(
         self,
-        mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        mode: EvaluationPhase = EvaluationPhase.PREDICT,
         discretization: "float | dict[Variable, float] | None" = None,
         on_node_done: "Callable[[Node], None] | None" = None,
         until: "Node | None" = None,
@@ -1416,7 +1416,9 @@ class Graph(Serializable):
         away.
 
         Args:
-            mode: The evaluation phase every node is set to.
+            mode: The evaluation phase every node is set to. `PREDICT`
+                (default) evaluates the graph on all data in its own order,
+                nodes behaving as outside of training.
             discretization: If given, every
                 :class:`~qewton.data.dataloaders.sampler.point_sampler.PointSampler`
                 of the graph is switched to mesh mode for this run (see
@@ -1451,7 +1453,7 @@ class Graph(Serializable):
                 readable at every port.
         """
         self._ensure_plan()
-        owners = self._nodes_needed_for({until}) if until is not None else None
+        owners = self.nodes_needed_for({until}) if until is not None else None
         if discretization is None:
             self._execute(
                 mode, owners=owners, on_node_done=on_node_done, compiled=compiled, keep=keep,
@@ -1499,7 +1501,7 @@ class Graph(Serializable):
         return nodes_to_run
 
     def run_to(
-        self, last_node: Node, mode: EvaluationPhase = EvaluationPhase.ALWAYS
+        self, last_node: Node, mode: EvaluationPhase = EvaluationPhase.PREDICT
     ) -> dict[Port, Edge]:
         """Run only the nodes `last_node` depends on, in topological order.
 
@@ -1522,7 +1524,7 @@ class Graph(Serializable):
                 return edges
         return {}
 
-    def _nodes_needed_for(self, target_nodes: set[Node]) -> set[Node]:
+    def nodes_needed_for(self, target_nodes: set[Node]) -> set[Node]:
         """All nodes needed to produce a value for `target_nodes`,
         including the target nodes themselves. A node inside a GraphNode
         stands for the outermost GraphNode containing it, which runs whole."""
@@ -1545,7 +1547,7 @@ class Graph(Serializable):
         including their owning nodes."""
         from qewton.data.dataloaders.sampler.point_sampler import PointSampler
 
-        nodes_to_run = self._nodes_needed_for({p.node for p in ports})
+        nodes_to_run = self.nodes_needed_for({p.node for p in ports})
         return [n for n in nodes_to_run if isinstance(n, PointSampler)]
 
     def _run_nodes_needed_for(
@@ -1555,7 +1557,7 @@ class Graph(Serializable):
         topological order, including the owning nodes of `ports`. Requires
         a sorted graph. `discretization`: the mesh distance the samplers are
         switched to by the caller, if any."""
-        nodes_to_run = self._nodes_needed_for({p.node for p in ports})
+        nodes_to_run = self.nodes_needed_for({p.node for p in ports})
         self._ensure_plan()
         self._execute(mode, owners=nodes_to_run, discretization=discretization)
 
@@ -1759,7 +1761,7 @@ class Graph(Serializable):
         from qewton.visualization.layout import auto_layout
 
         run_ports = (*ports, mask) if mask is not None else tuple(ports)
-        nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
+        nodes_to_run = self.nodes_needed_for({p.node for p in run_ports})
         if device is not None:
             for node in nodes_to_run:
                 node.to(device)
@@ -1947,7 +1949,7 @@ class Graph(Serializable):
 
             if callable(reference) and not isinstance(reference, Port):
                 run_ports = (port, mask) if mask is not None else (port,)
-                nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
+                nodes_to_run = self.nodes_needed_for({p.node for p in run_ports})
                 if device is not None:
                     for node in nodes_to_run:
                         node.to(device)
@@ -1992,7 +1994,7 @@ class Graph(Serializable):
                 )
 
                 run_ports = (port, ref_port, mask) if mask is not None else (port, ref_port)
-                nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
+                nodes_to_run = self.nodes_needed_for({p.node for p in run_ports})
                 if device is not None:
                     for node in nodes_to_run:
                         node.to(device)
@@ -2025,7 +2027,7 @@ class Graph(Serializable):
                 self._check_reference_variable(port, pred_variable, ref_variable)
 
                 run_ports = (port, mask) if mask is not None else (port,)
-                nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
+                nodes_to_run = self.nodes_needed_for({p.node for p in run_ports})
                 if device is not None:
                     for node in nodes_to_run:
                         node.to(device)

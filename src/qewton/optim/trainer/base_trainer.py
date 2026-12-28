@@ -291,6 +291,15 @@ class Trainer:
         """Stub for checking tuning constraints compatibility."""
         return False
 
+    def phases_evaluating(self, constraint) -> list[EvaluationPhase]:
+        """The phases this trainer records the loss of `constraint` in, the
+        one to compare trainings by first.
+
+        Raises:
+            NotImplementedError: If the trainer has no constraints.
+        """
+        raise NotImplementedError(f"{type(self).__name__} has no constraints to tune by.")
+
     def populate_state_dict(self):
         """Collect relevant loss and metric names into the state dict.
 

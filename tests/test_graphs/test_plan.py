@@ -25,7 +25,7 @@ def test_a_plan_evaluates_without_changing_the_given_values(graph_and_ports):
     graph, port_in, port_out = graph_and_ports
     x = torch.linspace(0, 1, 5).reshape(-1, 1)
     given = {((), port_in): x}
-    values = graph.plan.evaluate(given, EvaluationPhase.ALWAYS)
+    values = graph.plan.evaluate(given, EvaluationPhase.PREDICT)
     assert given == {((), port_in): x}
     assert len(values) > len(given)
 

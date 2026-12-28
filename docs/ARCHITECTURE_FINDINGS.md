@@ -8,7 +8,8 @@ xfails. The rules R1–R7 are in [ARCHITECTURE.md](ARCHITECTURE.md), section 5; 
 concepts named under "Fix" are proposals (section 8 there).
 
 Fixed and removed from the tables: F2 (hyperparameters are set by identity instead of by
-name), F3, F8, F10, F17, F23.
+name), F3, F4 (a validation goes through all
+validation data), F8, F10, F17, F23.
 
 ---
 
@@ -17,7 +18,6 @@ name), F3, F8, F10, F17, F23.
 | | What happens | Cause | Fix |
 |---|---|---|---|
 | **F1** | A constraint that is not passed as a training objective is optimized all the same. A parameter fitted to 1 ends at 3 when a metric in the same graph compares it with 5. The constraints README says the opposite. | `graph_trainer.py:387` gives the training step all constraints evaluated in training; `evaluated_in_mode` is `ALWAYS` by default. | Give the step the objectives only; evaluate the others as metrics. Later: `Objective`. |
-| **F4** | A validation evaluates one batch, not the validation data. With a constant model and 50 samples in batches of 10, the recorded validation loss lies between 0.086 and 0.226. Trials are compared by it. | `training_callbacks.py:113` runs the graph once. | Evaluate in parts and combine. Until then the trainer warns if the validation samples do not fit into one batch. |
 | **F5** | `MSEConstraint(relative=True)` divides point by point. For a sine with zero boundary values and a prediction off by 1 % it gives 308; the MSE divided by the variance, as documented, is 0.001. | `metric_constraint.py:150`: the target is summed over features only. | A ratio of norms per sample. At once: sum over all but the batch axes. |
 | **F6** | A node used in two graphs has one constant for both: `scale(x, 2)` in one graph and `scale(x, 3)` in another compute 3x in both. | `nodes.py:650`: a constant given while tracking becomes the default of the node's port. | The constant belongs to the place. |
 | **F7** | The same for `u[x]`, a slice by Variable: it takes the columns of the graph matched last. Listed as a gap of PL3. | `array_operations.py:83`: `relate` writes to the node. | A binding, kept by the place. |

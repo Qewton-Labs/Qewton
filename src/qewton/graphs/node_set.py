@@ -59,3 +59,16 @@ class NodeSet(MutableSet, Serializable):
 
     def __repr__(self) -> str:
         return f"NodeSet({list(self)!r})"
+
+
+def nodes_inside(nodes: Iterable[Node]) -> list[Node]:
+    """`nodes` and every node inside their GraphNodes, at any depth."""
+    from qewton.graphs.control_nodes.graph_node import GraphNode
+
+    found, todo = [], list(nodes)
+    while todo:
+        node = todo.pop()
+        found.append(node)
+        if isinstance(node, GraphNode):
+            todo.extend(node.inner_graph.nodes)
+    return found

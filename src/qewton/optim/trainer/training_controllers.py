@@ -33,6 +33,12 @@ class LogEntry:
     losses: dict[EvaluationPhase, dict[str, float | None]]
 
 
+def loss_key(phase: EvaluationPhase, name: str) -> str:
+    """The name of the loss `name` of `phase` in logs and tables, e.g.
+    ``"validation/mse"``."""
+    return f"{phase.name.lower()}/{name}"
+
+
 class TrainerState:
     """Shared state container for training progress and logging.
 

@@ -23,6 +23,29 @@ hyperparameter itself; what is none of the training raises.
 - The names stay the same from run to run, since the hyperparameters have
   an order: that of the nodes, then of the phases.
 
+## A run has one phase, a constraint names several
+`EvaluationPhase` is what a run is for, so it has no member for "always":
+`ALWAYS` is the tuple of all phases, the default of what names the phases
+it counts in (`Constraint.evaluated_in_mode`, `LogCallback.log_phase`).
+A constraint that is evaluated `ALWAYS` takes part in the phases there is
+data for; one that names a phase without data raises.
+
+## A validation goes through all validation data
+One batch per validation made the loss depend on the batch: trials and
+early stopping compared chance. The graph runs for every batch, and the
+losses are averaged weighted by the batch sizes, on the device.
+
+- Exact for a loss that is a mean over samples; others (a maximum, a root
+  of a mean) are the mean of their values per batch.
+- Graphs may hold several loaders: a graph runs as often as the longest
+  needs, a constraint counts only the batches of the data it depends on.
+- The cost is a run without gradient per batch. `validation_batch_size`
+  and `validation_interval` lower it; there is no option to validate on a
+  part.
+- The table of a tuning has a column per phase of an objective, named as
+  in the logs (``validation/mse``, ``train/mse``); validation comes first
+  and ranks the trials by default.
+
 ## The trainer gives the backend the losses as a function of the parameters
 An `OptimizationPhase` builds the backend's optimizer from the parameter
 values (`trainable_parameters.values()`) and gives the backend's step the

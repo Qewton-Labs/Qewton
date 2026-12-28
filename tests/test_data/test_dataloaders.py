@@ -133,7 +133,7 @@ class TestDataLoaderPhaseBatchSizes:
             (EvaluationPhase.TRAIN, 4),
             (EvaluationPhase.VALIDATION, 5),
             (EvaluationPhase.TEST, 3),
-            (EvaluationPhase.ALWAYS, 4),
+            (EvaluationPhase.PREDICT, 4),
         ]:
             loader.set_mode(phase)
             assert loader.forward().shape[0] == size
@@ -207,32 +207,40 @@ class TestDataLoaderPhaseBatchSizes:
             )
 
 
-def test_batches_of_all_samples_leave_the_splits_as_they_are():
-    """Passes without a phase (`ALWAYS`) reshuffle all samples, but move
-    none between training and validation."""
+@pytest.mark.parametrize("shuffle", [True, False])
+def test_only_training_is_reshuffled(shuffle):
+    """Three passes per phase: training takes its samples in a new order
+    each time, validation and test in the same one, and a prediction takes
+    all samples in the order of the data."""
     X = Variable("x", 1)
-    config = DataConfiguration(BatchAxes(AxesDim(20)), FeatureAxes(X))
+    config = DataConfiguration(BatchAxes(AxesDim(40)), FeatureAxes(X))
     loader = DataLoader(
-        ArrayLikeDataSet(torch.arange(20.0)[:, None], config),
+        ArrayLikeDataSet(torch.arange(40.0)[:, None], config),
         batch_size=5,
-        splitting_ratio=(0.5, 0.5, 0.0),
+        splitting_ratio=(0.5, 0.25, 0.25),
+        shuffle_data=shuffle,
         shuffle_seed=0,
     )
 
-    def samples(phase: EvaluationPhase, batches: int) -> set[float]:
+    def one_pass(phase: EvaluationPhase) -> list[float]:
         loader.set_mode(phase)
-        return {value for _ in range(batches) for value in loader.forward().ravel().tolist()}
+        return [v for _ in loader.batch_sizes_in(phase) for v in loader.forward().ravel().tolist()]
 
-    training, validation = (samples(p, 2) for p in (EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION))
-    for _ in range(3):
-        assert samples(EvaluationPhase.ALWAYS, 4) == set(range(20))
-    assert samples(EvaluationPhase.TRAIN, 2) == training
-    assert samples(EvaluationPhase.VALIDATION, 2) == validation
+    passes = {phase: [] for phase in EvaluationPhase}
+    for _ in range(3):  # in turns: no phase changes the samples of another
+        for phase, taken in passes.items():
+            taken.append(one_pass(phase))
+    predicted = passes.pop(EvaluationPhase.PREDICT)
+    assert predicted == [list(range(40))] * 3
+    assert sorted(v for taken in passes.values() for v in taken[0]) == list(range(40))
+    for phase, (first, *others) in passes.items():
+        assert all(sorted(other) == sorted(first) for other in others)
+        assert all(other == first for other in others) == (phase != EvaluationPhase.TRAIN or not shuffle)
 
 
 def test_a_loaded_data_loader_shuffles_on_where_the_saved_one_stopped(tmp_path):
-    """The order and the reshuffles of each phase go on as in the saved
-    loader; `ALWAYS`, reshuffled as well, has an order of its own."""
+    """The order and the reshuffles go on as in the saved loader, in every
+    phase at its position."""
     from qewton.config.saving.callables import load, save
 
     X = Variable("x", 1)
@@ -248,7 +256,7 @@ def test_a_loaded_data_loader_shuffles_on_where_the_saved_one_stopped(tmp_path):
     # a reshuffle (after 6 samples), and the next batch started ahead
     for _ in range(3):
         loader.forward()
-    loader.set_mode(EvaluationPhase.ALWAYS)
+    loader.set_mode(EvaluationPhase.PREDICT)
     for _ in range(5):
         loader.forward()
     loader.set_mode(EvaluationPhase.TRAIN)
@@ -259,8 +267,8 @@ def test_a_loaded_data_loader_shuffles_on_where_the_saved_one_stopped(tmp_path):
 
     for _ in range(4):
         assert torch.equal(loaded.forward(), loader.forward())
-    loaded.set_mode(EvaluationPhase.ALWAYS)
-    loader.set_mode(EvaluationPhase.ALWAYS)
+    loaded.set_mode(EvaluationPhase.PREDICT)
+    loader.set_mode(EvaluationPhase.PREDICT)
     assert torch.equal(loaded.forward(), loader.forward())
 
 

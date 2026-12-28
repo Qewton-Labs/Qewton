@@ -162,7 +162,11 @@ class Tuner:
         self.result_collector = result_collector
         self.result_collector.save_path = save_path
         self.result_collector.add_callback_info(trainer.train_state)
-        self.result_collector.set_hp_and_conditions(self.hp_dag, self.tuning_objectives)
+        self.result_collector.set_hp_and_conditions(
+            self.hp_dag,
+            self.tuning_objectives,
+            [trainer.phases_evaluating(objective) for objective in self.tuning_objectives],
+        )
 
         # Queues for parallel processing
         self.task_queue: mp.Queue

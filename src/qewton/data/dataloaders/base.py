@@ -154,11 +154,15 @@ class DataNode(Node[TensorType]):
 
     @property
     def current_batch_size(self) -> int:
-        """The number of samples per batch in the current mode: the
-        validation or test batch size in those phases, else `batch_size`."""
-        if self.mode == EvaluationPhase.VALIDATION:
+        """The number of samples per batch in the current mode."""
+        return self.batch_size_in(self.mode)
+
+    def batch_size_in(self, phase: EvaluationPhase) -> int:
+        """The number of samples per batch in `phase`: the validation or
+        test batch size in those phases, else `batch_size`."""
+        if phase == EvaluationPhase.VALIDATION:
             return self.validation_batch_size
-        if self.mode == EvaluationPhase.TEST:
+        if phase == EvaluationPhase.TEST:
             return self.test_batch_size
         return self.batch_size
 
@@ -170,12 +174,15 @@ class DataNode(Node[TensorType]):
     def training_batches(self) -> int:
         return len(self)
 
-    @property
-    def validation_batches(self) -> int:
-        """The number of batches that hold the validation samples; 1 for a
-        node without a fixed set of them (e.g. a sampler, which draws the
-        points of every batch)."""
-        return 1
+    def batch_sizes_in(self, phase: EvaluationPhase) -> list[int]:
+        """The sizes of the batches of one pass through the data of `phase`,
+        in order; one batch for a node without a fixed set of samples (e.g.
+        a sampler, which draws the points of every batch)."""
+        return [self.batch_size_in(phase)]
+
+    def restart(self, phase: EvaluationPhase) -> None:
+        """Make the next batch of `phase` the first of a pass through its
+        data; without effect on a node without a fixed set of samples."""
 
     def provide_part(self, rank: int, world: int) -> None:
         """Provide only the part of rank `rank` of `world` ranks of the

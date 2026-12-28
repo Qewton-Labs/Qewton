@@ -140,31 +140,6 @@ def test_only_training_objectives_are_optimized():
     assert float(weight.trainable_parameters.values()[0]) == pytest.approx(1.0, abs=1e-3)
 
 
-@defect("F4", "a validation runs the graph once, on one batch")
-def test_a_validation_sees_every_validation_sample(monkeypatch):
-    values = torch.arange(40.0)[:, None]
-    loader = DataLoader(
-        data_set((values, X), (values * 0, U)),
-        5,
-        splitting_ratio=(0.5, 0.5, 0.0),
-        shuffle_seed=0,
-    )
-    seen, forward = [], DataLoader.forward
-
-    def watched(self):
-        batch = forward(self)
-        if self.mode is VALIDATION:
-            seen.extend(batch[0].ravel().tolist())
-        return batch
-
-    monkeypatch.setattr(DataLoader, "forward", watched)
-    graph, constraint = fit_graph(loader, network(X, U))
-    GraphBasedTrainer(OptimizationPhase(SGD(), 0.0, 1), [graph], [constraint]).run(
-        show_progress=False
-    )
-    assert len(set(seen)) == 20
-
-
 @defect("F5", "a relative loss divides point by point")
 def test_a_relative_loss_bears_zeros_of_the_target():
     target = torch.sin(torch.linspace(0, torch.pi, 65))[None, :, None].repeat(2, 1, 1)

@@ -13,10 +13,10 @@ from qewton.optim.trainer.callbacks.training_callbacks import GraphEvalCallback
 from qewton.optim.trainer.training_controllers import OptimizationPhase
 from qewton.optim.trainer.training_step import GraphTrainingStep
 from qewton.optim.parameters.hyperparameter_base import HyperParameter, hyperparameters_in
-from qewton.optim.base import EvaluationPhase
+from qewton.optim.base import ALWAYS, EvaluationPhase
 from qewton.graphs import Graph
-from qewton.graphs.node_set import NodeSet
-from qewton.graphs.nodes import Node, NodeState
+from qewton.graphs.node_set import NodeSet, nodes_inside
+from qewton.graphs.nodes import NodeState
 from qewton.constraints.base import Constraint
 from qewton.backends.parallel import run_on_ranks
 from qewton.config.devices import DataParallel, Device, cpu
@@ -51,11 +51,12 @@ class GraphBasedTrainer(Trainer):
             training workflow.
         graphs: All graphs considered by this trainer.
         training_objectives: The constraints whose losses are optimized. Their
-            ``evaluated_in_mode`` must be ``TRAIN`` or ``ALWAYS``.
+            ``evaluated_in_mode`` must include ``TRAIN``.
         callbacks: Additional callbacks.
         validation_interval: The number of iterations between validation
-            evaluations. Each evaluates one batch of the validation data; a
-            warning says so where the data has more.
+            evaluations. Each goes through all validation data, batch by
+            batch (:class:`GraphEvalCallback`); a larger
+            `validation_batch_size` of the data takes fewer runs.
         device: The device to train on, e.g. ``"cpu"`` or ``"cuda"``; or a
             placement over several devices
             (:class:`~qewton.config.devices.DataParallel`): every rank (a
@@ -125,11 +126,9 @@ class GraphBasedTrainer(Trainer):
         # Duplicate names are made unique by _make_constraint_names_unique()
         # below, once all constraints are known.
         for train_obj in training_objectives:
-            assert train_obj.evaluated_in_mode in [
-                EvaluationPhase.TRAIN,
-                EvaluationPhase.ALWAYS,
-            ], f"Train objective {train_obj.name} is in mode \
-                {train_obj.evaluated_in_mode}."
+            assert (
+                EvaluationPhase.TRAIN in train_obj.evaluated_in_mode
+            ), f"Train objective {train_obj.name} is evaluated in {train_obj.evaluated_in_mode} only."
 
         # First find all nodes from all graphs (without duplicates)
         self.graphs = graphs
@@ -172,85 +171,33 @@ class GraphBasedTrainer(Trainer):
         )
 
     def _find_all_constraints(self):
+        """Assign the constraints of every graph to training and validation:
+        to each phase they are evaluated in and the graph has data for.
+
+        Raises:
+            ValueError: If a constraint names a phase without data (one that
+                is evaluated `ALWAYS` names none).
+        """
         for graph in self.graphs:
-            constraint_list: list[Constraint] = []
-
-            constraint_modes: dict[EvaluationPhase, bool] = {
-                EvaluationPhase.TRAIN: False,
-                EvaluationPhase.VALIDATION: False,
-                EvaluationPhase.TEST: False,
-                EvaluationPhase.ALWAYS: False,
-                EvaluationPhase.NEVER: False,
-            }
-            data_modes: dict[EvaluationPhase, bool] = {
-                EvaluationPhase.TRAIN: True,
-                EvaluationPhase.VALIDATION: True,
-                EvaluationPhase.TEST: True,
-                EvaluationPhase.ALWAYS: True,
-            }
-
-            for node in graph.nodes:
-                if isinstance(node, Constraint):
-                    constraint_modes[node.evaluated_in_mode] = True
-                    constraint_list.append(node)
-                if isinstance(node, DataNode):
-                    for mode, active in data_modes.items():
-                        data_modes[mode] = active & node.provides_data_in_phase(mode)
-
-            if data_modes[EvaluationPhase.ALWAYS]:
-                # We have data for all phases, so we can evaluate all constraints in
-                # all phases
-                pass
-            else:
-                # We need to check that for each constraint, we have data in the
-                # corresponding phase, otherwise we cannot evaluate this
-                # constraint at all and need to raise an error.
-                phases = [
-                    EvaluationPhase.TRAIN,
-                    EvaluationPhase.VALIDATION,
-                    EvaluationPhase.TEST,
-                ]
-                for eval_phase in phases:
-                    if constraint_modes[eval_phase] and not data_modes[eval_phase]:
-                        raise ValueError(f"The graph {graph} does not \
-                            provide data for evaluation phase {eval_phase}, \
-                            but there are constraints in this graph that are \
-                            evaluated in this phase.")
-
-            self._register_constraints(graph, constraint_list, data_modes)
-
-    def _register_constraints(
-        self,
-        graph: Graph,
-        constraint_list: list[Constraint],
-        data_modes: dict[EvaluationPhase, bool],
-    ):
-        for con in constraint_list:
-            phase = con.evaluated_in_mode
-
-            add_train = False
-            add_val = False
-
-            if phase == EvaluationPhase.ALWAYS:
-                if data_modes[EvaluationPhase.ALWAYS]:
-                    add_train = add_val = True
-                else:
-                    add_train = data_modes[EvaluationPhase.TRAIN]
-                    add_val = data_modes[EvaluationPhase.VALIDATION]
-
-            elif phase == EvaluationPhase.TRAIN:
-                add_train = True
-
-            elif phase == EvaluationPhase.VALIDATION:
-                add_val = True
-
-            if add_train:
-                self.training_constraints.add(con)
-                self.train_graphs.add(graph)
-
-            if add_val:
-                self.validation_constraints.add(con)
-                self.validation_graphs.add(graph)
+            data_nodes = [node for node in graph.nodes if isinstance(node, DataNode)]
+            for constraint in graph.nodes:
+                if not isinstance(constraint, Constraint):
+                    continue
+                phases = []
+                for phase in constraint.evaluated_in_mode:
+                    if all(node.provides_data_in_phase(phase) for node in data_nodes):
+                        phases.append(phase)
+                    elif constraint.evaluated_in_mode != ALWAYS:
+                        raise ValueError(
+                            f"The constraint {constraint.name} is evaluated in {phase.name}, but the "
+                            f"data of its graph {graph} has none for this phase."
+                        )
+                if EvaluationPhase.TRAIN in phases:
+                    self.training_constraints.add(constraint)
+                    self.train_graphs.add(graph)
+                if EvaluationPhase.VALIDATION in phases:
+                    self.validation_constraints.add(constraint)
+                    self.validation_graphs.add(graph)
 
     def _make_constraint_names_unique(self):
         # Renames constraints sharing a name by appending an index ("PDE",
@@ -298,10 +245,20 @@ class GraphBasedTrainer(Trainer):
                 validation constraint.
         """
         for c in constraints:
-            assert (
-                c in self.validation_constraints or c in self.training_constraints
+            assert self.phases_evaluating(
+                c
             ), f"Constraint {c} is not part of the training or validation constraints \
                   of this trainer."
+
+    def phases_evaluating(self, constraint: Constraint) -> list[EvaluationPhase]:
+        """The phases this trainer records the loss of `constraint` in:
+        validation, training, both or none; validation first, as trainings
+        are compared by it."""
+        evaluated = {
+            EvaluationPhase.VALIDATION: self.validation_constraints,
+            EvaluationPhase.TRAIN: self.training_constraints,
+        }
+        return [phase for phase, constraints in evaluated.items() if constraint in constraints]
 
     def collect_graph_hyperparameters(self) -> list[HyperParameter]:
         """Collect the hyperparameters of all nodes.
@@ -321,7 +278,7 @@ class GraphBasedTrainer(Trainer):
             values: The new value of each hyperparameter.
         """
         super().set_hyperparameter(values)
-        for node in _nodes_inside(self.all_nodes):
+        for node in nodes_inside(self.all_nodes):
             changed = any(source in values for hp in node.hyperparameters for source in hp.sources)
             if changed and node.state != NodeState.FIXED:
                 node.set_state(NodeState.UNINITIALIZED)
@@ -385,24 +342,8 @@ class GraphBasedTrainer(Trainer):
             device=self.device.local_device,
             compile=self.compile,
         )
-        if self.train_state.is_main_process:
-            self._warn_of_partial_validation()
 
         return super().on_training_start()
-
-    def _warn_of_partial_validation(self) -> None:
-        """Warn of data nodes whose validation samples do not fit into one
-        batch: a validation evaluates one batch of them."""
-        nodes = {node for graph in self.validation_graphs for node in _nodes_inside(graph.nodes)}
-        for node in sorted(nodes, key=lambda node: node.node_id):
-            if isinstance(node, DataNode) and node.validation_batches > 1:
-                warnings.warn(
-                    f"A validation evaluates one batch of {node.name}, not all of its "
-                    f"{node.validation_batches} validation batches, so the validation loss "
-                    "changes with the batch. A `validation_batch_size` of the number of "
-                    "validation samples evaluates all of them.",
-                    RuntimeWarning,
-                )
 
     def _prepared(self, placement):
         """The trainable parameters of all nodes, after setting up the graphs
@@ -475,17 +416,4 @@ def _parameter_backends(nodes) -> set:
     """The backends of the ParameterNodes among `nodes` and inside them."""
     from qewton.algorithms.building_blocks.parameters import ParameterNode
 
-    return {node.backend for node in _nodes_inside(nodes) if isinstance(node, ParameterNode)}
-
-
-def _nodes_inside(nodes) -> list[Node]:
-    """`nodes` and every node inside their GraphNodes, at any depth."""
-    from qewton.graphs.control_nodes.graph_node import GraphNode
-
-    found, todo = [], list(nodes)
-    while todo:
-        node = todo.pop()
-        found.append(node)
-        if isinstance(node, GraphNode):
-            todo.extend(node.inner_graph.nodes)
-    return found
+    return {node.backend for node in nodes_inside(nodes) if isinstance(node, ParameterNode)}

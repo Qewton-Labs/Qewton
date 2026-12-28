@@ -14,6 +14,7 @@ from .graphs import *
 from .graphs.pipelines import *
 from .optim.parameters import *
 from . import optim
+from .optim.base import ALWAYS, EvaluationPhase
 from .constraints import *
 
 from . import visualization as viz

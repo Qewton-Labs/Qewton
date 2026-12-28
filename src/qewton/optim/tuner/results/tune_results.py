@@ -4,7 +4,7 @@ import csv
 import json
 from typing import Any
 
-from qewton.optim.trainer.training_controllers import TrainerState
+from qewton.optim.trainer.training_controllers import TrainerState, loss_key
 from qewton.optim.parameters.dag import HyperParameterDAG
 from qewton.constraints.base import Constraint
 from qewton.optim.base import EvaluationPhase
@@ -46,27 +46,37 @@ class TuneResultCollector:
 
         self.hp_dag: HyperParameterDAG
         self.param_names: list[str]
-        self.tuning_objectives: list[Constraint]
-        self.objective_names: list[str]
+        self.objective_columns: dict[str, tuple[Constraint, EvaluationPhase]]
         self.csv_path: str
         self.csv_columns: list[str]
         self.cb_keys: list[str] = []
         self.cb_objectives: list[None | str] = []
 
     def set_hp_and_conditions(
-        self, hp_dag: HyperParameterDAG, tuning_objectives: list[Constraint]
+        self,
+        hp_dag: HyperParameterDAG,
+        tuning_objectives: list[Constraint],
+        phases: list[list[EvaluationPhase]],
     ):
         """
         Set the hyperparameter DAG and tuning objectives for the collector.
+        The table gets a column per objective and phase it is evaluated in,
+        e.g. ``validation/mse`` and ``train/mse``; the first one ranks the
+        trials by default (:class:`~qewton.analyzers.TuningAnalyzer`).
 
         Args:
             hp_dag (HyperParameterDAG): The hyperparameter DAG.
             tuning_objectives (list): The list of tuning objectives.
+            phases (list): The phases each objective is evaluated in.
         """
         self.hp_dag = hp_dag
         self.param_names = list(hp_dag.names)
-        self.tuning_objectives = tuning_objectives
-        self.objective_names = [con.name for con in tuning_objectives]
+        #: The objective and the phase of each loss column.
+        self.objective_columns = {
+            loss_key(phase, objective.name): (objective, phase)
+            for objective, evaluated in zip(tuning_objectives, phases, strict=True)
+            for phase in evaluated
+        }
 
     def add_callback_info(self, train_state: TrainerState):
         """
@@ -122,7 +132,7 @@ class TuneResultCollector:
             with open(self.csv_path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
                 info_keys = [self.termination_key, self.time_key, self.save_key]
-                self.csv_columns = self.param_names + self.objective_names + info_keys
+                self.csv_columns = [*self.param_names, *self.objective_columns, *info_keys]
                 self.csv_columns += self.cb_keys
                 writer = csv.DictWriter(f, fieldnames=self.csv_columns)
                 writer.writeheader()
@@ -133,9 +143,9 @@ class TuneResultCollector:
                     self.hp_type_key: [
                         str(hp.__class__.__name__) for hp in self.hp_dag.sorted_nodes
                     ],
-                    self.objective_names_key: self.objective_names + self.cb_keys,
+                    self.objective_names_key: [*self.objective_columns, *self.cb_keys],
                     self.objective_values_key: [
-                        str(obj.objective) for obj in self.tuning_objectives
+                        str(objective.objective) for objective, _ in self.objective_columns.values()
                     ]
                     + self.cb_objectives,
                 }
@@ -160,14 +170,8 @@ class TuneResultCollector:
             return result_dict
 
         # Add the training constraints
-        for obj in self.tuning_objectives:
-            phase = obj.evaluated_in_mode
-            if phase == EvaluationPhase.ALWAYS:
-                if obj.name in result.train_state.losses[EvaluationPhase.VALIDATION]:
-                    phase = EvaluationPhase.VALIDATION
-                else:
-                    phase = EvaluationPhase.TRAIN
-            result_dict[obj.name] = result.train_state.losses[phase][obj.name]
+        for column, (objective, phase) in self.objective_columns.items():
+            result_dict[column] = result.train_state.losses[phase][objective.name]
 
         # Other information about the training process
         result_dict[self.termination_key] = result.train_state.termination_reason

@@ -200,7 +200,7 @@ def test_elements_under_batch_axes_and_ellipses_are_computed_on_their_own(backen
         graph.setup()
         if phase is not None:
             node.set_mode(phase)
-        mixes_batch = NodeProperty.MIXES_BATCH in node.properties_in(phase or EvaluationPhase.ALWAYS)
+        mixes_batch = NodeProperty.MIXES_BATCH in node.properties_in(phase or EvaluationPhase.PREDICT)
         whole = [np.asarray(backend.to_numpy(v)) for v in _run(node, [s.value for s in sources])]
         source_configs = [graph.config_of(s.output_ports[0]) for s in sources]
         output_configs = [graph.config_of(p) for p in node.output_ports]

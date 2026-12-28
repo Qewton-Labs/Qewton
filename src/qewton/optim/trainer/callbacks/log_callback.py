@@ -1,10 +1,11 @@
 import os
 import csv
+from collections.abc import Collection
 from pathlib import Path
 
 from qewton.optim.trainer.callbacks.base_callback import Callback
-from qewton.optim.trainer.training_controllers import TrainerState
-from qewton.optim.base import EvaluationPhase
+from qewton.optim.trainer.training_controllers import TrainerState, loss_key
+from qewton.optim.base import ALWAYS, EvaluationPhase, phases_of
 
 
 class LogCallback(Callback):
@@ -14,8 +15,9 @@ class LogCallback(Callback):
     Args:
         file_name (str, optional): The file where to save the logs to.
             Defaults to "training_logs".
-        log_phase (EvaluationPhase, optional): What data to log.
-            Defaults to EvaluationPhase.ALWAYS, saving all data.
+        log_phase (EvaluationPhase | Collection[EvaluationPhase], optional): The
+            phase, or phases, whose losses are logged. Defaults to `ALWAYS`,
+            saving all data.
         log_interval (int, optional): How often to save the logs to disk.
             Defaults to -1, leading to saving whenever the trainer state
             is updating its internal logs.
@@ -25,14 +27,14 @@ class LogCallback(Callback):
     def __init__(
         self,
         file_name: str = "training_logs",
-        log_phase: EvaluationPhase = EvaluationPhase.ALWAYS,
+        log_phase: EvaluationPhase | Collection[EvaluationPhase] = ALWAYS,
         log_interval=-1,
         priority=-100,
     ):
         super().__init__(priority)
         self.log_interval = log_interval
         self.file_name = file_name
-        self.log_phase = log_phase
+        self.log_phase = phases_of(log_phase)
 
     @property
     def saves_data(self) -> bool:
@@ -64,10 +66,10 @@ class LogCallback(Callback):
             "iteration": last_entry.iteration,
         }
         for phase, losses in last_entry.losses.items():
-            if self.log_phase not in (phase, EvaluationPhase.ALWAYS):
+            if phase not in self.log_phase:
                 continue
             for name, value in losses.items():
-                logs[f"{phase.name.lower()}/{name}"] = value
+                logs[loss_key(phase, name)] = value
 
         return logs
 
@@ -78,7 +80,7 @@ class CSVLogger(LogCallback):
     def __init__(
         self,
         file_name: str = "training_logs",
-        log_phase: EvaluationPhase = EvaluationPhase.ALWAYS,
+        log_phase: EvaluationPhase | Collection[EvaluationPhase] = ALWAYS,
         log_interval=-1,
         priority=-100,
     ):
@@ -126,7 +128,7 @@ class TensorboardLogger(LogCallback):
     def __init__(
         self,
         file_name: str = "training_logs",
-        log_phase: EvaluationPhase = EvaluationPhase.ALWAYS,
+        log_phase: EvaluationPhase | Collection[EvaluationPhase] = ALWAYS,
         log_interval=-1,
         priority=-100,
     ):

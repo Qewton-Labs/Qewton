@@ -60,7 +60,11 @@ class DataLoader(DataNode[TensorType]):
             the Test split when `test_data_set` is given. Defaults to
             (1.0, 0.0, 0.0).
         shuffle_data (bool | CategoricalHyperparameter, optional): Whether
-            to shuffle the indices at the start of an epoch. Defaults to True.
+            the samples are shuffled before they are split and the training
+            split again at the start of each epoch. The other splits keep
+            their order, so every validation sees the same batches; to
+            predict, the loader provides all samples of `data_set` as they
+            are ordered there. Defaults to True.
         shuffle_seed (int | None, optional): Seed of the order of the
             samples. None (default) draws it from the backend's generator
             when the loader is created, so `set_seed` determines it.
@@ -127,7 +131,6 @@ class DataLoader(DataNode[TensorType]):
         self._rng = np.random.default_rng(self._order_seed)
         self._phase_rngs: dict[EvaluationPhase, np.random.Generator] = {}
         self.permutation = []
-        self.unsplit_permutation = []
         self.test_permutation = []
         self._permutation_splits = {}
         self._phase_data_sets = {}
@@ -201,7 +204,6 @@ class DataLoader(DataNode[TensorType]):
             self.permutation = np.arange(len(self.data_set))
             if self.test_data_set is not None:
                 self.test_permutation = np.arange(len(self.test_data_set))
-        self.unsplit_permutation = self.permutation.copy()
 
     def _setup_iteration(self):
         """Draws the order of the samples and splits it for the evaluation
@@ -214,9 +216,9 @@ class DataLoader(DataNode[TensorType]):
 
     def _split_permutation(self):
         """Splits the order of the samples for the evaluation phases. The
-        splits are views of `permutation`; the order of `ALWAYS`, which
-        holds the samples of all splits, is one of its own, since
-        reshuffling it would move samples between them."""
+        splits are views of `permutation`; `PREDICT` takes all samples of
+        the data set in their own order, so its values belong to them one
+        by one."""
         n_samples = len(self.permutation)
         r_train, r_val, _ = self.splitting_ratio
 
@@ -234,13 +236,13 @@ class DataLoader(DataNode[TensorType]):
             EvaluationPhase.TRAIN: self.permutation[0:train_end],
             EvaluationPhase.VALIDATION: self.permutation[train_end:val_end],
             EvaluationPhase.TEST: test_indices,
-            EvaluationPhase.ALWAYS: self.unsplit_permutation,
+            EvaluationPhase.PREDICT: np.arange(n_samples),
         }
         self._phase_data_sets = {
             EvaluationPhase.TRAIN: self.data_set,
             EvaluationPhase.VALIDATION: self.data_set,
             EvaluationPhase.TEST: test_data_set,
-            EvaluationPhase.ALWAYS: self.data_set,
+            EvaluationPhase.PREDICT: self.data_set,
         }
 
     def __len__(self):
@@ -253,10 +255,15 @@ class DataLoader(DataNode[TensorType]):
             return samples // self.batch_size
         return math.ceil(samples / self.batch_size)
 
-    @property
-    def validation_batches(self) -> int:
-        samples = int(self.splitting_ratio[1] * len(self.data_set))
-        return math.ceil(samples / self.validation_batch_size)
+    def batch_sizes_in(self, phase: EvaluationPhase) -> list[int]:
+        size = self.batch_size_in(phase)
+        full, rest = divmod(len(self._permutation_splits[phase]), size)
+        dropped = self.drop_last and phase == EvaluationPhase.TRAIN
+        return [size] * full + ([rest] if rest and not dropped else [])
+
+    def restart(self, phase: EvaluationPhase) -> None:
+        self._progress[phase] = 0
+        self._on_device.last_batches.pop(phase, None)
 
     @property
     def input_ports(self) -> list[InputPort]:
@@ -279,8 +286,8 @@ class DataLoader(DataNode[TensorType]):
         """Executes the data loading for one batch.
 
         Returns the batch at the current position of the split of the
-        current phase on the device, advances the position (reshuffling the
-        split once it is exhausted) and starts the next batch. Each phase
+        current phase on the device, advances the position (starting the
+        split again once it is exhausted) and starts the next batch. Each phase
         keeps its own position: a validation run in between does not move
         the training data. In the step of the last batch of the phase
         (:meth:`~qewton.graphs.nodes.Node.set_step`), returns that batch
@@ -307,15 +314,15 @@ class DataLoader(DataNode[TensorType]):
 
     def _batch_start(self, split_indices: np.ndarray) -> int:
         """Where the next batch of the current split starts; at the end of
-        the split, the split starts again (reshuffled)."""
+        the split, the split starts again (in training reshuffled)."""
         if self._progress.get(self.mode, 0) >= self._end_of(split_indices):
             self._restart_split(split_indices)
         return self._progress.get(self.mode, 0)
 
     def _batch_done(self, split_indices: np.ndarray, stop: int) -> None:
         """The batch up to `stop` is taken: the position moves there, and at
-        the end of the split the split starts again (reshuffled; a batch
-        must be taken from the order before)."""
+        the end of the split the split starts again (in training
+        reshuffled; a batch must be taken from the order before)."""
         self._progress[self.mode] = stop
         if stop >= self._end_of(split_indices):
             self._restart_split(split_indices)
@@ -402,13 +409,12 @@ class DataLoader(DataNode[TensorType]):
 
     def _restart_split(self, split_indices: np.ndarray) -> None:
         self._progress[self.mode] = 0
-        if self.shuffle_data.value:
+        if self.shuffle_data.value and self.mode == EvaluationPhase.TRAIN:
             if self.mode not in self._phase_rngs:
                 order = np.random.SeedSequence(self._order_seed, spawn_key=(self.mode.value,))
                 self._phase_rngs[self.mode] = np.random.default_rng(order)
             self._phase_rngs[self.mode].shuffle(split_indices)
-            # splits are views of one permutation: every order changed
-            self._on_device.placed_splits = {}
+            self._on_device.placed_splits.pop(self.mode, None)
 
     def _start_batch(self, start: int) -> "_StartedBatch":
         """The batch of the current split from position `start`: the one
@@ -502,8 +508,6 @@ class DataLoader(DataNode[TensorType]):
             for phase, state in json.loads(self._phase_rngs)
         }
         self._permutation_splits = {}
-        # files saved before `ALWAYS` had an order of its own
-        self.__dict__.setdefault("unsplit_permutation", np.array(self.permutation))
         # a loader that was set up has an order (an array; else an empty list)
         if len(self.permutation) > 0:
             self._split_permutation()
@@ -518,13 +522,7 @@ class DataLoader(DataNode[TensorType]):
             return self.splitting_ratio[1] > 0.0
         if phase == EvaluationPhase.TEST:
             return self.test_data_set is not None or self.splitting_ratio[2] > 0.0
-        if phase == EvaluationPhase.ALWAYS:
-            return (
-                self.splitting_ratio[0] > 0.0
-                and self.splitting_ratio[1] > 0.0
-                and (self.test_data_set is not None or self.splitting_ratio[2] > 0.0)
-            )
-        return False
+        return True  # to predict: all samples
 
 
 class LoaderDeviceState:

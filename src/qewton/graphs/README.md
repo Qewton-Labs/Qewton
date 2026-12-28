@@ -72,6 +72,7 @@ from qewton.optim import EvaluationPhase
 
 graph.seed(0)                            # random draws depend on seed, phase and step
 graph.run(EvaluationPhase.VALIDATION)    # the next step of that phase
+graph.run()                              # PREDICT: all data in its own order
 graph.run(compiled=True, keep=[port])    # traceable parts compiled; keeps only what is read later and `keep`
 graph.run(constant=True)                 # every value kept without derivative graphs
 ```

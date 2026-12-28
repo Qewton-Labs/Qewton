@@ -1,3 +1,5 @@
+from collections.abc import Collection
+
 from qewton.constraints.base import Constraint, ConstraintObjective
 from qewton.config.data_configurations import DataConfiguration, DynamicDataConfiguration
 from qewton.config.errors import StructureUnknown
@@ -18,7 +20,7 @@ from qewton.algorithms.building_blocks.math import (
     Sum,
     Add,
 )
-from qewton.optim.base import EvaluationPhase
+from qewton.optim.base import ALWAYS, EvaluationPhase
 from qewton.backends.selection import backend_or_in_use
 
 
@@ -49,7 +51,7 @@ class MetricConstraint(Constraint):
         target_config: DataConfiguration = DataConfiguration.empty(),
         name="MetricConstraint",
         relative: bool | BooleanHyperparameter = False,
-        evaluated_in_mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        evaluated_in_mode: EvaluationPhase | Collection[EvaluationPhase] = ALWAYS,
         weight: float | ContinuousHyperparameter = 1,
         backend=None,
         epsilon=1e-6,
@@ -103,7 +105,7 @@ class MSEConstraint(MetricConstraint, GraphNode):
         self,
         name="MSEConstraint",
         relative: bool | BooleanHyperparameter = False,
-        evaluated_in_mode: EvaluationPhase = EvaluationPhase.ALWAYS,
+        evaluated_in_mode: EvaluationPhase | Collection[EvaluationPhase] = ALWAYS,
         weight: float | ContinuousHyperparameter = 1,
         activation_condition: ConstraintWeightFunction | None = None,
         backend=None,

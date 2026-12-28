@@ -137,7 +137,7 @@ def test_a_tuning_tells_hyperparameters_of_one_name_apart(processes, tmp_path, m
     ).run()
     rows = sorted((row["Learning Rate"], row["Learning Rate_2"]) for row in _table())
     assert rows == [("0.001", ""), ("0.001", ""), ("0.1", "0.2"), ("0.1", "0.3")]
-    assert all(row["mse"] for row in _table())  # every trial ran
+    assert all(row["train/mse"] for row in _table())  # every trial ran
 
 
 def test_a_hyperparameter_used_in_operations_only_is_tuned(tmp_path, monkeypatch):
