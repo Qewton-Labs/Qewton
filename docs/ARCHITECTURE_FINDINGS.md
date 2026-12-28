@@ -40,7 +40,6 @@ concepts named under "Fix" are proposals (section 8 there).
 | **F20** | Geometries hold float32 whatever they are given. The size h of a cell computed from them has a relative error of about 6e-8/h, too much for classical solvers on fine meshes. | `Float32` is written into the geometries 43 times. | A precision that is set once, with R18. |
 | **F21** | algorithms, constraints, data, graphs, optim and visualization import each other. | `optim/parameters`, `EvaluationPhase`, `graphs/pipelines` and `data/data_processing` lie in the wrong package. | Three moves; computed, not only estimated. |
 | **F22** | A phase cannot choose what it optimizes: always all objectives over all parameters. The optim README names it as goal 4. | `OptimizationPhase` has no argument for it. | `Objective`. |
-| **F23** | Without TensorFlow, two test modules cannot be collected, so parallel training is not tested there. | `_marks` in `test_matrix_placed_runs.py` and `test_matrix_placed_training.py` reads the name of a backend that is `None`. | Skip backends that are not installed first. |
 
 Smaller: `DataConfiguration.replace` drops the element type; `DataConfiguration.get_slice`
 reads an attribute that does not exist and is never called; `Graph.config_of` tells two

@@ -35,14 +35,17 @@ PARTS = {
 
 
 def _marks(param) -> tuple:
-    """The marks of a backend's cases: those other than torch are slow."""
+    """The marks of a backend's cases: those other than torch are slow (one
+    that is not installed is skipped already)."""
     (backend,) = param.values
-    return param.marks if backend.__name__ == "TorchBackend" else (*param.marks, pytest.mark.slow)
+    if backend is None or backend.__name__ == "TorchBackend":
+        return param.marks
+    return (*param.marks, pytest.mark.slow)
 
 
 def _params():
     for param in DL_BACKEND_PARAMS:
-        for world in WORLDS[param.values[0].__name__]:
+        for world in WORLDS[param.id]:
             yield pytest.param(param.values[0], world, marks=_marks(param), id=f"{param.id}-{world}")
 
 
