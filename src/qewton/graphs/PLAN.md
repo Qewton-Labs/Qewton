@@ -1,0 +1,211 @@
+# PLAN: Placement of nodes and transfers between them
+
+Working file of the placement rework (requirements in [SPEC.md](SPEC.md));
+folded into the package documents and deleted when the work is done.
+
+## Findings: what the library does today
+
+- **T1** `DataParallel` is a placement of a run only: the trainer starts
+  the ranks and `Graph.to(placement)` keeps it in `Graph._placement` for
+  `Splits`; every node records the device of its process
+  (`placement.local_device`, `cuda(0)` on every rank of GPUs). No node
+  knows that it runs over several devices.
+- **T2** A trainer places every node of its graphs on its `device`
+  (default `cpu`) before setup and moves nothing back; after a
+  `DataParallel` training the nodes lie on the first device of the
+  placement. Hence S1 works today and S2 fails (a new sampler on `cpu`,
+  the model on the GPU).
+- **T3** Edges between devices behave differently per backend: torch
+  raises, JAX refuses committed arrays on different devices, TF copies
+  silently.
+- **T4** Geometries hold two different facts, by design (geometries
+  DECISIONS): `geometry.device` is where their data lies, the `device`
+  argument of their methods where a result is made, so that one geometry
+  serves nodes on several devices without copies. Their related data and
+  geometries are marked `BackendData`. This stays.
+- **T5** Placements are not saved.
+- **T6** backends DECISIONS (R24) already expects a placement of devices
+  and the dims it divides with the first stage beyond data parallelism.
+- **T7** `cuda_available()` asks `nvidia-smi`; with driver and NVML
+  library out of step it reports no GPU although the backends compute on
+  it, and GPU tests are skipped silently.
+- **T8** Measured 2026-12-27 (3 backends × CPU, one GPU, `DataParallel` on
+  2 GPUs × eager, compiled × 7 kinds of plots): plotting the same graph
+  after a training works on this branch and on `main` before the rework;
+  only a graph of its own with a new sampler fails.
+- **T9** A `DataLoader` placed on a rank keeps its data set where it is (host
+  memory), gathers its part of the batch and starts the next one ahead. Every
+  rank holds the whole data set in memory (data DA2).
+
+## Model
+
+**Placement** (of a node): where it computes. A `Device` (one device), a
+`DataParallel` placement (several devices, one rank each), later a mesh
+of devices with the dims it divides (R24). A placement is a value object;
+`world`, `devices` and `local_device` are its common interface. A node
+holds its placement (`Node.placement`, None if not placed); its device in
+this process (`Node.device`) is derived.
+
+**Placement of a value**: the devices it lies on and which of its dims are
+divided over them. The plan derives it, it is not set or stored on the node.
+A node's placement names the devices and the *kind* of division
+(`DataParallel`: the sample dims of the sources, `DataNode.sample_axes`);
+which dims these are is known only in a graph, by matching, and `Splits`
+follows them through it (`axis_of`). Two values have the same placement only
+if nothing has to change: same devices and same divided dims.
+
+**Resolution** (when the plan is made, once per plan):
+
+1. A node with a placement computes on it; its inputs are expected there.
+2. A node without placement computes where its inputs are, if all of them
+   have one placement; without inputs (a source never placed) on the CPU.
+3. A node without placement whose inputs have different placements is an
+   error (P6): nothing tells which side is meant; the error names the
+   node, the placements and `to`.
+4. Wherever a value's placement differs from the one its consumer expects,
+   the edge is a transfer edge.
+
+**Transfer edge**: an edge whose ends differ in device, division or
+backend; axes and element types match as at every edge. The declared
+configurations of the nodes hold no device: saved graphs would depend on the
+machine, and every move would match anew. The description of a value in the
+planned graph holds both, its configuration and its placement, so the two
+ends of a transfer edge show what changes.
+
+The plan runs a transfer edge as a step of its own, which writes the value
+at a place shared by every consumer that expects it there. It is no node of
+the graph; a frontend may draw it like a small one.
+
+| Differs in | Inserted | How |
+|---|---|---|
+| device | automatically | copy (`backend.to`, differentiable) |
+| backend | where the edge allows it: `connect(..., convert=True)`, or a flag of `Graph.tracker` for edges made by calls; else `DataConfigMismatchError`, which names this fix | DLPack, else NumPy; no gradients |
+| division | R24 | divide, gather, combine, from `Splits` |
+
+A bundle (a mesh on a port) is transferred as a copy of the tensors its
+`BackendData` marks name. A derivative with respect to a value transferred
+between devices (S3) needs no special case, as the transfer lies on its path
+like any step. Compiled regions end at transfers. A training that needs a
+gradient through a conversion is refused before it runs.
+
+**Visibility**: `Graph.transfers` lists the transfer edges with both ends. A
+trainer logs those of its step once when it starts. Each runs in a profiler
+scope of its own (`Component.TRANSFER`), where time and size are looked up
+when needed; nothing is computed for display. The copies of a `NumPyNode` to
+the host (inside `numpy_call`) get the same scope.
+
+**Trainer**: `device` given: places every node of its graphs (as today).
+`device` not given (the new default): keeps the placements; the world of
+a run is that of the placements found (one rank until R24).
+
+**Saving**: placements are transient by default; saving can include them
+(e.g. `save(..., placements=True)`) and loading can apply them.
+
+**Branches**: a node with several inputs follows rules 1–3; independent
+branches stay independent steps of the plan, so running them
+concurrently later (on different devices, with transfers started early by
+`transfer.start`, R19) needs no change of the model.
+
+## Decisions (2026-12-28)
+
+- **D1** Every node has a placement; `DataParallel` becomes a placement of
+  nodes, not only of a run. Explicit transfer nodes were considered (they
+  are well defined once placements are global) and rejected for G1: most
+  uses would have to insert them by hand.
+- **D2** The placement of a value includes the divided dims, not only the devices: equal
+  devices with different divisions are different placements (G2, G3).
+- **D3** Transfers are inserted by the plan automatically and are visible
+  (P5); visible means listed, measured and reported, later drawn at the
+  edges.
+- **D4** Ambiguity is an error, not a guess (rule 3).
+- **D5** A trainer without `device` keeps the placements; with `device`
+  it places everything as today.
+- **D6** Placements are saved only when asked, so graphs load on other
+  machines.
+- **D7** Geometries keep their device and the device argument of their
+  methods (T4).
+- **D8** Complexity lives in graph, plan, matching, trainer, parallel
+  runs and the moving and saving machinery; extensions stay simple
+  (CODE_DESIGN).
+- **D9** A whole compiled step over several devices is an error in JAX
+  (XLA compiles a function for one device); torch and TF run it.
+- **D10** Until R24, a transfer from or to a `DataParallel` placement
+  (other devices or other divisions) is an error that names the stage.
+- **D11** One word, placement, for nodes and values; no `Layout` (a class of
+  `visualization`).
+- **D12** After a training over ranks the nodes of the calling process are
+  placed on the first device, as today; `DataParallel` stays with the
+  trainer. Plots run on one device by default: the ranks have ended, and
+  inner values would have to be gathered.
+- **D13** Devices and backends change at one kind of edge, the transfer edge.
+  A change of device is automatic. A change of backend is allowed at the edge
+  explicitly, so the dtype keeps its meaning in matching and a graph moved
+  only in part is still an error. No conversion nodes (none exists; backends
+  DECISIONS R6 is changed).
+- **D14** No gradients between two deep learning backends: rarely sensible,
+  and not worth the machinery. `NumPyNode` with its own rule stays the way
+  to train through other libraries.
+
+## Checked against the use cases (2026-12-28)
+
+Against [docs/USE_CASES.md](../../../docs/USE_CASES.md). What needs care:
+
+- **Loops** (RU8): a compiled loop body runs on one device, as a region.
+- **Split meshes** need an exchange between neighbours, a
+  transfer kind of R24.
+
+backends DECISIONS (R24) names explicit redistribution nodes for a sample
+split meeting a domain split; D3 replaces them and changes that text.
+
+## Spike results (2026-12-27, RTX A6000, scratch scripts)
+
+| | eager | compiled region | whole compiled step |
+|---|---|---|---|
+| torch | correct | correct | correct, also with the copy inside |
+| JAX | correct | correct with the copy between regions | refuses arguments on two devices |
+| TF | correct | correct | correct |
+
+Checked: the derivative with respect to sampled points across the copy
+(as `v.gradient(x)`) and the gradient with respect to the weights, for
+CPU → GPU, GPU → CPU and GPU 0 → GPU 1; every gradient lies on the device
+of its parameter. torch compiles no differentiated region
+(`TorchBackend.compile`), so derivatives across a copy run eagerly there.
+Not yet checked: TF's placement of the operations inside compiled regions
+next to a transfer (`test_matrix_placement` will).
+
+## Open questions
+
+- **Q1** The API of saving placements (an argument of `save`/`load`, or a
+  call on the loaded graph).
+- **Q2** Loading ahead, proposed: data stay in host memory, and the framework
+  prepares the next batch and starts its way to the devices of its consumers
+  (`transfer.start`) while a step runs, for every source. Today `DataLoader`
+  does this itself, and only if it is placed on the device; a transfer edge
+  behind a loader on the CPU would wait in every step (T9). It needs sources
+  that give the batch of a phase and step on request (F18), and is designed
+  with a simpler interface for data nodes.
+- **Q3** Which rank runs a node placed on one device in a run over
+  several ranks (R24).
+- **Q4** Running independent branches concurrently (later).
+- **Q5** The placement type of R24 (a mesh and the dims it divides) and
+  how `DataParallel` becomes one case of it.
+- **Q6** A node without placement that holds data (e.g. a parameter node
+  never placed): its placement is unknown; today no transfer is inserted at
+  it. Whether `setup` should give it the CPU like a source.
+- **Q7** `problems` (branch `NewEquations`) has a class `Placement` with
+  another meaning; one of the two needs another name before the merge.
+
+## Stages
+
+1. `Node.placement` with the derived `Node.device`; `Graph.to`, trainer
+   and `GraphNode` set placements; `DataParallel` as placement of nodes
+   (P1).
+2. Placements of values and resolution in the plan; transfer steps; regions end at
+   transfers; errors of P6 (P2, P3, P4, P6).
+3. Visibility: `Graph.transfers`, `Component.TRANSFER`, the trainer's
+   report (P5).
+4. Transfer edges between backends (P12).
+5. Trainer default and saving (P7, P8); `visualize` moves back (P9).
+6. Available devices from the backends (P10).
+7. Documents: graphs, backends, optim, config README/DECISIONS/
+   REQUIREMENTS; this file and SPEC deleted.
