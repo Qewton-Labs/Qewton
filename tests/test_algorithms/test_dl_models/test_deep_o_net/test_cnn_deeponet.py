@@ -36,7 +36,7 @@ def evaluated(model, device, *values):
     for value, port in zip(values, model.input_ports):
         graph.connect(Values(value), port)
     graph.setup()
-    model.to(device=device)
+    model.to(device)
     graph.run()
     return graph.value_of(model.output_ports[0])
 
@@ -187,7 +187,7 @@ def test_cnn_deeponet_setup_reinitializes_graph(backend, device):
 
     branch_points = backend.math.zeros((4, 3, 20), device=device)
     trunk_points = backend.math.zeros((4, 5, 2), device=device)
-    model.to(device=device)
+    model.to(device)
     output = model(branch_points, trunk_points)
     assert output.shape == (4, 5, 3)
 

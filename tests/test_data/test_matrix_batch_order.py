@@ -68,8 +68,8 @@ def _take(loader, phase=TRAIN) -> list[int]:
     loader.set_mode(phase)
     x, u = loader.forward()
     backend = loader.backend
-    if loader._device is not None:
-        assert backend.device_of(x) == loader._device
+    if loader.device is not None:
+        assert backend.device_of(x) == loader.device
     x, u = backend.to_numpy(x)[:, 0], backend.to_numpy(u)[:, 0]
     np.testing.assert_array_equal(u, -x)
     return [int(i) for i in x]
@@ -146,7 +146,7 @@ def check_a_device_change_moves_the_next_batch(loader):
     unmoved = copy.deepcopy(loader)
     first = _take(loader)
     gpu = torch.cuda.is_available() and loader.backend.__name__ != "NumPyBackend"
-    loader.to(cpu if loader._device != cpu or not gpu else cuda(0))
+    loader.to(cpu if loader.device != cpu or not gpu else cuda(0))
     assert [first] + [_take(loader) for _ in range(3)] == [_take(unmoved) for _ in range(4)]
 
 

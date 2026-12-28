@@ -177,13 +177,7 @@ next to a transfer (`test_matrix_placement` will).
 
 - **Q1** The API of saving placements (an argument of `save`/`load`, or a
   call on the loaded graph).
-- **Q2** Loading ahead, proposed: data stay in host memory, and the framework
-  prepares the next batch and starts its way to the devices of its consumers
-  (`transfer.start`) while a step runs, for every source. Today `DataLoader`
-  does this itself, and only if it is placed on the device; a transfer edge
-  behind a loader on the CPU would wait in every step (T9). It needs sources
-  that give the batch of a phase and step on request (F18), and is designed
-  with a simpler interface for data nodes.
+- **Q2** Data nodes and loading ahead: see the proposal below.
 - **Q3** Which rank runs a node placed on one device in a run over
   several ranks (R24).
 - **Q4** Running independent branches concurrently (later).
@@ -195,12 +189,50 @@ next to a transfer (`test_matrix_placement` will).
 - **Q7** `problems` (branch `NewEquations`) has a class `Placement` with
   another meaning; one of the two needs another name before the merge.
 
+## Proposal: data nodes (not agreed)
+
+The case it is checked against: `MeshDataLoader` (branch
+`GraphNeuralNetwork`), whose batches hold samples of one mesh each and output
+that mesh. Only these two things are its own. It overrides seven methods of
+`DataLoader`, four of them private (order, end of a batch, values of a batch,
+number of batches, `__len__`, `training_batches`, `to`), and `DataLoader` got
+three hooks for it.
+
+**New data is a data set, never a node.** A `DataSet` says:
+
+- `data_configs`, `__len__`, `get_batch(indices)`; the other methods, abstract
+  today, get defaults made from `get_batch`;
+- optionally `groups`: the group of every sample; a batch holds samples of one
+  group. The mesh of a sample is its group.
+
+A mesh is then one more entry of `data_configs` and `get_batch`, moved like any
+bundle (the tensors its marks name). `DataLoader(mesh_data, batch_size=16)`
+replaces `MeshDataLoader`.
+
+**A new source is a `DataNode`** that declares its outputs and makes `n`
+samples for the current step (`samples(n)`, random draws from the key of the
+step).
+
+**The framework does the rest**, once for every source: the part of the rank,
+the order of the samples as a function of seed, phase and step (F18; so a
+step repeated gives the same batch without remembering it), preparing the next
+batch while a step runs, and its transfer to the device of its consumers (T9),
+so data in host memory stay there and no step waits.
+
+Open in it:
+
+- a group may end in a batch smaller than the number of ranks, an error today;
+- gathering batches inside a compiled step (data on the device) must stay as
+  fast as today;
+- `ProductSampler`, mesh mode and `cache` of the samplers have to fit
+  `samples(n)`.
+
 ## Stages
 
-1. `Node.placement` with the derived `Node.device`; `Graph.to`, trainer
+1. (built 2026-12-28) `Node.placement` with the derived `Node.device`; `Graph.to`, trainer
    and `GraphNode` set placements; `DataParallel` as placement of nodes
    (P1).
-2. Placements of values and resolution in the plan; transfer steps; regions end at
+2. (after the data nodes are decided) Placements of values and resolution in the plan; transfer steps; regions end at
    transfers; errors of P6 (P2, P3, P4, P6).
 3. Visibility: `Graph.transfers`, `Component.TRANSFER`, the trainer's
    report (P5).

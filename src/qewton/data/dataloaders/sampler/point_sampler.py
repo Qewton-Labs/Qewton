@@ -330,7 +330,7 @@ class PointSampler(DataNode[TensorType]):
         """
         self.mesh_mode = True
         self.current_mesh_max_vertex_distance = max_vertex_distance
-        self.current_mesh_device = device if device is not None else self._device
+        self.current_mesh_device = device if device is not None else self.device
         # Only the number of points is needed here, so the mesh is counted
         # where it is built by default; the forward pass builds (and caches)
         # it on the mesh mode's device.
@@ -474,7 +474,7 @@ class PointSampler(DataNode[TensorType]):
             # The reference geometry may live on another device than this
             # sampler and the model it feeds.
             points = self.backend.to(
-                self.backend.build_tensor(geometry.discretization_points), self._device
+                self.backend.build_tensor(geometry.discretization_points), self.device
             )
             # A structured reference (e.g. a grid, or a product of point sets)
             # is evaluated as a flat batch of points; Graph.visualize()

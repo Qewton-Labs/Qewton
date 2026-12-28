@@ -1,3 +1,4 @@
+from qewton.config.devices import cpu
 from qewton.config.variables import Variable
 from qewton.data.dataloaders.sampler.grid_sampler import GridSampler
 from qewton.data.dataloaders.sampler.point_sampler import discretization_mode
@@ -13,13 +14,13 @@ def _sampler():
 class TestSetMeshModeDevice:
     def test_defaults_to_the_samplers_own_current_device(self):
         sampler = _sampler()
-        sampler._device = "cpu"
+        sampler.to(cpu)
         sampler.set_mesh_mode(max_vertex_distance=0.5)
-        assert sampler.current_mesh_device == "cpu"
+        assert sampler.current_mesh_device == cpu
 
     def test_an_explicit_device_overrides_the_samplers_own(self):
         sampler = _sampler()
-        sampler._device = "cpu"
+        sampler.to(cpu)
         sampler.set_mesh_mode(max_vertex_distance=0.5, device="some-other-device")
         assert sampler.current_mesh_device == "some-other-device"
 

@@ -48,7 +48,7 @@ flowchart TD
 | Plan | the steps and what was decided about them | `Plan`, `Step`, `Region` | [graphs](../src/qewton/graphs/DECISIONS.md) |
 | Constraint | a loss or a metric | `Constraint` | [constraints](../src/qewton/constraints/README.md) |
 | Backend | which library computes, in parts such as `math`, `grad`, `optim` | `ComputingBackend`, `DeepLearningBackend` | [backends](../src/qewton/backends/README.md) |
-| Device | where a node computes; `DataParallel` runs a training on several | `Device`, `DataParallel` | [backends](../src/qewton/backends/README.md#several-devices) |
+| Device | where a node computes (`Node.placement`); `DataParallel`: on several, one process each | `Device`, `DataParallel` | [backends](../src/qewton/backends/README.md#several-devices) |
 
 ## 4. Packages
 

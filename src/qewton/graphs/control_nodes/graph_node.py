@@ -305,7 +305,7 @@ class GraphNode(Node[TensorType]):
 
         This method is intended to be called during the `setup` phase of the node,
         not during initialization, to allow for dynamic graph construction. The
-        nodes of `graph` are placed on the device of this node before they
+        nodes of `graph` are placed like this node before they
         are set up, so what they make (e.g. drawn parameters) is made there.
 
         Args:
@@ -316,9 +316,9 @@ class GraphNode(Node[TensorType]):
                 mapping.
         """
         self._graph = graph
-        if self._device is not None:
+        if self.placement is not None:
             for node in graph.nodes:
-                node.to(self._device)
+                node.to(self.placement)
         self.update_inner_input_ports(input_ports)
         self.update_inner_output_ports(output_ports)
         self._graph.setup(plan=False)

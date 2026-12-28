@@ -120,15 +120,15 @@ class ParameterNode(Node[TensorType]):
         key: further draws independent of these and of each other, e.g. one
         per member of a `Vectorized` node."""
         random = self.backend.random
-        with self._placement(()):
+        with self._computing(()):
             seed, number = self._initial_key or (random.seed(), 0)
             key = random.fold_in(random.fold_in(random.key(seed), self.INITIAL_VALUES), number)
             if variant is not None:
                 key = random.fold_in(key, variant)
             with random.keyed(key):
                 values = self.init.values(self.backend, tuple(hp.value for hp in self.shape), self.dtype, self.fans)
-        if self._device is not None:  # a library drawing on the host (torch)
-            values = self.backend.param.to(values, self._device)
+        if self.device is not None:  # a library drawing on the host (torch)
+            values = self.backend.param.to(values, self.device)
         return values
 
     def _parameter(self) -> Any:

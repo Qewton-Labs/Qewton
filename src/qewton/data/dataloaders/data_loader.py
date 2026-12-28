@@ -335,7 +335,7 @@ class DataLoader(DataNode[TensorType]):
         if not arrays:
             return False
         device = self.backend.device_of(arrays[0])
-        return self._device is None or self._device == device
+        return self.device is None or self.device == device
 
     def step_inputs(self) -> tuple[tuple, tuple]:
         """The data arrays (fixed) and the order of the split on the device,
@@ -420,10 +420,10 @@ class DataLoader(DataNode[TensorType]):
         ):
             return started
         values = data_set.get_batch(self._placed_split()[start:stop])
-        if self._device is None:
+        if self.device is None:
             transfer = CompletedTransfer(values)
         else:
-            transfer = self.backend.transfer.start(values, self._device)
+            transfer = self.backend.transfer.start(values, self.device)
         return _StartedBatch(data_set, indices, transfer)
 
     def _placed_split(self):
@@ -460,7 +460,7 @@ class DataLoader(DataNode[TensorType]):
         of the batches goes on where it was."""
         source = self.backend
         changes_backend = move.changes_backend(source)
-        if changes_backend or (move.device is not None and move.device != self._device):
+        if changes_backend or (move.device is not None and move.device != self.device):
             self._on_device = LoaderDeviceState()
         super()._moved_with(move)
         if changes_backend:

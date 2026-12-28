@@ -39,7 +39,7 @@ drops the last batch by default (`drop_last=True`), so it compiles once.
 
 ## Each rank takes its part of a batch
 In a run over N ranks (backends DECISIONS) a source provides the part of
-its rank (`DataNode.provide_part`, set by the placement): of n samples,
+its rank (`DataNode.provide_part`, from its placement): of n samples,
 rank r gets `n//N + (r < n%N)` consecutive ones, rank 0 first. A batch
 that does not divide by N is still divided, not held whole by every rank:
 the parts exist so that a batch need not fit one device. Means over parts

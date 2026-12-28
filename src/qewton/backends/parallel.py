@@ -22,7 +22,7 @@ import numpy as np
 
 from qewton.backends.base import Backend, TensorType
 from qewton.backends.profile import Component, Scope
-from qewton.config.devices import CPU, Device
+from qewton.config.devices import CPU, DataParallel, Device
 
 if TYPE_CHECKING:
     from qewton.backends.base import ComputingBackend
@@ -145,6 +145,16 @@ def gathered(backend: type[ComputingBackend], value: Any) -> list[Any]:
     padded[: data.size] = data
     every = backend.to_numpy(backend.parallel.all_gather(backend.build_tensor(padded, qd.Int32))).reshape(world, -1)
     return [pickle.loads(row[:size].astype(np.uint8).tobytes()) for row, size in zip(every, sizes)]
+
+
+def check_ranks(backend: type[ComputingBackend], placement: Device | DataParallel) -> None:
+    """Raise a `ValueError` unless as many ranks run as `placement` has
+    devices."""
+    if backend.parallel.world() != placement.world:
+        raise ValueError(
+            f"The computation is placed over {placement.world} devices but runs on "
+            f"{backend.parallel.world()} ranks; run it on ranks (`run_on_ranks` or a launcher)."
+        )
 
 
 def agreed(backend: type[ComputingBackend], value: int) -> int:

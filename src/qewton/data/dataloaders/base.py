@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 from qewton.graphs.nodes import NodeState
 from qewton.graphs.node_properties import NodeProperty
 from qewton.backends import Backend, TensorType
+from qewton.backends.moving import Move
+from qewton.backends.parallel import check_ranks
 from qewton.backends.profile import Component
 from qewton.config.axes import Axes
 from qewton.config.devices import cpu
@@ -93,8 +95,8 @@ class DataNode(Node[TensorType]):
 
     properties = frozenset({NodeProperty.STATEFUL})
     component = Component.DATA
-    #: The device it provides data on; a loaded node provides it on the CPU.
-    _device = Transient(cpu)
+    #: Where it provides data; a node never placed provides it on the CPU.
+    _placement = Transient(cpu)
     #: (rank, world): the part of its samples it provides (`provide_part`).
     _part = Transient((0, 1))
     #: Whether the parts of the samples it provided last are of the same
@@ -173,9 +175,22 @@ class DataNode(Node[TensorType]):
     def provide_part(self, rank: int, world: int) -> None:
         """Provide only the part of rank `rank` of `world` ranks of the
         samples of every batch: an equal, contiguous part along
-        `sample_axes` (rank 0 the first). Set by a graph placed over
-        several ranks (`Graph.to`); `provide_part(0, 1)` provides all."""
+        `sample_axes` (rank 0 the first). Follows from the placement of the
+        node (:meth:`to`); `provide_part(0, 1)` provides all."""
         self._part = (rank, world)
+
+    def _moved_with(self, move: Move) -> None:
+        """As :meth:`Node._moved_with`; placed over several ranks, the node
+        provides the part of this rank from now on, else all samples."""
+        world = 1 if move.placement is None else move.placement.world
+        if world > 1:
+            check_ranks(self.backend, move.placement)
+        super()._moved_with(move)
+        if move.placement is None:
+            return
+        part = (self.backend.parallel.rank(), world) if world > 1 else (0, 1)
+        if part != self._part:
+            self.provide_part(*part)
 
     def _part_of(self, n: int) -> slice:
         """The positions of this node's part among `n` samples: consecutive

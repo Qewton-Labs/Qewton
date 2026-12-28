@@ -53,7 +53,7 @@ from typing import Annotated, Any, get_args, get_origin
 
 from qewton.backends.base import Backend
 from qewton.backends.selection import backend_of
-from qewton.config.devices import Device, device_named
+from qewton.config.devices import DataParallel, Device, device_named
 
 _moves = 0
 _current: ContextVar[Move | None] = ContextVar("move", default=None)
@@ -136,11 +136,12 @@ def _own_backend(obj: Any) -> type[Backend] | None:
 
 @contextmanager
 def moving(
-    obj: Any, device: Device | str | None, backend: type[Backend] | None
+    obj: Any, placement: Device | DataParallel | str | None, backend: type[Backend] | None
 ) -> Iterator[Move | None]:
-    """The move of `obj` to `device` (a device or its name, see
-    :func:`~qewton.config.devices.device_named`) and `backend` (None keeps
-    each), within
+    """The move of `obj` to `placement` (a device, its name, see
+    :func:`~qewton.config.devices.device_named`, or a placement over several
+    ranks, whose data lies on the device of this rank) and `backend` (None
+    keeps each), within
     the move in progress or one started here. Yields the move while `obj`
     moves, after its marked attributes moved and before its `backend`
     becomes the new one, for what the class moves beyond its marks; None
@@ -153,20 +154,20 @@ def moving(
             progress, or a tensor is left behind.
     """
     global _moves
-    if isinstance(device, str):
-        device = device_named(device)
+    if isinstance(placement, str):
+        placement = device_named(placement)
     current = _current.get()
     if current is not None:
-        if backend is not current.target or (device is not None and device != current.device):
+        if backend is not current.target or (placement is not None and placement != current.placement):
             raise ValueError(
                 f"A move to {current} is in progress; an object it reaches cannot "
                 f"move to another backend or device."
             )
-        with current.devices_kept(device is None and current.device is not None):
+        with current.devices_kept(placement is None and current.placement is not None):
             with current.moving(obj) as moved:
                 yield moved
         return
-    move = Move(device, backend, obj)
+    move = Move(placement, backend, obj)
     token = _current.set(move)
     try:
         with move.moving(obj) as moved:
@@ -179,11 +180,11 @@ def moving(
 
 
 class Move:
-    """One move to `device` and `target` (see the module), started by
+    """One move to `placement` and `target` (see the module), started by
     `root`: the objects moved so far, each with the backend it moved from."""
 
-    def __init__(self, device: Device | str | None, target: type[Backend] | None, root: Any):
-        self.device = device
+    def __init__(self, placement: Device | DataParallel | None, target: type[Backend] | None, root: Any):
+        self.placement = placement
         self.target = target
         self.root = root
         self._moved: dict[int, tuple[Any, type[Backend] | None]] = {}
@@ -191,8 +192,13 @@ class Move:
         self._checked_devices: set = set()
         self._available: list[Device] | None = None
 
+    @property
+    def device(self) -> Device | None:
+        """The device data moves to in this process; None keeps each."""
+        return None if self.placement is None else self.placement.local_device
+
     def __str__(self) -> str:
-        parts = [] if self.device is None else [str(self.device)]
+        parts = [] if self.placement is None else [str(self.placement)]
         if self.target is not None:
             parts.append(self.target.__name__)
         return " and ".join(parts)
@@ -201,13 +207,13 @@ class Move:
     def devices_kept(self, keep: bool = True) -> Iterator[None]:
         """Within it, the objects reached keep their devices (e.g. the data
         sets of a data loader, which gives its batches to its device)."""
-        device = self.device
+        placement = self.placement
         if keep:
-            self.device = None
+            self.placement = None
         try:
             yield
         finally:
-            self.device = device
+            self.placement = placement
 
     @contextmanager
     def moving(self, obj: Any) -> Iterator[Move | None]:
@@ -252,7 +258,7 @@ class Move:
         if owner is not None:
             return self.tensor(value) if owner is source else value
         if _moves_itself(value):
-            value.to(self.device, self.target)
+            value.to(self.placement, self.target)
             return value
         if isinstance(value, (list, tuple, set, frozenset)):
             items = [self.value(item, source) for item in value]

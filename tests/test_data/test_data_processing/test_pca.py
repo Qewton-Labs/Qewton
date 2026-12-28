@@ -159,7 +159,7 @@ def test_pca_node_forward_evaluation(backend, device):
     graph.setup()
 
     if issubclass(backend, DeepLearningBackend):
-        pca_node.to(device=device)
+        pca_node.to(device)
 
     x = backend.build_tensor(
         [[float(i + j * 0.1) for j in range(n_features)] for i in range(3)]
@@ -375,7 +375,7 @@ def test_pca_and_inverse_pca_device_transfer(backend, device):
     graph.connect(pca_node.output, inverse_pca)
     graph.setup()
 
-    pca_node.to(device=device)
+    pca_node.to(device)
 
     x = backend.build_tensor(
         [[float(i + j * 0.1) for j in range(n_features)] for i in range(3)]

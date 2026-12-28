@@ -39,7 +39,7 @@ from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
 from qewton.backends.selection import backend_or_in_use
 from qewton.backends.moving import Move, memory_of, moving
-from qewton.config.devices import Device
+from qewton.config.devices import DataParallel, Device
 
 # region: Ports
 
@@ -345,7 +345,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
     component: Component = Component.FORWARD
     mode = Transient(EvaluationPhase.ALWAYS)
     step = Transient(None)
-    _device = Transient(None)
+    _placement = Transient(None)
 
     def __init__(
         self,
@@ -602,15 +602,15 @@ class Node(ABC, Serializable, Generic[TensorType]):
         """
         if self._tracking_phase:
             return self._track(*args, **kwargs)
-        with self._placement(args):
+        with self._computing(args):
             return self.forward(*args, **kwargs)
 
-    def _placement(self, args: tuple):
+    def _computing(self, args: tuple):
         """The context a call on `args` runs in: on the device of the
         inputs, or on the node's own device for a node without inputs
         (e.g. a data source), so that what it makes lies there."""
-        if not args and self._device is not None:
-            return self.backend.on(self._device)
+        if not args and self.device is not None:
+            return self.backend.on(self.device)
         return self.backend.placed(args)
 
     def forward(self, *args, **kwargs):
@@ -706,14 +706,25 @@ class Node(ABC, Serializable, Generic[TensorType]):
         )
 
     @property
-    def device(self) -> Device | None:
-        """The device the node computes on and holds its data on, as last
-        given to :meth:`to`; None if it was never placed, then it computes
-        on the device of its inputs. A device is not saved."""
-        return self._device
+    def placement(self) -> Device | DataParallel | None:
+        """Where the node computes and holds its data, as last given to
+        :meth:`to`: a device, or several with one rank each
+        (:class:`~qewton.config.devices.DataParallel`). None if it was never
+        placed, then it computes on the device of its inputs. A placement is
+        not saved."""
+        return self._placement
 
-    def to(self, device: Device | str | None = None, backend: type[Backend] | None = None) -> None:
-        """Move this node to `device` and `backend`; None keeps each.
+    @property
+    def device(self) -> Device | None:
+        """The device of `placement` in this process; None if not placed."""
+        return None if self._placement is None else self._placement.local_device
+
+    def to(
+        self,
+        placement: Device | DataParallel | str | None = None,
+        backend: type[Backend] | None = None,
+    ) -> None:
+        """Move this node to `placement` and `backend`; None keeps each.
 
         The node stays the same object. Its attributes marked with
         :class:`~qewton.backends.moving.BackendData` move (tensors, and
@@ -721,7 +732,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
         graph of a GraphNode or a geometry), each once per move; so do the
         defaults of its input ports. Moved to another backend, it computes
         with `backend` from now on, and its tensors stay on their devices
-        unless `device` is given. A node with the abstract
+        unless `placement` is given. A node with the abstract
         :class:`~qewton.backends.Backend` (e.g. a GraphNode) keeps it and
         moves what it holds.
 
@@ -734,30 +745,31 @@ class Node(ABC, Serializable, Generic[TensorType]):
         Subclasses mark their attributes holding data; one that holds data
         where a mark does not reach extends :meth:`_moved_with`. A tensor
         left behind in an attribute not marked (of the old backend, or not
-        on `device`) raises.
+        on its device) raises.
 
         Args:
-            device: The device to move to; None (default) keeps each tensor
-                on its device.
+            placement: The device to move to, or a placement over several
+                ranks (its data then lies on the device of this rank); None
+                (default) keeps each tensor on its device.
             backend: The backend to move to; None (default) keeps it.
 
         Raises:
             ValueError: If `backend` cannot compute on the device, or a
                 tensor is left behind in the node.
         """
-        with moving(self, device, backend) as move:
+        with moving(self, placement, backend) as move:
             if move is not None:
                 self._moved_with(move)
 
     def _moved_with(self, move: Move) -> None:
         """Move what this node holds beyond its marked attributes, while
         :attr:`backend` is still the old one: the defaults of its input
-        ports, and its device. Subclasses holding more extend it."""
+        ports, and its placement. Subclasses holding more extend it."""
         for port in self.input_ports:
             if port.node is self:  # defaults are data of the node, e.g. a fitted mean
                 port.default = move.value(port.default, move.source_of(self))
-        if move.device is not None:
-            self._device = move.device
+        if move.placement is not None:
+            self._placement = move.placement
 
     def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
         """What the node declares about itself when it runs in `mode`;

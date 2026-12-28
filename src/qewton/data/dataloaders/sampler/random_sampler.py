@@ -46,8 +46,8 @@ class RandomUniformSampler(PointSampler):
         if self.filter_fn is None:
             return self._internal_sampling(n_points)
         # with filtering
-        points = self.backend.math.empty((0, self.geometry.dim), device=self._device)
-        normals = self.backend.math.empty((0, self.geometry.dim), device=self._device)
+        points = self.backend.math.empty((0, self.geometry.dim), device=self.device)
+        normals = self.backend.math.empty((0, self.geometry.dim), device=self.device)
         current_n = n_points
         total_sampled_points = 0
         while len(points) < n_points:
@@ -78,13 +78,13 @@ class RandomUniformSampler(PointSampler):
         if self.has_boundary_geometry:
             sample_out = self.geometry.sample_random_uniform(
                 n_points,
-                device=self._device,
+                device=self.device,
                 include_normals=self.compute_normals,  # type: ignore
             )
             if self.compute_normals:
                 return sample_out[0], sample_out[1]
             return sample_out, None
         return (
-            self.geometry.sample_random_uniform(n_points, device=self._device),
+            self.geometry.sample_random_uniform(n_points, device=self.device),
             None,
         )

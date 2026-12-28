@@ -303,12 +303,18 @@ needed for the comparison.
 
 ## Devices
 
-### Nodes record their device
-`Node.to` records the device (`Node.device`, not saved; None for a node
-never placed, which follows its inputs). A node without inputs computes on
-it (a data loader, a sampler), and `setup()` creates parameters on it when
-`to()` was called before. A GraphNode places the nodes of a graph it sets
-up on its own device.
+### Nodes record their placement
+`Node.to` records where the node computes (`Node.placement`, not saved; None
+for a node never placed, which follows its inputs): a device, or a
+`DataParallel` placement over several ranks. All else follows from it and is
+not stored again: the device in this process (`Node.device`), the part of the
+samples a source provides, and whether a run of a graph divides anything
+(`Graph.splits_in`). So a graph placed node by node runs like one placed as a
+whole. A node without inputs computes on its device (a data loader, a
+sampler), and `setup()` creates parameters on it when `to()` was called
+before. A GraphNode places the nodes of a graph it sets up like itself. The
+inner graph of a GraphNode that runs as part of its node divides nothing
+itself: it gets the rank's part as input.
 
 Status of the rest: planned. A `GraphNode` and a `Graph` aggregate the
 devices of their nodes, and `Graph.visualize` runs on the graph's device

@@ -321,3 +321,32 @@ def measured(backend, devices: list, save_path: str) -> tuple[dict, dict]:
             for name, rows in callback.report.tables.items()
         }
         return dict(trainer.train_state.callback_info), ranks
+
+
+def node_placements(backend, name: str, devices: list, one_by_one: bool) -> tuple:
+    """Graph `name` placed over `devices`, as a whole or node by node: the
+    placement and the device of every node, inside GraphNodes too, the part
+    of its samples each source provides, and the training loss of a run."""
+    import numpy as np
+
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.data.dataloaders.base import DataNode
+    from qewton.optim.base import EvaluationPhase
+    from qewton.optim.trainer.graph_trainer import _nodes_inside
+
+    placement = DataParallel(devices)
+    with use_backend(backend):
+        graph, loss = _graphs(backend)[name]()
+        graph.seed(0)
+        graph.setup()
+        if one_by_one:
+            for node in graph.nodes:
+                node.to(placement)
+        else:
+            graph.to(placement)
+        nodes = _nodes_inside(graph.nodes)
+        placements = [(node.name, node.placement, node.device) for node in nodes]
+        parts = [node._part for node in nodes if isinstance(node, DataNode)]
+        graph.run(EvaluationPhase.TRAIN)
+        return placements, parts, float(np.asarray(backend.to_numpy(graph.value_of(loss))))

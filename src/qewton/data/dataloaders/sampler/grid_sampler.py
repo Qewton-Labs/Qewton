@@ -128,7 +128,7 @@ class GridSampler(PointSampler[TensorType]):
         if self.has_boundary_geometry:
             sample_out = self.geometry.sample_grid(
                 n_points,
-                device=self._device,
+                device=self.device,
                 include_normals=self.compute_normals,  # type: ignore
             )
             if self.compute_normals:
@@ -137,7 +137,7 @@ class GridSampler(PointSampler[TensorType]):
                 self.point_cache, self.normal_cache = sample_out, None
         else:
             self.point_cache, self.normal_cache = (
-                self.geometry.sample_grid(n_points, device=self._device),
+                self.geometry.sample_grid(n_points, device=self.device),
                 None,
             )
         return self.point_cache, self.normal_cache

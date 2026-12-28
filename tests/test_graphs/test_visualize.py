@@ -164,9 +164,9 @@ class TestVisualizeDevice:
 
     def test_omitting_device_leaves_nodes_untouched(self, connected_graph):
         graph, sampler, model = connected_graph
-        original_device = sampler._device
+        original_device = sampler.device
         graph.visualize(model.output_ports[0])
-        assert sampler._device == original_device
+        assert sampler.device == original_device
 
 
 @pytest.fixture
