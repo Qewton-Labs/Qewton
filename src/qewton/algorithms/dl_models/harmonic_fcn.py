@@ -175,7 +175,7 @@ class HarmonicFCN(GraphNode[TensorType]):
     ) -> None:
         backend = backend_or_in_use(backend)
         if isinstance(input_dim, Variable):
-            self.in_neurons = input_dim.dim
+            input_dim = input_dim.dim
         self.in_neurons = HyperParameter.from_value(input_dim, "Input dimension")
 
         self.embedding = HarmonicEmbedding(
