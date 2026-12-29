@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Iterator
 
-from qewton.backends.optim import Compilation, RunInputs
+from qewton.backends.optim import Compilation, Losses, RunInputs
 from qewton.config import dtypes as qd
 from qewton.graphs.plan import run_key_place
 from qewton.optim.base import EvaluationPhase
@@ -47,11 +47,11 @@ class TrainingStep(ABC):
         return ()
 
     @abstractmethod
-    def _losses(self, inputs: RunInputs) -> dict[str, Any]:
-        """The losses by name, with the parameters and states bound."""
+    def _losses(self, inputs: RunInputs) -> Losses:
+        """The losses, with the parameters and states bound."""
 
-    def losses(self, values: list, states: list, inputs: RunInputs) -> tuple[dict[str, Any], list]:
-        """The losses by name and the states after the evaluation, for the
+    def losses(self, values: list, states: list, inputs: RunInputs) -> tuple[Losses, list]:
+        """The losses and the states after the evaluation, for the
         parameter `values` (in the order of the trainer's parameters) and
         the `states` of the StateNodes."""
         with self._bound(values, states):
@@ -71,7 +71,8 @@ class TrainingStep(ABC):
 
 
 class _GraphPart:
-    """The steps of one training graph: those run on the host before the
+    """The steps of one training graph, whose `constraints` it records and
+    whose `objectives` (some of them) it adds to the total: those run on the host before the
     function (`host`: data, samplers) and those of the function, with the
     places the function reads from the host, the nodes that run in the
     function from their step inputs, the backends whose run keys it derives
@@ -81,8 +82,8 @@ class _GraphPart:
     (:attr:`~qewton.graphs.nodes.Node.runs_in_step`); it is made anew when
     that changes (e.g. a sampler starts serving a cache), see `layout`."""
 
-    def __init__(self, graph, constraints: list, bound: set) -> None:
-        self.graph, self.constraints, self.bound = graph, constraints, bound
+    def __init__(self, graph, constraints: list, objectives: list, bound: set) -> None:
+        self.graph, self.constraints, self.objectives, self.bound = graph, constraints, objectives, bound
         self.loss_places = [graph.place_of(c.loss_port) for c in constraints]
         self.host_values: dict = {}
         self.layout: tuple = ()
@@ -129,7 +130,9 @@ class _GraphPart:
         return fixed, [[self.host_values[place] for place in self.reads], varying], keys
 
     def losses(self, fixed: list, varying: list, keys: list, weights: list,
-               compiled_regions: bool) -> dict[str, Any]:
+               compiled_regions: bool) -> Losses:
+        """The losses of the constraints; the total is the sum of the
+        objectives times their `weights`."""
         host_values, node_varying = varying
         given = dict(zip(self.reads, host_values))
         for step, node_fixed, values in zip(self.in_step, fixed, node_varying):
@@ -142,17 +145,18 @@ class _GraphPart:
             splits=self.graph.splits_in(EvaluationPhase.TRAIN),
         )
         self.function.assign_states(values)
-        losses = {}
-        for constraint, place, weight in zip(self.constraints, self.loss_places, weights):
-            loss = values[place]
-            backend = constraint.backend
-            losses[constraint.name] = loss * backend.cast_dtype(weight, backend.dtype_of(loss))
-        return losses
+        losses = {c.name: values[place] for c, place in zip(self.constraints, self.loss_places)}
+        total = 0
+        for objective, weight in zip(self.objectives, weights):
+            loss, backend = losses[objective.name], objective.backend
+            total = total + loss * backend.cast_dtype(weight, backend.dtype_of(loss))
+        return Losses(total, losses)
 
 
 class GraphTrainingStep(TrainingStep):
-    """The training step of graphs: the losses of their training
-    constraints, times the constraint weights.
+    """The training step of graphs: it minimizes the sum of the losses of
+    the objectives times their weights, and records the losses of all
+    training constraints.
 
     The steps of each graph without inputs (data loaders, samplers, fixed
     parameters) and the untraceable ones fed only by them run on the host
@@ -165,7 +169,8 @@ class GraphTrainingStep(TrainingStep):
 
     Args:
         graphs: The training graphs.
-        constraints: The constraints whose losses are optimized.
+        constraints: The constraints whose losses are recorded.
+        objectives: Those of them that are optimized.
         parameters: The trainable parameters of the trainer.
         state_nodes: The StateNodes of the trainer.
         backend: The backend of the parameters (makes the weights arrays).
@@ -183,12 +188,12 @@ class GraphTrainingStep(TrainingStep):
             would compute on several devices and the backend compiles for one.
     """
 
-    def __init__(self, graphs, constraints, parameters, state_nodes: list, backend, device,
+    def __init__(self, graphs, constraints, objectives, parameters, state_nodes: list, backend, device,
                  compile: bool | Compilation) -> None:
         super().__init__(parameters, state_nodes)
         bound = {group.node for group in parameters} | set(state_nodes)
         self.parts = [
-            _GraphPart(graph, [c for c in constraints if c in graph.nodes], bound)
+            _GraphPart(graph, *([c for c in cs if c in graph.nodes] for cs in (constraints, objectives)), bound)
             for graph in graphs
         ]
         self.backend, self.device = backend, device
@@ -244,19 +249,21 @@ class GraphTrainingStep(TrainingStep):
 
     def inputs(self, iteration: int, phase_idx: int, state) -> RunInputs:
         fixed, varying, keys = zip(*(part.inputs(iteration) for part in self.parts))
-        weights = [[self._weight(c, iteration) for c in part.constraints] for part in self.parts]
+        weights = [[self._weight(c, iteration) for c in part.objectives] for part in self.parts]
         splits = [part.graph.splits_in(EvaluationPhase.TRAIN) for part in self.parts]
         equal_parts = all(s is None or s.equal_parts for s in splits)
         return RunInputs(list(fixed), [list(varying), weights], list(keys), equal_parts)
 
-    def _losses(self, inputs: RunInputs) -> dict[str, Any]:
-        losses = {}
+    def _losses(self, inputs: RunInputs) -> Losses:
+        total, by_name = 0, {}
         part_varying, weights = inputs.varying
         for part, fixed, varying, keys, part_weights in zip(
             self.parts, inputs.fixed, part_varying, inputs.keys, weights
         ):
-            losses.update(part.losses(fixed, varying, keys, part_weights, self._compiled_regions))
-        return losses
+            losses = part.losses(fixed, varying, keys, part_weights, self._compiled_regions)
+            total = total + losses.total
+            by_name.update(losses.by_name)
+        return Losses(total, by_name)
 
     def finish(self) -> None:
         for part in self.parts:
@@ -310,7 +317,7 @@ class NodeIterations:
 class FunctionTrainingStep(TrainingStep):
     """The training step of functions: the value of each function (called
     with the index of the step in its phase and the trainer state) is the
-    loss of its name. The nodes are set to the training phase and the step,
+    loss of its name; the step minimizes their sum. The nodes are set to the training phase and the step,
     and the functions draw random numbers from a key of `seed`, the phase
     and the iteration (``random.keyed``). Runs eagerly.
 
@@ -337,7 +344,8 @@ class FunctionTrainingStep(TrainingStep):
     def inputs(self, iteration: int, phase_idx: int, state) -> RunInputs:
         return RunInputs([], [iteration, phase_idx, state], [])
 
-    def _losses(self, inputs: RunInputs) -> dict[str, Any]:
+    def _losses(self, inputs: RunInputs) -> Losses:
         iteration, phase_idx, state = inputs.varying
         with self.iterations.at(iteration):
-            return dict(zip(self.names, (fn(phase_idx, state) for fn in self.functions)))
+            losses = dict(zip(self.names, (fn(phase_idx, state) for fn in self.functions)))
+        return Losses(sum(losses.values()), losses)

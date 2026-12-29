@@ -1,26 +1,23 @@
-"""The loss history of a training as a plot: a line per objective and the
+"""The loss history of a training as a plot: a line per constraint and the
 total over the iterations, on a logarithmic loss axis."""
 
 import math
 
 from qewton.optim.base import EvaluationPhase
-from qewton.optim.trainer.training_controllers import LogEntry
+from qewton.optim.trainer.training_controllers import TOTAL, LogEntry
 from qewton.visualization.axes import PositionAxis
 from qewton.visualization.layout import Overlay
 from qewton.visualization.plots.table import TableLine
 from qewton.visualization.scales import Scale
-
-#: The label of the line of the summed losses.
-TOTAL = "total"
-
 
 def loss_history_plot(
     history: list[LogEntry], phase: EvaluationPhase = EvaluationPhase.TRAIN
 ) -> Overlay:
     """The losses a trainer recorded, e.g. ``trainer.train_state.history``.
 
-    Draws a line per objective named in the history, and one of their sum
-    (``"total"``) where every objective has a loss. Losses that are
+    Draws a line per constraint named in the history and, for the training
+    phase, one of what was minimized (``"total"``: the objectives times
+    their weights) unless it is the only loss itself. Losses that are
     missing, not a number or not positive are left out, as the loss axis
     is logarithmic.
 
@@ -46,8 +43,8 @@ def loss_history_plot(
         values = [losses.get(name) for name in names]
         for name, value in zip(names, values):
             _add(series, name, entry.iteration, value)
-        if len(names) > 1 and all(_drawable(v) for v in values):
-            _add(series, TOTAL, entry.iteration, sum(values))  # type: ignore[arg-type]
+        if phase is EvaluationPhase.TRAIN and values != [entry.total]:
+            _add(series, TOTAL, entry.iteration, entry.total)
     lines = [
         TableLine(
             {"iteration": iterations, "loss": losses},

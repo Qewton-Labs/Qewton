@@ -7,7 +7,7 @@ import tensorflow as tf
 
 from qewton.backends.lbfgs import LBFGS
 from qewton.backends.optim import (
-    AdamState, Compilation, LBFGSState, OptimBackend, OptimizerState, SGDState, StepFunction, check_state,
+    AdamState, Compilation, LBFGSState, Losses, OptimBackend, OptimizerState, SGDState, StepFunction, check_state,
     without_implementation)
 from qewton.backends.profile import Component, Scope
 from qewton.backends.tensorflow.profile import TensorflowProfileBackend
@@ -112,7 +112,7 @@ class TensorflowSGD(TensorflowOptimizer):
 
 
 def _gradient_of(losses_of: Callable) -> Callable:
-    """The summed losses, their gradient with respect to the values, the
+    """The gradient of the total loss with respect to the values, the
     losses and the states after the evaluation, as a function of values,
     states and inputs (`GradientTape`)."""
 
@@ -126,10 +126,9 @@ def _gradient_of(losses_of: Callable) -> Callable:
                 if value.dtype.is_floating or value.dtype.is_complex:
                     tape.watch(value)
             losses, new_states = losses_of(values, states, inputs)
-            total = sum(losses.values())
-        gradients = tape.gradient(total, values, unconnected_gradients=tf.UnconnectedGradients.ZERO)
+        gradients = tape.gradient(losses.total, values, unconnected_gradients=tf.UnconnectedGradients.ZERO)
         gradients = StepFunction.averaged(list(gradients), _tensorflow())
-        return total, gradients, losses, [tf.stop_gradient(state) for state in new_states]
+        return gradients, losses, [tf.stop_gradient(state) for state in new_states]
 
     return evaluate
 
@@ -200,7 +199,7 @@ def _signature_of(value: Any) -> Any:
 
 
 class TensorflowStep(StepFunction):
-    """A step of a `TensorflowOptimizer`: the gradient of the summed losses
+    """A step of a `TensorflowOptimizer`: the gradient of the total loss
     (`GradientTape`) and the update. Compiled, the whole step is one
     function compiled by XLA; else the gradient runs eagerly and the update
     as `tf.function`.
@@ -221,7 +220,7 @@ class TensorflowStep(StepFunction):
 
     def _run(self, states: list, inputs):
         values = [variable.read_value() for variable in self._variables]
-        _, gradients, losses, states = self._evaluate(values, states, inputs)
+        gradients, losses, states = self._evaluate(values, states, inputs)
         with TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
             new = self.optimizer.apply(values, gradients)
         for variable, value in zip(self._variables, new):
@@ -239,20 +238,20 @@ class TensorflowStep(StepFunction):
             for variable, value in zip(self._variables, values):
                 variable.assign(value)
 
-    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
+    def __call__(self, values: list, states: list, inputs) -> tuple[Losses, list, list]:
         with on_device_of(values):
             if self._step is not None:
                 self._hold(list(values))
                 losses, self._returned, states = self._step(list(states), inputs)
                 return losses, list(self._returned), states
-            _, gradients, losses, states = self._evaluate(list(values), list(states), inputs)
+            gradients, losses, states = self._evaluate(list(values), list(states), inputs)
             with TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
                 return losses, self.optimizer.update(list(values), gradients), states
 
 
 class TensorflowLBFGSStep(StepFunction):
     """A step of torch's L-BFGS (:class:`~qewton.backends.lbfgs.LBFGS`): its
-    loop runs on the host and calls the summed losses and their gradient as
+    loop runs on the host and calls the total loss and their gradient as
     a function of the parameter values, compiled by XLA when compiled. Every evaluation, also in the
     line search, starts from the states of the previous one (as torch's
     closure)."""
@@ -263,7 +262,7 @@ class TensorflowLBFGSStep(StepFunction):
         evaluate = _gradient_of(losses_of)
         self._evaluate = _XlaOrEager(self.traced(evaluate)) if compiled else evaluate
 
-    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
+    def __call__(self, values: list, states: list, inputs) -> tuple[Losses, list, list]:
         shapes = [_as_real(v).shape for v in values]
         last = {"states": list(states)}
 
@@ -272,9 +271,9 @@ class TensorflowLBFGSStep(StepFunction):
             return [_like(tf.reshape(p, s), v) for p, s, v in zip(parts, shapes, values)]
 
         def loss_and_grad(flat: tf.Tensor) -> tuple[float, tf.Tensor]:
-            total, gradients, last["losses"], last["states"] = self._evaluate(unflat(flat), last["states"], inputs)
+            gradients, last["losses"], last["states"] = self._evaluate(unflat(flat), last["states"], inputs)
             with TensorflowProfileBackend.scope(Scope(Component.WAIT)):  # the loss on the host
-                return float(total), _flat(gradients)
+                return float(last["losses"].total), _flat(gradients)
 
         with on_device_of(values), TensorflowProfileBackend.scope(Scope(Component.OPTIMIZER)):
             values = unflat(self.optimizer.update(_flat(values), loss_and_grad))
@@ -283,7 +282,7 @@ class TensorflowLBFGSStep(StepFunction):
 
 class TensorflowOptimBackend(OptimBackend[tf.Tensor]):
     """Optimization with torch's algorithms in TensorFlow: the parameter
-    values are tensors, a step differentiates the summed losses as a
+    values are tensors, a step differentiates the total loss as a
     function of them (`GradientTape`) and returns the new values. Options
     take torch's names (`betas`, `weight_decay`, `momentum`, `max_iter`, ...)."""
 

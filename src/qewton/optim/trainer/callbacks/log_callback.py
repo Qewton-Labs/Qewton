@@ -4,7 +4,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 from qewton.optim.trainer.callbacks.base_callback import Callback
-from qewton.optim.trainer.training_controllers import TrainerState, loss_key
+from qewton.optim.trainer.training_controllers import TOTAL, TrainerState, loss_key
 from qewton.optim.base import ALWAYS, EvaluationPhase, phases_of
 
 
@@ -70,6 +70,8 @@ class LogCallback(Callback):
                 continue
             for name, value in losses.items():
                 logs[loss_key(phase, name)] = value
+        if EvaluationPhase.TRAIN in self.log_phase:
+            logs[loss_key(EvaluationPhase.TRAIN, TOTAL)] = last_entry.total
 
         return logs
 

@@ -25,12 +25,19 @@ class LogEntry:
         iteration (int): Global iteration index when the log entry was created.
         timestamp (float): Wall-clock time of the log entry.
         losses (dict[EvaluationPhase, dict[str, float | None]]): Snapshot of
-            loss values for each evaluation phase.
+            loss values for each evaluation phase, without weights.
+        total (float | None): What the last training step minimized: the sum
+            of the losses of the training objectives times their weights.
     """
 
     iteration: int
     timestamp: float
     losses: dict[EvaluationPhase, dict[str, float | None]]
+    total: float | None = None
+
+
+#: The name of what training minimizes in logs and plots.
+TOTAL = "total"
 
 
 def loss_key(phase: EvaluationPhase, name: str) -> str:
@@ -69,6 +76,8 @@ class TrainerState:
         self.losses: dict[EvaluationPhase, dict[str, float | None]] = {}
         for eval_phase in EvaluationPhase:
             self.losses[eval_phase] = {}
+        #: What the last training step minimized; on the device until read.
+        self.training_total: Any = None
 
         self.history: list[LogEntry] = []
         self.enable_logging = enable_logging
@@ -87,12 +96,12 @@ class TrainerState:
 
     @property
     def total_train_loss(self) -> float:
-        """The sum of the training losses of the last step, as Python float.
-        The losses stay on the device during training; reading this waits
+        """What the last step minimized, the sum of the losses of the
+        training objectives times their weights, as Python float (0 before
+        the first step). It stays on the device during training; reading this waits
         for the step to finish, so read it only where needed (e.g. at a log
         interval)."""
-        losses = [loss for loss in self.losses[EvaluationPhase.TRAIN].values() if loss is not None]
-        return _as_float(sum(losses)) if losses else 0.0
+        return 0.0 if self.training_total is None else _as_float(self.training_total)
 
     def start_training_timer(self):
         """Start the training duration timer."""
@@ -142,8 +151,15 @@ class TrainerState:
                 new_dict[phase_name][key] = _as_float(loss)
         return new_dict
 
+    def detach_losses(self) -> None:
+        """Hold the losses as Python floats from now on, e.g. to send the
+        state to another process."""
+        self.losses = self.detach_data(self.losses)
+        self.training_total = _as_float(self.training_total)
+
     def clear_data_dict(self):
-        """Reset stored loss values for all evaluation phases."""
+        """Reset stored loss values of the training phase."""
+        self.training_total = None
         for k in self.losses[EvaluationPhase.TRAIN]:
             self.losses[EvaluationPhase.TRAIN][k] = None
 
@@ -200,7 +216,12 @@ class TrainerState:
         loss_dict = self.detach_data(self.losses)
 
         self.history.append(
-            LogEntry(iteration=self.iteration, timestamp=time.time(), losses=loss_dict)
+            LogEntry(
+                iteration=self.iteration,
+                timestamp=time.time(),
+                losses=loss_dict,
+                total=_as_float(self.training_total),
+            )
         )
 
 
@@ -332,7 +353,7 @@ class OptimizationPhase:
         self, training_step: TrainingStep, step_idx: int, train_state: TrainerState
     ):
         """Execute one optimization step: the backend's step function gets
-        the run inputs of `training_step` and differentiates its losses as a
+        the run inputs of `training_step` and differentiates its total loss as a
         function of the parameter values; the values after the step become
         the nodes' parameters, the states after it those of the StateNodes,
         and the losses those of the training phase in `train_state`.
@@ -358,7 +379,8 @@ class OptimizationPhase:
                 node.assign(state)
             training_step.finish()
             # the losses stay on the device; they become floats where read
-            train_state.losses[EvaluationPhase.TRAIN].update(losses)
+            train_state.losses[EvaluationPhase.TRAIN].update(losses.by_name)
+            train_state.training_total = losses.total
         if self.lr_scheduler is not None:
             with scope(Scope(Component.SCHEDULER)):
                 self.backend.optim.scheduler_step(self.lr_scheduler_obj)

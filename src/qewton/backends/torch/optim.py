@@ -10,7 +10,7 @@ from torch.profiler import record_function
 import numpy as np
 
 from qewton.backends.optim import (
-    AdamState, Compilation, LBFGSState, OptimBackend, OptimizerState, RunInputs, SGDState, StepFunction,
+    AdamState, Compilation, LBFGSState, Losses, OptimBackend, OptimizerState, RunInputs, SGDState, StepFunction,
     check_state)
 from qewton.backends.profile import Component, Scope
 from qewton.backends.torch.profile import TorchProfileBackend, TorchTrace, replay_scope, template_scope
@@ -177,7 +177,7 @@ class TorchOptimBackend(OptimBackend[torch.Tensor]):
 
 class TorchStep(StepFunction):
     """A step of a torch optimizer, eagerly: the optimizer calls a closure
-    evaluating the losses and differentiating their sum (`backward`);
+    evaluating the losses and differentiating their total (`backward`);
     L-BFGS calls it repeatedly, every evaluation starting from the states
     of the previous one; other optimizers get it called before their
     update. The optimizer updates its parameters in place;
@@ -198,28 +198,26 @@ class TorchStep(StepFunction):
                     parameter.copy_(value)
         return self.parameters
 
-    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
+    def __call__(self, values: list, states: list, inputs) -> tuple[Losses, list, list]:
         values = self.hold(values)
-        last: dict[str, torch.Tensor] = {}
+        losses: Losses | None = None  # of the last evaluation
         current = list(states)
 
         def closure() -> torch.Tensor:
+            nonlocal losses
             with TorchProfileBackend.scope(Scope(Component.GRADIENT)):
                 self.optimizer.zero_grad()
                 losses, new_states = self.losses_of(values, current, inputs)
-                last.clear()
-                last.update(losses)
                 current[:] = [state.detach() for state in new_states]
-                total = sum(last.values())
-                total.backward(inputs=_differentiated(values))
+                losses.total.backward(inputs=_differentiated(values))
                 _average_gradients(values)
-            return total
+            return losses.total
 
         if not self._lbfgs:
             closure()
         with TorchProfileBackend.scope(Scope(Component.OPTIMIZER)):
             self.optimizer.step(closure if self._lbfgs else None)
-        return {name: loss.detach() for name, loss in last.items()}, values, current
+        return losses.mapped(torch.Tensor.detach), values, current
 
 
 class TorchGraphStep(StepFunction):
@@ -278,7 +276,7 @@ class TorchGraphStep(StepFunction):
                 if "capturable" in group:
                     group["capturable"] = True
 
-    def __call__(self, values: list, states: list, inputs: RunInputs) -> tuple[dict, list, list]:
+    def __call__(self, values: list, states: list, inputs: RunInputs) -> tuple[Losses, list, list]:
         values = self.eager.hold(values)
         fixed, varying = _flatten(inputs.fixed), _flatten(inputs.varying)
         signature = (
@@ -303,7 +301,7 @@ class TorchGraphStep(StepFunction):
             return self._replay(recording, values, states, inputs, varying)
 
     def _replay(self, recording: "_Recording", values: list, states: list, inputs: RunInputs,
-                varying: list) -> tuple[dict, list, list]:
+                varying: list) -> tuple[Losses, list, list]:
         """The step replayed from `recording`."""
         with torch.no_grad():  # inputs may be prepared for derivatives
             for index, value in enumerate(varying):
@@ -322,32 +320,30 @@ class TorchGraphStep(StepFunction):
                 with torch.no_grad():  # the next evaluation starts from these
                     for buffer, state in zip(recording.states, recording.new_states):
                         buffer.copy_(state)
-                return recording.total
+                return recording.losses.total
 
             self.optimizer.step(closure)
         else:
             with _seeded(device, keys):
                 recording.graph.replay()
-        losses = {name: loss.clone() for name, loss in recording.losses.items()}
-        return losses, values, [state.clone() for state in recording.new_states]
+        return recording.losses.mapped(torch.Tensor.clone), values, [state.clone() for state in recording.new_states]
 
-    def _template(self, values: list, states: list, inputs: RunInputs) -> tuple[dict, list, list]:
+    def _template(self, values: list, states: list, inputs: RunInputs) -> tuple[Losses, list, list]:
         """The step as recorded, run eagerly (the same kernels in the same
         order as a replay)."""
         if self._lbfgs:
             return self.eager(values, states, inputs)
-        losses, new_states, _ = self._evaluate(values, states, inputs)
+        losses, new_states = self._evaluate(values, states, inputs)
         self._update()
         return losses, values, new_states
 
-    def _evaluate(self, values: list, states: list, inputs) -> tuple[dict, list, torch.Tensor]:
+    def _evaluate(self, values: list, states: list, inputs) -> tuple[Losses, list]:
         with TorchProfileBackend.scope(Scope(Component.GRADIENT)):
             self.optimizer.zero_grad(set_to_none=False)
             losses, new_states = self.losses_of(values, states, inputs)
-            total = sum(losses.values())
-            total.backward(inputs=_differentiated(values))
+            losses.total.backward(inputs=_differentiated(values))
             _average_gradients(values)
-        return {name: loss.detach() for name, loss in losses.items()}, [s.detach() for s in new_states], total.detach()
+        return losses.mapped(torch.Tensor.detach), [s.detach() for s in new_states]
 
     def _update(self) -> None:
         with TorchProfileBackend.scope(Scope(Component.OPTIMIZER)):
@@ -380,8 +376,8 @@ class TorchGraphStep(StepFunction):
             recorded = self._record_on_device(step, reset)
         if recorded is None:
             return None
-        graph, (losses, new_states, total) = recorded
-        return _Recording(graph, fixed, buffers, list(varying), state_buffers, losses, new_states, total)
+        graph, (losses, new_states) = recorded
+        return _Recording(graph, fixed, buffers, list(varying), state_buffers, losses, new_states)
 
     def _record_on_device(self, step, reset) -> tuple | None:
         """The graph of `step` and its results, recorded after one step on
@@ -415,7 +411,7 @@ class TorchGraphStep(StepFunction):
 
 class TorchCompiledStep(TorchGraphStep):
     """A :class:`TorchGraphStep` whose gradient is one function compiled by
-    `torch.compile`: `torch.func.grad` of the summed losses, with the
+    `torch.compile`: `torch.func.grad` of the total loss, with the
     derivatives inside the graph by `torch.func` as well
     (`TorchGradBackend.functional`), as `torch.compile` cannot differentiate
     autograd's derivatives again. The update stays torch's optimizer; both
@@ -444,7 +440,7 @@ class TorchCompiledStep(TorchGraphStep):
                 for index, value in zip(trained, differentiated):
                     given[index] = value
                 losses, new_states = self.losses_of(given, states, inputs)
-                return sum(losses.values()), (losses, new_states)
+                return losses.total, (losses, new_states)
 
             return torch.func.grad(total, has_aux=True)([values[index] for index in trained])
 
@@ -457,7 +453,7 @@ class TorchCompiledStep(TorchGraphStep):
         )
         self._compiled_once = False
 
-    def _evaluate(self, values: list, states: list, inputs) -> tuple[dict, list, torch.Tensor]:
+    def _evaluate(self, values: list, states: list, inputs) -> tuple[Losses, list]:
         if self._gradient is None:
             return super()._evaluate(values, states, inputs)
         without_keys = RunInputs(inputs.fixed, inputs.varying, [[None] * len(keys) for keys in inputs.keys])
@@ -484,21 +480,19 @@ class TorchCompiledStep(TorchGraphStep):
                     value.grad = gradient.clone()
                 else:
                     value.grad.copy_(gradient)
-        losses = {name: loss.detach() for name, loss in losses.items()}
-        return losses, [state.detach() for state in new_states], sum(losses.values())
+        return losses.mapped(torch.Tensor.detach), [state.detach() for state in new_states]
 
 
 class _Recording:
     """A recorded step: the graph, the tensors it reads (the fixed inputs
     in place, a tensor per varying input, the states), the varying inputs
-    last copied in, and the tensors it writes (losses, new states, the
-    summed losses). It holds the fixed inputs although it reads them in
+    last copied in, and the tensors it writes (losses, new states). It holds the fixed inputs although it reads them in
     place: the recordings are found by their `id`, which a new tensor
     could take over once the old one is freed."""
 
-    def __init__(self, graph, fixed, inputs, last, states, losses, new_states, total) -> None:
+    def __init__(self, graph, fixed, inputs, last, states, losses, new_states) -> None:
         self.graph, self.fixed, self.inputs, self.last, self.states = graph, fixed, inputs, last, states
-        self.losses, self.new_states, self.total = losses, new_states, total
+        self.losses, self.new_states = losses, new_states
 
 
 @contextlib.contextmanager

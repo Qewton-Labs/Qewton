@@ -200,7 +200,7 @@ whole step `(values, states, inputs) → (losses, values, states)`:
   number on the device: every value copied from the host to a GPU in TF
   waits until the GPU has run what was queued before.
 - torch on a GPU (`STEP`): the gradient as one function compiled by
-  `torch.compile`: `torch.func.grad` of the summed losses, the derivatives
+  `torch.compile`: `torch.func.grad` of the total loss, the derivatives
   inside the graph by `torch.func` as well (`grad.functional`), since
   `torch.compile` cannot differentiate autograd's derivatives again (still
   so in torch 2.14). The compiled function gets detached parameter values

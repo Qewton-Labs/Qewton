@@ -56,9 +56,7 @@ def worker(
                 result_queue.put(TrainResult(params=params, train_state=None))
         finally:
             if local_trainer is not None:
-                local_trainer.train_state.losses = local_trainer.train_state.detach_data(
-                    local_trainer.train_state.losses
-                )
+                local_trainer.train_state.detach_losses()
                 result_queue.put(
                     TrainResult(params=params, train_state=local_trainer.train_state)
                 )
@@ -240,9 +238,7 @@ class Tuner:
                             cb.set_tune_state(self.tuning_state)
 
                 local_trainer.run(show_progress=False)
-                local_trainer.train_state.losses = local_trainer.train_state.detach_data(
-                    local_trainer.train_state.losses
-                )
+                local_trainer.train_state.detach_losses()
                 result = TrainResult(params, local_trainer.train_state)
                 self.result_collector.add_result(result)
 

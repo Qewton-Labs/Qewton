@@ -83,7 +83,7 @@ findings (F) are in
 | R3 | What an axis runs over has an identity; equal content is equal. | F14, F16 |
 | R4 | A node says along which axes it mixes values, and every analysis uses that. | F9 |
 | R5 | Objects are told apart by where they are, not by their name. | – |
-| R6 | What is optimized is said in one place. | F1, F22 |
+| R6 | What is optimized is said in one place. | F22 |
 | R7 | Packages import in one direction. | F21 |
 
 How code is written: [CODE_DESIGN](CODE_DESIGN.md),

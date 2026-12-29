@@ -83,9 +83,7 @@ def optuna_objective(
     if isinstance(device, str):
         local_trainer.set_device(device)
     local_trainer.run(show_progress=False)
-    local_trainer.train_state.losses = local_trainer.train_state.detach_data(
-        local_trainer.train_state.losses
-    )
+    local_trainer.train_state.detach_losses()
     result_queue.put(TrainResult(hp_dag.named(config), local_trainer.train_state))
 
     # TODO: Allow for multiple constraints to be optimized

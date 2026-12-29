@@ -16,7 +16,7 @@ from qewton.backends.jax.math import JaxMathBackend
 from qewton.backends.lbfgs import LBFGS
 from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram
 from qewton.backends.optim import (
-    AdamState, Compilation, LBFGSState, OptimBackend, OptimizerState, RunInputs, SGDState, StepFunction,
+    AdamState, Compilation, LBFGSState, Losses, OptimBackend, OptimizerState, RunInputs, SGDState, StepFunction,
     check_state, without_implementation)
 from qewton.backends.profile import Component, Scope
 
@@ -58,13 +58,13 @@ class JaxOptimizer:
 
 
 def _total_of(losses_of: Callable) -> Callable:
-    """The summed losses as a function of the real parameter values (see
+    """The total loss as a function of the real parameter values (see
     `_as_real`) like `values`, with the losses and the states after the
     evaluation as auxiliary results."""
 
     def total(reals: list, values: list, states: list, inputs):
         losses, new_states = losses_of([_like(r, v) for r, v in zip(reals, values)], states, inputs)
-        return sum(losses.values()), (losses, jax.lax.stop_gradient(new_states))
+        return losses.total, (losses, jax.lax.stop_gradient(new_states))
 
     value_and_grad = jax.value_and_grad(total, has_aux=True)
 
@@ -97,7 +97,7 @@ def _over_ranks(inputs: RunInputs) -> RunInputs | None:
 
 
 class JaxStep(StepFunction):
-    """A step of a `JaxOptimizer`: the gradient of the summed losses
+    """A step of a `JaxOptimizer`: the gradient of the total loss
     (`jax.value_and_grad`) and the optax update. Compiled, the whole step
     is one `jax.jit` function, with the parameter values and the optimizer
     state donated, so their buffers are reused; else the gradient runs
@@ -123,7 +123,7 @@ class JaxStep(StepFunction):
             reals, state = update(reals, gradients, state)
         return losses, [_like(r, v) for r, v in zip(reals, values)], state, states
 
-    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
+    def __call__(self, values: list, states: list, inputs) -> tuple[Losses, list, list]:
         optimizer = self.optimizer
         compiled = None if self._step is None else _over_ranks(inputs)
         if compiled is not None:
@@ -137,7 +137,7 @@ class JaxStep(StepFunction):
 
 class JaxLBFGSStep(StepFunction):
     """A step of torch's L-BFGS (:class:`~qewton.backends.lbfgs.LBFGS`): its
-    loop runs on the host and calls the summed losses and their gradient as
+    loop runs on the host and calls the total loss and their gradient as
     a function of the flat parameters, one `jax.jit` function when
     compiled, so the line search traces nothing; eager in a step whose
     ranks' parts are of unequal size (see `JaxStep`). Every evaluation
@@ -156,18 +156,18 @@ class JaxLBFGSStep(StepFunction):
     def _run(self, flat: jax.Array, values: list, states: list, inputs):
         reals = _unflat(flat, [_as_real(v).shape for v in values])
         with JaxProfileBackend.scope(Scope(Component.GRADIENT)):
-            (total, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
-        return total, _flat(gradients), losses, states
+            (_, (losses, states)), gradients = self._value_and_grad(reals, values, states, inputs)
+        return _flat(gradients), losses, states
 
-    def __call__(self, values: list, states: list, inputs) -> tuple[dict, list, list]:
+    def __call__(self, values: list, states: list, inputs) -> tuple[Losses, list, list]:
         last = {"states": states}
         compiled = None if self._compiled is None else _over_ranks(inputs)
         evaluate, inputs = (self._eager, inputs) if compiled is None else (self._compiled, compiled)
 
         def loss_and_grad(flat: jax.Array) -> tuple[float, jax.Array]:
-            total, gradient, last["losses"], last["states"] = evaluate(flat, values, last["states"], inputs)
+            gradient, last["losses"], last["states"] = evaluate(flat, values, last["states"], inputs)
             with JaxProfileBackend.scope(Scope(Component.WAIT)):  # the loss on the host
-                return float(total), gradient
+                return float(last["losses"].total), gradient
 
         with JaxProfileBackend.scope(Scope(Component.OPTIMIZER)):
             flat = self.optimizer.update(_flat([_as_real(v) for v in values]), loss_and_grad)
@@ -220,7 +220,7 @@ def _sgd(learning_rate, momentum=0.0, nesterov=False, weight_decay=0.0, dampenin
 
 class JaxOptimBackend(OptimBackend[jax.Array]):
     """Optimization with optax: the parameter values are arrays, a step
-    differentiates the summed losses as a function of them
+    differentiates the total loss as a function of them
     (`jax.value_and_grad`) and returns the updated values. Options take
     torch's names (`betas`, `weight_decay`, `momentum`, `max_iter`, ...)."""
 

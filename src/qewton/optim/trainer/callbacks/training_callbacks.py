@@ -51,7 +51,8 @@ class GraphEvalCallback(Callback):
 
     Every `evaluation_interval` steps, all graphs are evaluated in
     `evaluation_phase` and the loss of each constraint is stored in
-    ``state.losses[evaluation_phase]`` under the constraint name.
+    ``state.losses[evaluation_phase]`` under the constraint name, without
+    the constraint weight.
 
     A graph runs once for every batch of the phase, and the loss is the mean over the batches weighted by their sizes: that
     over all samples, for a loss that is a mean over samples. A constraint
@@ -59,8 +60,7 @@ class GraphEvalCallback(Callback):
     most batches), so another one in the graph may need more runs. A graph
     without a fixed set of samples (e.g. of samplers only) runs once.
 
-    In the training phase, a graph runs once, on the batch of the step, and
-    the losses include the constraint weights.
+    In the training phase, a graph runs once, on the batch of the step.
 
     The parameters are constants in these runs (``grad.constant``): they
     keep no derivatives with respect to them; the graphs keep the values of
@@ -147,7 +147,7 @@ class GraphEvalCallback(Callback):
             for c in constraints:
                 if run < len(sizes[c]):
                     share = sizes[c][run] / sum(sizes[c])
-                    loss = c.get_loss(graph, training, training_iteration=iteration) * share
+                    loss = c.get_loss(graph, add_weight=False) * share
                     losses[c] = losses[c] + loss if c in losses else loss
         return losses
 

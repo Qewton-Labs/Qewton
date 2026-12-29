@@ -66,6 +66,23 @@ class RunInputs(NamedTuple):
     equal_parts: bool = True
 
 
+class Losses(NamedTuple):
+    """The losses of an evaluation.
+
+    Attributes:
+        total: What a step minimizes. Only this is differentiated.
+        by_name: The losses to record, by name: those `total` is made of,
+            each without its weight, and others.
+    """
+
+    total: Any
+    by_name: dict[str, Any]
+
+    def mapped(self, function: Callable) -> "Losses":
+        """The losses with `function` applied to each."""
+        return Losses(function(self.total), {name: function(loss) for name, loss in self.by_name.items()})
+
+
 class StepFunction(ABC):
     """One optimization step as a function `(values, states, inputs) ->
     (losses, values, states)`, made by `OptimBackend.step_function`."""
@@ -77,8 +94,8 @@ class StepFunction(ABC):
         self.compilations = 0
 
     @abstractmethod
-    def __call__(self, values: list, states: list, inputs: RunInputs) -> tuple[dict, list, list]:
-        """The losses by name, the parameter values and the states after
+    def __call__(self, values: list, states: list, inputs: RunInputs) -> tuple[Losses, list, list]:
+        """The losses, the parameter values and the states after
         the step (see `OptimBackend.step_function`)."""
 
     @staticmethod
@@ -317,7 +334,7 @@ class OptimBackend(Backend[TensorType], protocol=True):
     @abstractmethod
     def step_function(
         optimizer: Any,
-        losses_of: Callable[[list, list, Any], tuple[dict[str, TensorType], list]],
+        losses_of: Callable[[list, list, Any], tuple[Losses, list]],
         compilation: Compilation,
     ) -> StepFunction:
         """One step of `optimizer` as a function `(values, states, inputs)
@@ -325,7 +342,7 @@ class OptimBackend(Backend[TensorType], protocol=True):
 
         Args:
             optimizer: An optimizer of this backend for the parameter values.
-            losses_of: The losses by name and the states after the
+            losses_of: The :class:`Losses` and the states after the
                 evaluation, as a function of the parameter values, the states
                 (of the StateNodes) and the run inputs (:class:`RunInputs`). An evaluation starts from the states of the previous
                 one; states are not differentiated.
@@ -338,7 +355,7 @@ class OptimBackend(Backend[TensorType], protocol=True):
 
         Returns:
             StepFunction: The step: from the parameter values, the states
-            before it and the run inputs to the losses by name, the parameter
+            before it and the run inputs to the losses, the parameter
             values after it (the given objects where the backend updates them
             in place, e.g. torch; new arrays in JAX) and the states after its
             last evaluation. The losses stay on the device. It counts its

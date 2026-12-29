@@ -117,29 +117,6 @@ def merged(first: Axes, second: Axes) -> bool:
 # region: Training and tuning
 
 
-@defect("F1", "every constraint evaluated in training is optimized")
-def test_only_training_objectives_are_optimized():
-    loader = DataLoader(data_set((torch.ones(8, 1), Y)), 8)
-    weight = bb.ParameterNode((1, 1), initial_value=torch.zeros(1, 1))
-    zero, prediction = Multiply(), Add()
-    zero.input_ports[1].default = 0.0
-    objective, metric = MSEConstraint(name="objective"), MSEConstraint(name="metric")
-    metric.input_ports[1].default = (
-        5.0  # the metric compares with 5, the objective with 1
-    )
-    graph = Graph()
-    graph.connect(loader.output_ports[0], zero.input_ports[0])
-    graph.connect(zero.output_ports[0], prediction.input_ports[0])
-    graph.connect(weight.output_ports[0], prediction.input_ports[1])
-    graph.connect(prediction.output_ports[0], objective.input_ports[0])
-    graph.connect(loader.output_ports[0], objective.input_ports[1])
-    graph.connect(prediction.output_ports[0], metric.input_ports[0])
-    GraphBasedTrainer(OptimizationPhase(SGD(), 0.1, 200), [graph], [objective]).run(
-        show_progress=False
-    )
-    assert float(weight.trainable_parameters.values()[0]) == pytest.approx(1.0, abs=1e-3)
-
-
 @defect("F5", "a relative loss divides point by point")
 def test_a_relative_loss_bears_zeros_of_the_target():
     target = torch.sin(torch.linspace(0, torch.pi, 65))[None, :, None].repeat(2, 1, 1)

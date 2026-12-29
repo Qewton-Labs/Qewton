@@ -10,7 +10,7 @@ from qewton.optim.trainer.base_trainer import Trainer
 from qewton.optim.trainer.callbacks.base_callback import Callback
 from qewton.optim.trainer.callbacks.progressbar_callback import ProgressBarCallback
 from qewton.optim.trainer.callbacks.training_callbacks import GraphEvalCallback
-from qewton.optim.trainer.training_controllers import OptimizationPhase
+from qewton.optim.trainer.training_controllers import TOTAL, OptimizationPhase
 from qewton.optim.trainer.training_step import GraphTrainingStep
 from qewton.optim.parameters.hyperparameter_base import HyperParameter, hyperparameters_in
 from qewton.optim.base import ALWAYS, EvaluationPhase
@@ -211,7 +211,7 @@ class GraphBasedTrainer(Trainer):
         for constraint in [*self.training_objectives, *in_graphs]:
             if not any(constraint is c for c in ordered):
                 ordered.append(constraint)
-        for constraint, name in zip(ordered, unique_names(c.name for c in ordered)):
+        for constraint, name in zip(ordered, unique_names([TOTAL, *(c.name for c in ordered)])[1:]):
             constraint.name = name
 
     def _find_training_graphs(self, constraints: list[Constraint]) -> set[Graph]:
@@ -336,6 +336,7 @@ class GraphBasedTrainer(Trainer):
         self.training_step = GraphTrainingStep(
             [graph for graph in self.graphs if graph in self.train_graphs],
             list(self.training_constraints),
+            self.training_objectives,
             parameters,
             self.state_nodes,
             backend=next(iter(parameters)).node.backend,
@@ -379,7 +380,7 @@ class GraphBasedTrainer(Trainer):
         # as data: the trainer that takes them makes them its parameters
         on_cpu = lambda values: backend.transfer.start([backend.grad.constant(v) for v in values], cpu).result()  # noqa: E731
         state = self.train_state
-        state.losses = state.detach_data(state.losses)
+        state.detach_losses()
         results = [callback.result() for callback in self.callbacks]
         return on_cpu(self.trainable_parameters.values()), on_cpu([node.value for node in self.state_nodes]), state, results
 

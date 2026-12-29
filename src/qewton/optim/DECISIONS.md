@@ -46,6 +46,20 @@ losses are averaged weighted by the batch sizes, on the device.
   in the logs (``validation/mse``, ``train/mse``); validation comes first
   and ranks the trials by default.
 
+## The training step says what is minimized
+`TrainingStep.losses` returns `Losses`: the total, which the backend
+differentiates, and the losses to record by name. The backends used to add
+up all losses themselves, so every constraint evaluated in training was
+optimized, objective or not.
+
+- Constraints that are no objectives are computed in the same step from
+  the same values. They cost what they do not share with an objective: one
+  in a graph of its own costs a run of it in every step, which
+  ``evaluated_in_mode=VALIDATION`` avoids.
+- Losses are recorded without weights, in training as in validation, so
+  the two compare; weights and activation conditions are in the total
+  only, which is recorded as ``train/total``.
+
 ## The trainer gives the backend the losses as a function of the parameters
 An `OptimizationPhase` builds the backend's optimizer from the parameter
 values (`trainable_parameters.values()`) and gives the backend's step the

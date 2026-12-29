@@ -156,7 +156,7 @@ def test_several_phases_are_kept_once_in_order():
 
 def test_a_logger_writes_the_losses_of_its_phases(tmp_path):
     backend = DL_BACKENDS[0]
-    logged = {ALWAYS: {"train/mse", "validation/mse"}, TRAIN: {"train/mse"}, (VALIDATION, TEST): {"validation/mse"}}
+    logged = {ALWAYS: {"train/mse", "train/total", "validation/mse"}, TRAIN: {"train/mse", "train/total"}, (VALIDATION, TEST): {"validation/mse"}}
     with use_backend(backend):
         for index, (phases, columns) in enumerate(logged.items()):
             graph = Graph()

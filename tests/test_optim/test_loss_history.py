@@ -23,9 +23,9 @@ from qewton.visualization import Figure
 from qewton.visualization.renderers import PlotlyRenderer
 
 
-def _entry(iteration, **losses):
+def _entry(iteration, total=None, **losses):
     return LogEntry(
-        iteration=iteration, timestamp=0.0, losses={EvaluationPhase.TRAIN: losses}
+        iteration=iteration, timestamp=0.0, losses={EvaluationPhase.TRAIN: losses}, total=total
     )
 
 
@@ -34,24 +34,29 @@ def _lines(layout):
     return {trace.name: trace for trace in figure.data}, figure.layout
 
 
-def test_a_line_per_objective_and_their_total_on_a_log_axis():
-    history = [_entry(i, a=1.0 / (i + 1), b=2.0) for i in range(0, 30, 10)]
+def test_a_line_per_constraint_and_the_total_on_a_log_axis():
+    history = [_entry(i, total=1.0 + 1 / (i + 1), a=1.0 / (i + 1), b=2.0) for i in range(0, 30, 10)]
     lines, layout = _lines(loss_history_plot(history))
     assert list(lines) == ["a", "b", "total"]
     assert layout.yaxis.type == "log"
     assert layout.yaxis.title.text == "loss"
     total = [y for y in lines["total"].y if y is not None]
-    np.testing.assert_allclose(sorted(set(total)), sorted({3.0, 2.0 + 1 / 11, 2.0 + 1 / 21}))
+    np.testing.assert_allclose(sorted(set(total)), sorted({2.0, 1.0 + 1 / 11, 1.0 + 1 / 21}))
 
 
-def test_one_objective_has_no_total():
-    lines, _ = _lines(loss_history_plot([_entry(0, a=1.0), _entry(1, a=0.5)]))
-    assert list(lines) == ["a"]
+@pytest.mark.parametrize("weight, lines", [(1.0, ["a"]), (10.0, ["a", "total"])])
+def test_one_constraint_has_a_total_where_it_differs(weight, lines):
+    history = [_entry(i, total=weight * loss, a=loss) for i, loss in enumerate((1.0, 0.5))]
+    assert list(_lines(loss_history_plot(history))[0]) == lines
 
 
 @pytest.mark.parametrize("bad", [None, math.nan, 0.0, -1.0, math.inf])
 def test_losses_that_a_log_axis_cannot_show_are_left_out(bad):
-    history = [_entry(0, a=1.0, b=1.0), _entry(1, a=bad, b=0.5), _entry(2, a=0.25, b=0.25)]
+    history = [
+        _entry(0, total=2.0, a=1.0, b=1.0),
+        _entry(1, total=bad, a=bad, b=0.5),
+        _entry(2, total=0.5, a=0.25, b=0.25),
+    ]
     lines, _ = _lines(loss_history_plot(history))
     assert {x for x in lines["a"].x if x is not None} == {0.0, 2.0}
     assert {x for x in lines["total"].x if x is not None} == {0.0, 2.0}
@@ -77,7 +82,7 @@ def test_another_phase_is_drawn_when_asked_for():
 def test_losses_that_barely_change_are_drawn():
     """Early in a training the losses may span no tick of the log axis (here
     3.38 to 3.42: no 1, 2 or 5 times a power of ten)."""
-    history = [_entry(i, a=3.42 - 0.01 * i) for i in range(5)]
+    history = [_entry(i, total=3.42 - 0.01 * i, a=3.42 - 0.01 * i) for i in range(5)]
     lines, layout = _lines(loss_history_plot(history))
     assert list(lines) == ["a"]
     assert layout.yaxis.type == "log"
