@@ -78,6 +78,9 @@ class Backend(Serializable, Generic[TensorType]):
     """
 
     default_dtype: ClassVar[type[TensorType]]  # type: ignore
+    #: Whether it computes in the memory of the host only (NumPy): its nodes
+    #: stay on the CPU wherever the graph around them is placed.
+    on_host: ClassVar[bool] = False
 
     def __init_subclass__(cls, protocol: bool = False, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -132,6 +135,10 @@ class Backend(Serializable, Generic[TensorType]):
 
 
 class ComputingBackend(Backend[TensorType]):
+    #: Whether functions it compiles can call the host (`numpy_call`) from
+    #: inside, so that they need not end there.
+    compiles_host_calls: ClassVar[bool] = False
+
     math: ClassVar[type[MathBackend]]
     random: ClassVar[type[RandomBackend]]
     linalg: ClassVar[type[LinAlgBackend]]
@@ -327,13 +334,16 @@ class ComputingBackend(Backend[TensorType]):
                 SciPy, FEM packages).
             args: The values passed as arrays.
             results: `(shape, dtype)` of every output, a Qewton dtype;
-                outputs are converted to it.
+                outputs are converted to it. A shape, or a size in it, may
+                be None (not known) outside compiled code.
 
         Raises:
-            ValueError: If an output of `f` has another shape.
+            ValueError: If an output of `f` has another shape; if a size is
+                not known and the backend needs it to compile (JAX).
 
         Not differentiable: differentiating through it raises; give `f`
-        a rule with `grad.custom_vjp` (see `NumPyNode`).
+        a rule with `grad.custom_vjp`. The plan of a graph calls nodes of the
+        NumPy backend so, with their rules (:mod:`qewton.graphs.host_steps`).
 
         On a GPU, the copies to the host and back run in a profiler scope
         (`Component.TRANSFER`), except inside a function compiled by JAX or
@@ -531,13 +541,20 @@ def checked_outputs(outputs: Any, results: tuple | list) -> tuple:
     if len(outputs) != len(results):
         raise ValueError(f"The function returned {len(outputs)} outputs, `results` declares {len(results)}.")
     for i, (output, (shape, _)) in enumerate(zip(outputs, results)):
-        if tuple(output.shape) != tuple(shape):
+        if not _agrees(output.shape, shape):
             raise ValueError(f"Output {i} of the function has shape {output.shape}, `results` declares {tuple(shape)}.")
     return outputs
+
+
+def _agrees(shape: tuple, declared: tuple | None) -> bool:
+    """Whether `shape` is the declared one, None standing for any size."""
+    return declared is None or len(shape) == len(declared) and all(
+        size is None or n == size for n, size in zip(shape, declared)
+    )
 
 
 def _not_differentiable(inputs, outputs, cotangents):
     raise ValueError(
         "A function called with `numpy_call` has no derivative; give it a rule with "
-        "`grad.custom_vjp` (e.g. `NumPyNode.compute_vjp`)."
+        "`grad.custom_vjp`."
     )

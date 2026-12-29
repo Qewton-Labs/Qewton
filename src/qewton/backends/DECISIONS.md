@@ -68,10 +68,10 @@ any subset installed.
 
 ### Mixing backends is found by the dtypes (R6)
 
-No code: sources declare their tensor class as dtype, and merging dtypes
-rejects two backends. Within the deep learning part of a graph there is
-one backend. Other kinds of computation (NumPy, FEM) meet it only through
-explicit conversion nodes, which the dtypes then require.
+Sources declare their tensor class as dtype, and merging dtypes rejects two
+backends. An edge that converts (`convert=True`) keeps the dtype of each end,
+so other kinds of computation (NumPy, FEM) and backends meet only where it is
+said; a graph moved in part does not go unnoticed.
 
 ### Traced values are not kept
 
@@ -138,10 +138,12 @@ Two primitives, both transformations of a function:
   NumPy call it, torch outside `torch.compile`). Not differentiable by
   itself.
 
-Nodes use them by subclassing: `CustomDerivative` (the node implements
-`vjp`) and `NumPyNode` (implements `compute(*arrays)` and, to be
-differentiable, `vjp` on arrays; for higher orders its rule calls
-NumPyNodes with rules of their own, as the adjoint of a solve is a solve).
+Nodes use the first by subclassing `CustomDerivative`, whose `vjp` takes
+single values, all inputs, outputs and cotangents in turn: the form of a node,
+so a node can be the rule (graphs DECISIONS, "Nodes in NumPy are called from
+the backend around them"). Plans use both to run nodes of the NumPy backend;
+whether a compiled function can call the host is a capability of the backend
+(`compiles_host_calls`).
 
 ## Optimizers and compiled steps
 
@@ -551,7 +553,7 @@ which of its axes) comes with the first stage beyond data parallelism;
 | Feature | Fits by |
 |---|---|
 | Control flow on graph level (`Cond`, `Loop`, time stepping) | graphs DECISIONS: inner graphs as functions under `lax.cond`/`tf.cond`/`while_loop` |
-| FEM solves and hybrid FEM–NN training | own derivatives, NumPy nodes, conversion nodes |
+| FEM solves and hybrid FEM–NN training | own derivatives, nodes in NumPy, converting edges |
 | Adaptive sampling depending on the model | the sampler is a non-traceable step after a compiled region |
 | Varying point counts, meshes, refinement | recompiling per shape; padding with masks |
 | Adaptive loss weights, second-order and natural-gradient optimizers | losses by name from a run as function of the parameters |

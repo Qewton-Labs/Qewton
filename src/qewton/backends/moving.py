@@ -21,7 +21,8 @@ again). A class whose data cannot be marked so extends its move
 
 A move to another device keeps every object in its backend. A move to
 another backend keeps every tensor on its device unless a device is
-given. A tensor moved to another backend shares the memory of the old one
+given. Data of a backend that computes on the host only (NumPy) stays on the
+CPU whatever the device of the move. A tensor moved to another backend shares the memory of the old one
 where the target can compute on its device and the old one is dense
 (DLPack, without a copy; e.g. from torch to JAX on the same GPU): a
 change of the old tensor in place, e.g. one still held outside the moved
@@ -247,6 +248,11 @@ class Move:
         without a concrete backend, e.g. a GraphNode)."""
         return self._moved[id(obj)][1]
 
+    def stays_on_host(self, source: type[Backend] | None) -> bool:
+        """Whether data of `source` stays on the CPU in this move, as its
+        backend computes there only and it keeps that backend."""
+        return source is not None and source.on_host and not self.changes_backend(source)
+
     def changes_backend(self, source: type[Backend] | None) -> bool:
         """Whether this move takes data of `source` to another backend."""
         return self.target is not None and source is not None and self.target is not source
@@ -317,17 +323,13 @@ class Move:
         target = self.target if self.target is not None else source
         here = source.device_of(value)
         device = self.device if self.device is not None else here
+        if self.stays_on_host(source):
+            device = here
         if target is source:
             moved = value if device == here else source.to(value, device)
         else:
             self._check_device(device)
-            if here in self._target_devices():
-                moved = target.from_exchanged(source.exchanged(value))
-                # memory may lie elsewhere than its library says (TensorFlow's int32)
-                if not isinstance(device, Device) or target.device_of(moved) != device:
-                    moved = target.to(moved, device)
-            else:
-                moved = target.build_tensor(source.to_numpy(value), source.dtype_of(value), device)
+            moved = converted(value, target, device, self._target_devices())
         self._tensors[id(value)] = (value, moved)
         return moved
 
@@ -352,6 +354,8 @@ class Move:
     def _left_behind(self, tensor: Any, source: type[Backend]) -> bool:
         if self.changes_backend(source):
             return True
+        if self.stays_on_host(source):
+            return False
         return isinstance(self.device, Device) and source.device_of(tensor) != self.device
 
     def check_nothing_left(self) -> None:
@@ -370,12 +374,34 @@ class Move:
             )
 
 
-def on_device(obj: Any, device: Device) -> Any:
-    """`obj`, an object holding tensors (e.g. a mesh), on `device`: itself
-    if its data lies there, else a copy moved there; `obj` stays where it
-    is."""
+def converted(value: Any, target: type[Backend], device: Device | str, available: list[Device] | None = None) -> Any:
+    """The tensor `value` as one of the backend `target` on `device`, with
+    its dtype. Where `target` computes on the device of `value`, it takes
+    the memory of `value` (DLPack), without a copy; else the data goes
+    through the host.
+
+    Args:
+        value: A tensor of another backend.
+        target: The backend to convert it to.
+        device: The device of the result.
+        available: The devices of `target`, if they are known already.
+    """
+    source = backend_of(value)
+    if source.device_of(value) not in (target.available_devices() if available is None else available):
+        return target.build_tensor(source.to_numpy(value), source.dtype_of(value), device)
+    moved = target.from_exchanged(source.exchanged(value))
+    # memory may lie elsewhere than its library says (TensorFlow's int32)
+    if not isinstance(device, Device) or target.device_of(moved) != device:
+        moved = target.to(moved, device)
+    return moved
+
+
+def on_device(obj: Any, device: Device | None, backend: type[Backend] | None = None) -> Any:
+    """`obj`, an object holding tensors (e.g. a mesh), on `device` and in
+    `backend` (None keeps each): itself if its data lies there, else a copy
+    moved there; `obj` stays where it is."""
     copied = copy.deepcopy(obj)
-    move = Move(device, None, copied)
+    move = Move(device, backend, copied)
     token = _current.set(move)
     try:
         move.value(copied, _own_backend(copied))

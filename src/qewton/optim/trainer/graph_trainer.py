@@ -399,7 +399,7 @@ class GraphBasedTrainer(Trainer):
         )
         transfers = self.training_step.transfers
         if transfers and self.training_step.backend.parallel.rank() == 0:
-            logger.warning("Every training step copies values between devices: %s.", "; ".join(map(str, transfers)))
+            logger.warning("Every training step copies values between devices or backends: %s.", "; ".join(map(str, transfers)))
 
         return super().on_training_start()
 

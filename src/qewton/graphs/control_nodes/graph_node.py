@@ -45,7 +45,13 @@ class GraphNode(Node[TensorType]):
 
     Attributes:
         inner_graph (Graph): The encapsulated graph.
+        convert (bool, optional): Whether the ports of this node may be of
+            another backend than those of the inner graph they map to; values
+            are then converted (see :meth:`~qewton.graphs.graphs.Graph.connect`).
+            Defaults to False.
     """
+
+    _convert: bool = False  # of nodes in files saved without it
 
     _graph: BackendData[Graph]
 
@@ -56,9 +62,11 @@ class GraphNode(Node[TensorType]):
         output_ports: list[OutputPort] | dict[OutputPort, Port],
         name: str = "GraphNode",
         backend: type[Backend[TensorType]] = Backend,
+        convert: bool = False,
         **kwargs,
     ) -> None:
         super().__init__(name=name, backend=backend, **kwargs)
+        self._convert = convert
 
         if graph is None:
             self._without_inner_graph()
@@ -73,7 +81,7 @@ class GraphNode(Node[TensorType]):
             if isinstance(input_ports, dict):
                 self._input_ports.append(p)
                 for inner_port in input_ports[p]:
-                    self._graph.connect_from_outside_of_graph(p, inner_port)
+                    self._graph.connect_from_outside_of_graph(p, inner_port, convert=self._convert)
             else:
                 if self.configs_defined_in_forward:
                     port_config = in_forward_ports[i].data_configuration
@@ -86,7 +94,7 @@ class GraphNode(Node[TensorType]):
                         name=p.name,
                     )
                 )
-                self._graph.connect_from_outside_of_graph(self._input_ports[-1], p)
+                self._graph.connect_from_outside_of_graph(self._input_ports[-1], p, convert=self._convert)
 
         self._output_ports = []
         for i, p in enumerate(output_ports):
@@ -96,7 +104,7 @@ class GraphNode(Node[TensorType]):
                     self._graph.add_skip_connection(output_ports[p], p)
                 else:
                     self._graph.connect_to_outside_of_graph(
-                        output_ports[p], p  # type: ignore
+                        output_ports[p], p, convert=self._convert  # type: ignore
                     )
             else:
                 if self.configs_defined_in_forward:
@@ -110,7 +118,7 @@ class GraphNode(Node[TensorType]):
                         name=p.name,
                     )
                 )
-                self._graph.connect_to_outside_of_graph(p, self._output_ports[-1])
+                self._graph.connect_to_outside_of_graph(p, self._output_ports[-1], convert=self._convert)
 
     def upgrade(self, version: int) -> None:
         """See :meth:`Node.upgrade`; the inner nodes are upgraded first, and
@@ -166,9 +174,9 @@ class GraphNode(Node[TensorType]):
         for i, p in enumerate(new_input_ports):
             if isinstance(new_input_ports, dict):
                 for inner_port in new_input_ports[p]:
-                    self._graph.connect_from_outside_of_graph(p, inner_port)
+                    self._graph.connect_from_outside_of_graph(p, inner_port, convert=self._convert)
             else:
-                self._graph.connect_from_outside_of_graph(self._input_ports[i], p)
+                self._graph.connect_from_outside_of_graph(self._input_ports[i], p, convert=self._convert)
 
     def update_inner_output_ports(
         self, new_output_ports: list[OutputPort] | dict[OutputPort, OutputPort]
@@ -185,9 +193,9 @@ class GraphNode(Node[TensorType]):
         """
         for i, p in enumerate(new_output_ports):
             if isinstance(new_output_ports, dict):
-                self._graph.connect_to_outside_of_graph(new_output_ports[p], p)
+                self._graph.connect_to_outside_of_graph(new_output_ports[p], p, convert=self._convert)
             else:
-                self._graph.connect_to_outside_of_graph(p, self._output_ports[i])
+                self._graph.connect_to_outside_of_graph(p, self._output_ports[i], convert=self._convert)
 
     @property
     def inner_graph(self):
@@ -375,7 +383,7 @@ class GraphNode(Node[TensorType]):
 
     def _build_graph_from_function(self, function, backend):
         with use_backend(backend):
-            graph, input_ports, output_ports = Graph.from_function(function)
+            graph, input_ports, output_ports = Graph.from_function(function, self._convert)
         outer_input_ports, outer_output_ports = Node._build_ports(function, self)
 
         # Outputs that are integers are automatically mapped to the
@@ -474,6 +482,9 @@ class FromFunctionNode(GraphNode):
         backend (type[Backend[TensorType]], optional): The backend of this node
             and of every node created while `function` is traced. Defaults to
             the backend in use.
+        convert (bool, optional): Whether `function` may call nodes of other
+            backends, e.g. a solver in NumPy; values are then converted (see
+            :meth:`~qewton.graphs.graphs.Graph.connect`). Defaults to False.
     """
 
     def __init__(
@@ -481,13 +492,15 @@ class FromFunctionNode(GraphNode):
         function: Callable,
         name="FromFunctionNode",
         backend: type[Backend[TensorType]] | None = None,
+        convert: bool = False,
     ) -> None:
         backend = backend_or_in_use(backend)
+        self._convert = convert
         graph, input_ports_dict, output_ports_dict = self._build_graph_from_function(
             function, backend=backend
         )
         super().__init__(
-            graph, input_ports_dict, output_ports_dict, name=name, backend=backend
+            graph, input_ports_dict, output_ports_dict, name=name, backend=backend, convert=convert
         )
         self._graph.setup(plan=False)
 
@@ -502,11 +515,14 @@ class TrackedNode(FromFunctionNode):
         backend (type[Backend[TensorType]], optional): The backend of this node
             and of every node created while `forward` is traced. Defaults to
             the backend in use.
+        convert (bool, optional): Whether `forward` may call nodes of other
+            backends (see :class:`FromFunctionNode`). Defaults to False.
     """
 
-    def __init__(self, name="TrackedNode", backend: type[Backend[TensorType]] | None = None):
+    def __init__(self, name="TrackedNode", backend: type[Backend[TensorType]] | None = None,
+                 convert: bool = False):
         backend = backend_or_in_use(backend)
-        super().__init__(self.forward, name=name, backend=backend)
+        super().__init__(self.forward, name=name, backend=backend, convert=convert)
 
     def unfreeze(self):
         """

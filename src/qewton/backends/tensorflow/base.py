@@ -74,6 +74,7 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
     parallel = TensorflowParallelBackend
 
     default_dtype = tf.Tensor
+    compiles_host_calls = True
 
     dtypes = DTYPES
 

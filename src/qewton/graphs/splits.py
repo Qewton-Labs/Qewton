@@ -66,7 +66,7 @@ class Splits:
         """The axis along which the value of output `port` of the node at
         `key` holds a rank's part; None if every rank holds it whole."""
         config = self._matching.configs(key)[port]
-        for axis, d in enumerate(_dims(self._matching, config)):
+        for axis, d in enumerate(flat_dims(self._matching, config)):
             if any(_carries(self._matching, d, dim) for dim in self.dims):
                 return axis
         return None
@@ -114,8 +114,8 @@ def _at(matching: Matching, key, configs: dict, dim, mode: EvaluationPhase) -> C
     node = key[1]
     inputs = [config for port, config in configs.items() if isinstance(port, InputPort)]
     outputs = [config for port, config in configs.items() if not isinstance(port, InputPort)]
-    if not any(_carries(matching, d, dim) for config in inputs for d in _dims(matching, config)):
-        if any(matching.representative(d) is dim for config in outputs for d in _dims(matching, config)):
+    if not any(_carries(matching, d, dim) for config in inputs for d in flat_dims(matching, config)):
+        if any(matching.representative(d) is dim for config in outputs for d in flat_dims(matching, config)):
             raise ValueError(f"{_name(key)} makes values along a divided dim without reading it.")
         return None
     for port in node.input_ports + node.output_ports:
@@ -129,23 +129,29 @@ def _at(matching: Matching, key, configs: dict, dim, mode: EvaluationPhase) -> C
                 )
             if isinstance(declared, BatchAxes) and NodeProperty.MIXES_BATCH in node.properties_in(mode):
                 raise ValueError(f"{_name(key)} mixes the samples of its batch in {mode.name}, a divided dim.")
-    if any(_carries(matching, d, dim) for config in outputs for d in _dims(matching, config)):
+    if any(_carries(matching, d, dim) for config in outputs for d in flat_dims(matching, config)):
         return None
     from qewton.algorithms.building_blocks.math import ReductionNode
 
     combination = node.combination if isinstance(node, ReductionNode) else None
     if combination is None:
         raise ValueError(f"{_name(key)} drops or changes a divided dim and does not combine across ranks.")
+    if node.backend.on_host and node.placement is not None and node.placement.world > 1:
+        raise ValueError(
+            f"{_name(key)} combines a divided dim, but {node.backend.__name__} runs in one process only; "
+            "reduce in the backend the ranks run in."
+        )
     # the input that holds the dim itself (not broadcast from size 1)
     # counts the rank's elements
     for index, port in enumerate(node.input_ports):
-        for axis, d in enumerate(_dims(matching, configs[port])):
+        for axis, d in enumerate(flat_dims(matching, configs[port])):
             if matching.representative(d) is dim:
                 return Combining(combination, index, axis)
     raise ValueError(f"{_name(key)} combines a divided dim that none of its inputs holds itself.")
 
 
-def _dims(matching: Matching, config) -> list:
+def flat_dims(matching: Matching, config) -> list:
+    """The dims of `config` in order, as expanded by `matching`."""
     return [d for a in matching.expand(config.axes) for d in matching.expand(a.shape)]
 
 

@@ -1,21 +1,24 @@
 """Test matrix of nodes with derivative rules of their own (backends REQUIREMENTS R17):
 case × backend.
 
-Nodes: `Cube` (x³, a rule in backend operations), `NumPySin` (sin in
-NumPy with a NumPy rule), `NumPySquare` (x² in NumPy whose rule calls the
-NumPyNode `NumPyDouble`, so it is differentiated twice), `NumPyNoRule`.
+Nodes: `Cube` (x³, a rule in backend operations), `CubeByNode` (its rule is a
+node), and nodes of the NumPy backend in graphs of the others: `NumPySin` (a
+rule in NumPy), `NumPySquare` (x², whose rule is a node with a rule, so it is
+differentiated twice), `NumPySum`, `NumPyNoRule`.
 
-- `rule-orders`: first and second derivatives through `Cube`;
-- `rule-in-nonlinear`: the same of the sine of `Cube` and of `NumPySquare`,
-  whose cotangent depends on the output of the node;
+- `rule-orders`: first and second derivatives through `Cube` and `CubeByNode`,
+  the latter also in NumPy;
+- `rule-in-nonlinear`: the same of the sine of `Cube`, `CubeByNode` and
+  `NumPySquare`, whose cotangent depends on the output of the node;
 - `numpy-first`, `numpy-second`: derivatives through `NumPySin` and,
   twice, through `NumPySquare`;
-- `numpy-no-rule`: a NumPyNode without rule runs and refuses derivatives;
+- `numpy-chain`: the same through several NumPy nodes, in a row and branched;
+- `numpy-no-rule`: a NumPy node without rule runs and refuses derivatives;
 - `graph-auto`: Gradient and Laplacian in AUTO mode on a path through
   `Cube` (backends choosing forward modes differentiate in reverse),
   eager and compiled;
 - `graph-forward`: an explicit forward mode through `Cube` fails at setup;
-- `graph-compiled-numpy`: a NumPyNode inside a compiled region;
+- `graph-compiled-numpy`: a NumPy node inside a compiled region;
 - `train-data`, `train-data-compiled`: an FCN followed by `NumPySin` trains
   to the weights of the FCN followed by the backend's sine;
 - `train-pinn`, `train-pinn-compiled`: the gradient of `NumPySquare(FCN(x))`
@@ -36,9 +39,9 @@ from qewton.algorithms import FCN
 from qewton.algorithms.building_blocks.custom_derivative import CustomDerivative
 from qewton.algorithms.building_blocks.derivatives import Gradient, Laplacian
 from qewton.algorithms.building_blocks.math import Sin
-from qewton.algorithms.building_blocks.numpy_node import NumPyNode
 from qewton.backends import TensorType, use_backend
 from qewton.backends.grad import DifferentiationMode
+from qewton.backends.numpy.base import NumPyBackend
 from qewton.config import BatchAxes, DataConfiguration, FeatureAxes
 from qewton.config import dtypes as qd
 from qewton.config.devices import cpu
@@ -54,44 +57,97 @@ class Cube(CustomDerivative):
     def forward(self, x: TensorType) -> TensorType:
         return x * x * x
 
-    def vjp(self, inputs, outputs, cotangents):
-        (x,) = inputs
-        return (3.0 * x * x * cotangents,)
+    def vjp(self, x, y, cotangent):
+        return 3.0 * x * x * cotangent
+
+
+class CubeRule(CustomDerivative):
+    """The rule of a cube as a node with a rule of its own."""
+
+    def forward(self, x: TensorType, y: TensorType, c: TensorType) -> TensorType:
+        return 3.0 * x * x * c
+
+    def vjp(self, x, y, c, given, cotangent):
+        return 6.0 * x * c * cotangent, None, 3.0 * x * x * cotangent
+
+
+class CubeByNode(CustomDerivative):
+    """x³ in the backend of the graph or in NumPy; its rule is a node."""
+
+    def __init__(self, backend=None):
+        super().__init__(backend=backend)
+        self.vjp = CubeRule(backend=self.backend)
+
+    def forward(self, x: TensorType) -> TensorType:
+        return x * x * x
+
+
+class NumPyNode(CustomDerivative):
+    def __init__(self):
+        super().__init__(backend=NumPyBackend)
 
 
 class NumPySin(NumPyNode):
-    def compute(self, x: np.ndarray) -> np.ndarray:
+    def forward(self, x: np.ndarray) -> np.ndarray:
         return np.sin(x)
 
-    def compute_vjp(self, inputs, outputs, cotangents):
-        return (np.cos(inputs[0]) * cotangents,)
+    def vjp(self, x, y, cotangent):
+        return np.cos(x) * cotangent
 
 
-class NumPyDouble(NumPyNode):
-    def compute(self, x: np.ndarray) -> np.ndarray:
-        return 2.0 * x
+class NumPyTwice(NumPyNode):
+    def forward(self, x: np.ndarray, y: np.ndarray, c: np.ndarray) -> np.ndarray:
+        return 2.0 * x * c
 
-    def compute_vjp(self, inputs, outputs, cotangents):
-        return (2.0 * cotangents,)
+    def vjp(self, x, y, c, given, cotangent):
+        return 2.0 * c * cotangent, None, 2.0 * x * cotangent
 
 
 class NumPySquare(NumPyNode):
-    """x² in NumPy; its rule 2·x·c calls NumPyDouble, which has a rule."""
+    """x² in NumPy; its rule 2·x·c is a node with a rule."""
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.double = NumPyDouble(backend=self.backend)
+    def __init__(self):
+        super().__init__()
+        self.vjp = NumPyTwice()
 
-    def compute(self, x: np.ndarray) -> np.ndarray:
+    def forward(self, x: np.ndarray) -> np.ndarray:
         return x * x
 
-    def vjp(self, inputs, outputs, cotangents):
-        return (self.double(inputs[0] * cotangents),)
+
+class NumPySpread(NumPyNode):
+    def forward(self, x: np.ndarray, z: np.ndarray, y: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        return c, c
+
+    def vjp(self, x, z, y, c, first, second, for_first, for_second):
+        return None, None, None, for_first + for_second
 
 
-class NumPyNoRule(NumPyNode):
-    def compute(self, x: np.ndarray) -> np.ndarray:
+class NumPySum(NumPyNode):
+    def __init__(self):
+        super().__init__()
+        self.vjp = NumPySpread()
+
+    def forward(self, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+        return x + z
+
+
+class NumPyNoRule(qewton.Node):
+    def __init__(self):
+        super().__init__(backend=NumPyBackend)
+
+    def forward(self, x: np.ndarray) -> np.ndarray:
         return x + 1.0
+
+
+def _on_host(*nodes):
+    """The nodes one after the other in a graph of the backend in use."""
+
+    def function(x):
+        for node in nodes:
+            x = node(x)
+        return x
+
+    return FromFunctionNode(function, convert=True)
 
 
 def _x(backend):
@@ -114,15 +170,19 @@ def _assert(backend, value, expected):
 
 def rule_orders(backend):
     with use_backend(backend):
-        cube = Cube()
-    first, second = _derivatives(backend, cube, _x(backend))
-    _assert(backend, first, 3 * X**2)
-    _assert(backend, second, 6 * X)
+        nodes = [Cube(), CubeByNode(), _on_host(CubeByNode(NumPyBackend))]
+    for node in nodes:
+        first, second = _derivatives(backend, node, _x(backend))
+        _assert(backend, first, 3 * X**2)
+        _assert(backend, second, 6 * X)
 
 
 def rule_in_nonlinear(backend):
     with use_backend(backend):
-        nodes = {Cube(): (X**3, 3 * X**2, 6 * X), NumPySquare(): (X**2, 2 * X, np.full_like(X, 2.0))}
+        nodes = {
+            Cube(): (X**3, 3 * X**2, 6 * X), CubeByNode(): (X**3, 3 * X**2, 6 * X),
+            _on_host(NumPySquare()): (X**2, 2 * X, np.full_like(X, 2.0)),
+        }
     for node, (u, du, ddu) in nodes.items():
         first, second = _derivatives(backend, lambda x, node=node: backend.math.sin(node(x)), _x(backend))
         _assert(backend, first, np.cos(u) * du)
@@ -131,26 +191,43 @@ def rule_in_nonlinear(backend):
 
 def numpy_first(backend):
     with use_backend(backend):
-        node = NumPySin()
+        node = _on_host(NumPySin())
     _assert(backend, node(_x(backend)), np.sin(X))
     _assert(backend, _first(backend, node, _x(backend)), np.cos(X))
-    with pytest.raises(Exception, match="derivative"):  # a NumPy rule is not differentiated again
+    with pytest.raises(Exception, match="Give a node as `vjp`"):  # a NumPy rule is not differentiated again
         _derivatives(backend, node, _x(backend))
 
 
 def numpy_second(backend):
     with use_backend(backend):
-        node = NumPySquare()
+        node = _on_host(NumPySquare())
     first, second = _derivatives(backend, node, _x(backend))
     _assert(backend, first, 2 * X)
     _assert(backend, second, np.full_like(X, 2.0))
 
 
+def numpy_chain(backend):
+    """x⁴ and x + x²: rules of several nodes, and a value read twice."""
+
+    def branches(x):
+        square = first(x)
+        return total(square, second(square))
+
+    with use_backend(backend):
+        chain = _on_host(NumPySquare(), NumPySquare())
+        first, second, total = NumPySquare(), NumPySquare(), NumPySum()
+        branched = FromFunctionNode(branches, convert=True)
+    for node, du, ddu in ((chain, 4 * X**3, 12 * X**2), (branched, 2 * X + 4 * X**3, 2 + 12 * X**2)):
+        given, second_order = _derivatives(backend, node, _x(backend))
+        _assert(backend, given, du)
+        _assert(backend, second_order, ddu)
+
+
 def numpy_no_rule(backend):
     with use_backend(backend):
-        node = NumPyNoRule()
+        node = _on_host(NumPyNoRule())
     _assert(backend, node(_x(backend)), X + 1)
-    with pytest.raises(Exception, match="derivative"):
+    with pytest.raises(Exception, match="has no derivative; give it a rule"):
         _first(backend, node, _x(backend))
 
 
@@ -182,7 +259,7 @@ def graph_forward(backend):
 
 def graph_compiled_numpy(backend):
     with use_backend(backend):
-        node = NumPySin()
+        node = _on_host(NumPySin())
     result = backend.compile(lambda v: [node(v[0]) * 2.0], False)([_x(backend)])[0]
     _assert(backend, result, 2 * np.sin(X))
 
@@ -204,8 +281,8 @@ def _data_graph(backend, after):
     constraint = MSEConstraint()
     graph = qewton.Graph()
     graph.connect(loader.output_ports[0], model.input_ports[0])
-    graph.connect(model.output_ports[0], end.input_ports[0])
-    graph.connect(end.output_ports[0], constraint.input_1)
+    graph.connect(model.output_ports[0], end.input_ports[0], convert=True)
+    graph.connect(end.output_ports[0], constraint.input_1, convert=True)
     graph.connect(loader.output_ports[1], constraint.input_2)
     return model, graph, constraint
 
@@ -225,8 +302,8 @@ def _pinn_graph(backend, after):
     constraint = MSEConstraint()
     graph = qewton.Graph()
     graph.connect(loader.output_ports[0], model.input_ports[0])
-    graph.connect(model.output_ports[0], end.input_ports[0])
-    graph.connect(end.output_ports[0], gradient.u_port)
+    graph.connect(model.output_ports[0], end.input_ports[0], convert=True)
+    graph.connect(end.output_ports[0], gradient.u_port, convert=True)
     graph.connect(loader.output_ports[0], gradient.x_port)
     graph.connect(gradient.output_ports[0], constraint.input_1)
     graph.connect(loader.output_ports[1], constraint.input_2)
@@ -262,6 +339,7 @@ CASES = {
     "rule-in-nonlinear": rule_in_nonlinear,
     "numpy-first": numpy_first,
     "numpy-second": numpy_second,
+    "numpy-chain": numpy_chain,
     "numpy-no-rule": numpy_no_rule,
     "graph-auto": graph_auto,
     "graph-forward": graph_forward,

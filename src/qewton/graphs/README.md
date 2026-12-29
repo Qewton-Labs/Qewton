@@ -122,17 +122,62 @@ print(*graph.transfers)                                    # the copied points: 
 ```
 
 `graph.transfers` lists every value a run copies between nodes on different
-devices, with the ports that read it. A `NumPyNode` on a GPU also copies its
-inputs to the host and its outputs back, which is not listed. A trainer logs the transfers
+devices or backends, with the ports that read it. A trainer logs the transfers
 of its step once when it starts, as they cost time in every step.
 
 A run raises where placements leave it open where to compute: a node never
 placed whose inputs lie on different devices (place it, or the whole graph),
 or a value between a placement over several ranks and another one. `setup`
 does not raise, as a graph may be placed afterwards. A profiler shows the
-time of each transfer in a scope of its own (`Component.TRANSFER`); the copies
-of a `NumPyNode` in a region compiled by JAX or TensorFlow have none, and
-JAX, which copies to the GPU in a thread of its own, may show such a copy
-outside its scope.
+time of each transfer in a scope of its own (`Component.TRANSFER`), except the
+copies to and from nodes in NumPy that a gradient can pass: they belong to the
+scope of these nodes. JAX, which copies to the GPU in a thread of its own, may
+show such a copy outside its scope.
+
+### Nodes computing in NumPy
+
+A solver, a simulator or any function of NumPy, SciPy or an FEM package is a
+node of the NumPy backend. Its ports take and give arrays; it always computes
+on the CPU. The edges between backends convert the values and are allowed on
+purpose, with `convert=True`, as a conversion can cost time in every run;
+without it the edge raises a `DataConfigMismatchError`:
+
+```python
+class Solve(CustomDerivative):
+    """u = A⁻¹ f for each sample f."""
+
+    def __init__(self, matrix):
+        super().__init__(name="solve", backend=NumPyBackend)
+        self.matrix = matrix
+
+    def forward(self, f: np.ndarray) -> np.ndarray:
+        return np.linalg.solve(self.matrix, f.T).T
+
+    def vjp(self, f, u, cotangent):   # only to train through it
+        return np.linalg.solve(self.matrix.T, cotangent.T).T
+
+graph.connect(model, solve, convert=True)
+graph.connect(solve, constraint.input_1, convert=True)
+```
+
+Nodes connected by calls take the flag from `Graph.tracker(convert=True)`, or
+from `FromFunctionNode(..., convert=True)`.
+
+`vjp` takes the inputs, the outputs and a cotangent for each output, and
+returns a cotangent for each input. As a method it gives first derivatives,
+which training on the output of the node needs. For higher ones, e.g. a
+Laplacian through the node, `vjp` is a node with a `vjp` of its own
+(`self.vjp = SolveAdjoint(...)`). A training that needs a derivative that is
+missing raises before it starts.
+
+The same inputs must give the same outputs: a backend may repeat or leave out
+a call, and may call from a thread of its own. Nodes in NumPy that follow each
+other exchange arrays, without copies between them. Inside a compiled function
+(JAX, TensorFlow) the shape of an output is that of its data configuration, or
+that of the first input if none is declared. A run over several ranks needs the
+axes declared in `forward`, as for any node that keeps the samples apart.
+
+Two deep learning backends can share a graph the same way, but no gradient
+passes between them.
 
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

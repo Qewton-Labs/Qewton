@@ -39,7 +39,7 @@ from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
 from qewton.backends.selection import backend_or_in_use
 from qewton.backends.moving import Move, count_placing, memory_of, moving
-from qewton.config.devices import DataParallel, Device
+from qewton.config.devices import DataParallel, Device, cpu
 
 # region: Ports
 
@@ -642,7 +642,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
             if isinstance(tracking_object, TrackingObject):
                 if tracking_object.last_output_port is not None:
                     tracking_object.current_graph_tracked.connect(  # type: ignore
-                        tracking_object.last_output_port, self.input_ports[i]
+                        tracking_object.last_output_port, self.input_ports[i],
+                        convert=tracking_object.converting,
                     )
                 else:
                     tracking_object.add_to_port(self.input_ports[i])
@@ -652,7 +653,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
             if isinstance(tracking_object, TrackingObject):
                 if tracking_object.last_output_port is not None:
                     tracking_object.current_graph_tracked.connect(  # type: ignore
-                        tracking_object.last_output_port, self.get_input_port(key)
+                        tracking_object.last_output_port, self.get_input_port(key),
+                        convert=tracking_object.converting,
                     )
                 else:
                     tracking_object.add_to_port(self.get_input_port(key))
@@ -716,8 +718,11 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
     @property
     def device(self) -> Device | None:
-        """The device of `placement` in this process; None if not placed."""
-        return None if self._placement is None else self._placement.local_device
+        """The device of `placement` in this process, the CPU for a node of
+        a backend computing on the host only (NumPy); None if not placed."""
+        if self._placement is None:
+            return None
+        return cpu if self.backend.on_host else self._placement.local_device
 
     def to(
         self,
@@ -738,8 +743,11 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
         Moved to another backend, every graph the node is part of matches
         again before its next run: a neighbor still in the old backend
-        raises a `DataConfigMismatchError` there, unless a conversion node
-        is put in between. An optimizer takes the backend of its
+        raises a `DataConfigMismatchError` there, unless the edge between
+        them converts (`convert=True`, see
+        :meth:`~qewton.graphs.graphs.Graph.connect`). A node of a backend that
+        computes on the host only (NumPy) stays on the CPU wherever it is
+        placed. An optimizer takes the backend of its
         parameters when its trainer runs next.
 
         Subclasses mark their attributes holding data; one that holds data
