@@ -58,6 +58,10 @@ EXCLUDED = {
     # On one rank alone, data changed by 1e-7 move the parameters after 3
     # steps by up to 1.8e-3 (JAX); with SGD and Adam by 1e-7.
     ("fno-data", "lbfgs"): "L-BFGS amplifies rounding on fno-data",
+    # On one rank alone, data changed by 1e-7 move the parameters after 3
+    # steps by up to 3.9e-3 (torch) and 1.8e-2 (JAX), ranks by 2.1e-3 and
+    # 5.1e-3; Adam agrees.
+    ("numpy-data", "lbfgs"): "L-BFGS amplifies rounding on numpy-data",
 }
 
 
