@@ -33,6 +33,7 @@ from qewton.backends.selection import backend_of
 from qewton.backends.base import Backend
 from qewton.backends.moving import moves, moving, placings
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
+from qewton.graphs.transfers import Transfer
 from qewton.graphs.splits import Splits
 from qewton.backends.parallel import agreed, check_ranks, gathered
 
@@ -1198,6 +1199,19 @@ class Graph(Serializable):
         (see :class:`~qewton.graphs.plan.Plan`)."""
         self._ensure_plan()
         return self._plan
+
+    @property
+    def transfers(self) -> tuple[Transfer, ...]:
+        """The values a run copies between nodes placed on different devices,
+        in order. Each names the port of the value, the input ports that read
+        the copy (`readers`) and both devices; how long it takes is seen in a
+        profiler (`Component.TRANSFER`)::
+
+            print(*graph.transfers, sep="\\n")  # points/points → model/x: cpu → cuda:0
+
+        A gradient through a transfer takes the way back, which is not listed.
+        """
+        return self.plan.transfers
 
     def _make_plan(self) -> None:
         """Match all configurations from the declarations and list the

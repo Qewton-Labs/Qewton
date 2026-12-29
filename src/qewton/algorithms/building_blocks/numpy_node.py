@@ -28,6 +28,9 @@ class NumPyNode(CustomDerivative):
       built from operations of the backend and NumPyNodes with rules of
       their own (the adjoint of a solve is a solve).
 
+    Placed on a GPU, it copies its inputs to the host and its outputs back in
+    every run.
+
     Expensive intermediates (a factorization) are kept by the node or
     computed again; `compute` should give the same result for the same
     inputs.

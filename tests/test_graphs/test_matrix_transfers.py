@@ -1,13 +1,15 @@
-"""Test matrix of transfers between devices (graphs P3, P4, P6): graph ×
+"""Test matrix of transfers between devices (graphs P3 to P6): graph ×
 placement of its nodes × backend × compilation.
 
 `GRAPHS` builds the graphs, `PLACED` lists placements of their nodes with
 the transfers the plan inserts for them. Values, derivatives and trained
 parameters are those of the same graph on the CPU. `ERRORS` lists the
-placements that do not run.
+placements that do not run. `LISTED` gives the transfers a graph lists with
+both ends; a trainer reports them once.
 """
 
 import functools
+import logging
 
 import numpy as np
 import pytest
@@ -207,6 +209,52 @@ def test_a_training_across_devices_gives_the_parameters_of_one_device(backend, c
         expected = _trained(backend, name, {None: cpu}, Compilation.NONE, tmp_path / "one")
         for value, on_one in zip(train(), expected, strict=True):
             np.testing.assert_allclose(value, on_one, rtol=2e-3, atol=2e-5)
+
+
+#: name -> (graph, placement, what the graph lists: the node of the value, the
+#: nodes that read it, the devices)
+LISTED = {
+    "one device": ("chain", {None: G0}, []),
+    "a node on the CPU": (
+        "chain", {None: G0, "middle": cpu},
+        [("first", {"middle"}, "cuda:0 → cpu"), ("middle", {"last"}, "cpu → cuda:0")],
+    ),
+    "read by a residual and a derivative": (
+        "source", {None: G0, "points": cpu}, [("points", {"model", "constraint"}, "cpu → cuda:0")],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", LISTED)
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+def test_a_graph_lists_its_transfers_with_both_ends(backend, case):
+    name, placement, expected = LISTED[case]
+    _needs(placement.values())
+    with use_backend(backend):
+        graph, loss = _set_up(backend, name)
+        _place(graph, placement)
+
+        def outer(place):
+            node = (place[0] or (place[1].node,))[0]
+            return "constraint" if node is loss and name != "chain" else node.name
+
+        found = [((t.sources[0][0] or (t.port.node,))[0].name, {outer(r) for r in t.readers}, str(t).split(": ", 1)[1])
+                 for t in graph.transfers]
+        assert found == expected
+        for transfer in graph.transfers:
+            assert transfer.port.name in str(transfer) and all(port.name in str(transfer) for _, port in transfer.readers)
+
+
+@pytest.mark.parametrize("case", ["one device", "a solver on the CPU"])
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+def test_a_training_reports_its_transfers_once(backend, case, tmp_path, caplog):
+    name, placement, _ = PLACED[case]
+    _needs([G0])
+    with use_backend(backend), caplog.at_level(logging.WARNING, logger="qewton"):
+        _trained(backend, name, placement, Compilation.NONE, tmp_path)
+    messages = [r.getMessage() for r in caplog.records if "copies values between devices" in r.getMessage()]
+    assert len(messages) == (case != "one device")
+    assert all("cuda:0 → cpu" in m and "cpu → cuda:0" in m for m in messages)
 
 
 #: name -> (graph, placement, the error of a run)

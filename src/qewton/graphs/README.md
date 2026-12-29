@@ -118,13 +118,21 @@ model trained on a GPU runs in a new graph with a new sampler on the CPU:
 graph = Graph()
 graph.connect(GridSampler(domain, n_points=1000), model)   # the model is on cuda(0)
 graph.setup()
-graph.plan.transfers                                       # the points, copied to cuda(0)
+print(*graph.transfers)                                    # the copied points: cpu → cuda:0
 ```
+
+`graph.transfers` lists every value a run copies between nodes on different
+devices, with the ports that read it. A `NumPyNode` on a GPU also copies its
+inputs to the host and its outputs back, which is not listed. A trainer logs the transfers
+of its step once when it starts, as they cost time in every step.
 
 A run raises where placements leave it open where to compute: a node never
 placed whose inputs lie on different devices (place it, or the whole graph),
 or a value between a placement over several ranks and another one. `setup`
-does not raise, as a graph may be placed afterwards. Each transfer runs in
-a scope of its own (`Component.TRANSFER`), where a profiler shows its time.
+does not raise, as a graph may be placed afterwards. A profiler shows the
+time of each transfer in a scope of its own (`Component.TRANSFER`); the copies
+of a `NumPyNode` in a region compiled by JAX or TensorFlow have none, and
+JAX, which copies to the GPU in a thread of its own, may show such a copy
+outside its scope.
 
 See [REQUIREMENTS.md](REQUIREMENTS.md) and [DECISIONS.md](DECISIONS.md).

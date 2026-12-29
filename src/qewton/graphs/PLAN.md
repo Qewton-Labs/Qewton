@@ -93,7 +93,8 @@ gradient through a conversion is refused before it runs.
 trainer logs those of its step once when it starts. Each runs in a profiler
 scope of its own (`Component.TRANSFER`), where time and size are looked up
 when needed; nothing is computed for display. The copies of a `NumPyNode` to
-the host (inside `numpy_call`) get the same scope.
+the host (inside `numpy_call`) get the same scope, except in a function compiled by
+JAX or TF; they become transfers of the plan in stage 4.
 
 **Trainer**: `device` given: places every node of its graphs (as today).
 `device` not given (the new default): keeps the placements; the world of
@@ -143,9 +144,18 @@ concurrently later (on different devices, with transfers started early by
   explicitly, so the dtype keeps its meaning in matching and a graph moved
   only in part is still an error. No conversion nodes (none exists; backends
   DECISIONS R6 is changed).
-- **D14** No gradients between two deep learning backends: rarely sensible,
-  and not worth the machinery. `NumPyNode` with its own rule stays the way
-  to train through other libraries.
+- **D14** No gradients between two deep learning backends (those that
+  differentiate themselves): rarely sensible, and not worth the machinery.
+  Through a node of another backend (NumPy, and with it SciPy, scikit-learn,
+  FEM packages) gradients pass if the node gives its own rule.
+- **D15** (2026-12-29) A node that computes with NumPy is a node of the NumPy
+  backend like any other; the plan converts its values. `NumPyNode` goes
+  once this covers it (proposal below).
+- **D17** (2026-12-29) Edges to and from NumPy need `convert=True` like those
+  between deep learning backends: a conversion may be a bottleneck, so it is
+  allowed on purpose.
+- **D16** (2026-12-29) What a backend can do in a compiled function is a
+  capability the backend declares; the plan names no backend.
 
 ## Checked against the use cases (2026-12-28)
 
@@ -171,10 +181,50 @@ Checked: the derivative with respect to sampled points across the copy
 CPU → GPU, GPU → CPU and GPU 0 → GPU 1; every gradient lies on the device
 of its parameter. torch compiles no differentiated region
 (`TorchBackend.compile`), so derivatives across a copy run eagerly there.
-Not yet checked: TF's placement of the operations inside compiled regions
-next to a transfer (the values are checked in `test_matrix_transfers`).
+TF places the operations inside compiled regions next to a transfer on the
+device of their node (`test_matrix_placement`, runs "split").
+
+## Proposal: nodes of other backends in a graph (stage 4)
+
+A node of the NumPy backend declares NumPy arrays on its ports, computes in
+`forward` and, to be trained through, gives `vjp` on arrays
+(`CustomDerivative`). It lies on the CPU, the only device of its backend, also
+when a trainer or `Graph.to` places the rest on a GPU.
+
+The plan:
+
+- converts at the edges between the backends, with the copy between devices
+  in one `Transfer`, which names both backends;
+- joins consecutive steps of NumPy, so values between them stay arrays;
+- runs such a group, where a gradient passes through it, as one function of
+  the surrounding backend with one rule: the rules of its nodes in reverse
+  order. A node without a rule is an error before a training starts;
+- keeps the group inside a compiled function if the backend declares that its
+  compiled functions can call the host; else the region ends there.
+
+What goes: `NumPyNode` with `compute`, `results` and `compute_vjp`. `numpy_call`
+stays, used by the plan.
+
+Spike (2026-12-29, a linear solve followed by a square as one group, RTX A6000):
+the gradient equals the one by hand (error 5e-8) in torch, JAX and TF, on CPU
+and GPU, eager and compiled. Also found:
+
+- The host functions are called from other threads, too: by torch in the
+  backward pass on a GPU, by TF in compiled functions. Libraries bound to
+  one thread (perhaps PETSc, MPI) need the plan to call them from one thread;
+  to be tried with FEniCSx.
+- Inside compiled code the shape of the outputs must be known before the call. The
+  matched configuration gives it, but with the batch size of the training;
+  the size of the batch dims must come from the inputs.
+- The rule needs the values between the nodes of a group: kept from the forward
+  call, else every solve runs again.
+- Second derivatives through such a node raise. Today a `NumPyNode` allows them
+  if its `vjp` is written in operations of the graph's backend.
 
 ## Open questions
+
+- **Q10** Second derivatives through a node of NumPy: given up, or a rule
+  that is itself a node with a rule (the adjoint of a solve is a solve).
 
 - **Q1** The API of saving placements (an argument of `save`/`load`, or a
   call on the loaded graph).
@@ -241,9 +291,9 @@ Open in it:
    (P1).
 2. (built 2026-12-28) Placements of values and resolution in the plan; transfer steps; regions end at
    transfers; errors of P6 (P2, P3, P4, P6).
-3. Visibility: `Graph.transfers`, `Component.TRANSFER`, the trainer's
+3. (built 2026-12-28) Visibility: `Graph.transfers`, `Component.TRANSFER`, the trainer's
    report (P5).
-4. Transfer edges between backends (P12).
+4. Transfer edges between backends (P12) and nodes of NumPy (P13).
 5. Trainer default (with Q8) and saving (P7, P8); `visualize` moves back (P9).
 6. Available devices from the backends (P10).
 7. Documents: graphs, backends, optim, config README/DECISIONS/

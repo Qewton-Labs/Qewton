@@ -342,5 +342,11 @@ paid in every step.
   step on the host, so the step itself stays on one device. A whole
   compiled step over several devices is an error in JAX, as XLA compiles for
   one device (`OptimBackend.steps_over_devices`).
+- A transfer names both ends, the port of the value and the ports that read the
+  copy, so it can be drawn at its edges. Sizes and times are not computed
+  for the list; a profiler measures them.
+- The trainer logs the transfers of its step as a warning, since Python
+  shows no lower level by default and a copy in every step should not go
+  unnoticed.
 - When nodes are placed elsewhere, only the plan is made anew
   (`moving.placings`); the matching holds no devices and stays.

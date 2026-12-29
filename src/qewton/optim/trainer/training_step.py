@@ -237,6 +237,12 @@ class GraphTrainingStep(TrainingStep):
         return cached[1]
 
     @property
+    def transfers(self) -> tuple:
+        """The values each step copies between devices
+        (:attr:`~qewton.graphs.graphs.Graph.transfers`)."""
+        return tuple(transfer for part in self.parts for transfer in part.graph.transfers)
+
+    @property
     def layout(self) -> tuple:
         """Which nodes run inside the step; the backend's step function is
         made anew when it changes."""

@@ -58,7 +58,7 @@ class Environment(Serializable):
         on `device`."""
         return cls(
             backend=None if backend is None else name_of(backend),
-            device=None if device is None else str(device),
+            device=None if device is None else repr(device),
             libraries={} if backend is None else backend.profile.environment(device),
             host=_processor(),
             system=platform.platform(),

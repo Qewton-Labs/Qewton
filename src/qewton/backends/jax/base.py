@@ -14,6 +14,7 @@ import numpy as np  # noqa: E402
 # Float64 (the dtypes of the library include it) needs x64 in JAX.
 jax.config.update("jax_enable_x64", True)
 
+from jax._src.core import trace_state_clean  # noqa: E402  no public API tells whether JAX traces
 from qewton.backends.base import DeepLearningBackend, checked_outputs, load_array, save_array  # noqa: E402
 from qewton.backends.jax.device import computing_on, get_jax_device, on_device_of, qewton_device  # noqa: E402
 from qewton.backends.jax.dtypes import DTYPES  # noqa: E402
@@ -163,8 +164,10 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
 
     @classmethod
     def _numpy_call(cls, f, args, results) -> tuple:
-        """`jax.pure_callback`: runs in jitted and differentiated code
+        """`jax.pure_callback` in jitted and differentiated code
         (sequentially under `vmap`)."""
+        if trace_state_clean() and not any(cls.is_traced(arg) for arg in args):
+            return super()._numpy_call(f, args, results)
         shapes = tuple(jax.ShapeDtypeStruct(tuple(shape), DTYPES.native(dtype)) for shape, dtype in results)
 
         def on_host(*arrays):

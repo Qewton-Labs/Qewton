@@ -174,8 +174,10 @@ class TensorflowBackend(DeepLearningBackend[tf.Tensor]):
 
     @classmethod
     def _numpy_call(cls, f, args, results) -> tuple:
-        """`tf.numpy_function`: runs in `tf.function` too; outputs on the
-        device of the first argument."""
+        """`tf.numpy_function` in `tf.function`; outputs on the device of
+        the first argument."""
+        if tf.executing_eagerly():
+            return super()._numpy_call(f, args, results)
         dtypes = [DTYPES.native(dtype) for _, dtype in results]
 
         def on_host(*arrays):

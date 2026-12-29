@@ -54,7 +54,7 @@ def test_timing_rows_per_window(backend, device):
     table = report.table(Timing)
     assert list(zip(table.units, table.compile)) == TIMING_ROWS
     assert (table.seconds_per_unit > 0).all()
-    assert report.environment.device == str(device)
+    assert report.environment.device == repr(device)
 
 
 @pytest.mark.parametrize("device", DEVICES, ids=str)

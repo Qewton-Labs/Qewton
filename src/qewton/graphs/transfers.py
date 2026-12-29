@@ -42,12 +42,15 @@ class Transfer:
             tuple.
         origin: The device the value lies on.
         placement: The device it is copied to.
+        readers: The input ports that read the copy, as places; for the new
+            value of a state, the port of its StateNode.
     """
 
     sources: tuple[Place]
     outputs: tuple[Place]
     origin: Device
     placement: Device
+    readers: list[Place] = field(default_factory=list)
     scope: Scope = field(init=False, repr=False)
 
     # As a step without a node: it draws nothing, updates no state, and can
@@ -59,12 +62,22 @@ class Transfer:
     problem = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "scope", Scope(Component.TRANSFER, self.sources[0][1].node.scope_label))
+        object.__setattr__(self, "scope", Scope(Component.TRANSFER, self.port.node.scope_label))
+
+    @property
+    def port(self) -> OutputPort:
+        """The port whose value is copied."""
+        port = self.sources[0][1]
+        return port.port if isinstance(port, Transferred) else port
+
+    def __str__(self) -> str:
+        read_by = ", ".join(map(_name, self.readers))
+        return f"{_name((self.sources[0][0], self.port))} → {read_by}: {self.origin} → {self.placement}"
 
     def scoped(self) -> contextlib.AbstractContextManager:
         """The context the step runs in, as
         :meth:`~qewton.graphs.plan.Step.scoped`."""
-        backend = self.sources[0][1].node.backend
+        backend = self.port.node.backend
         if issubclass(backend, ComputingBackend):
             return backend.profile.scope(self.scope)
         return contextlib.nullcontext()
@@ -93,7 +106,8 @@ class Placements:
 
     def __init__(self) -> None:
         self._of: dict[Place, Device | DataParallel] = {}
-        self._copies: dict[tuple[Place, Device], Place] = {}
+        self._copies: dict[tuple[Place, Device], Transfer] = {}
+        self._made_at: dict[Place, Transfer] = {}
 
     def of(self, place: Place) -> Device | DataParallel | None:
         """The placement of the value at `place`; None if not known."""
@@ -146,7 +160,12 @@ class Placements:
                     problem = _over_ranks(_name(place), computes_on, state.name, target)
                 else:
                     place = self._copy(place, target, after)
+                    self._made_at[place].readers.append(((), state.output_ports[0]))
             states.append((place, state))
+        path = step.outputs[0][0] if step.outputs else ()
+        for port, place in zip(step.node.input_ports, (sources[place] for place in step.sources)):
+            if place in self._made_at:
+                self._made_at[place].readers.append((path, port))
         step = dataclasses.replace(
             step, sources=tuple(sources[place] for place in step.sources), states=tuple(states),
             placement=computes_on, problem=problem,
@@ -159,10 +178,11 @@ class Placements:
         if (place, device) not in self._copies:
             path, port = place
             copy = (path, Transferred(port, device))
-            self._copies[place, device] = copy
+            transfer = Transfer((place,), (copy,), self._of[place], device)
+            self._copies[place, device] = self._made_at[copy] = transfer
             self._of[copy] = device
-            transfers.append(Transfer((place,), (copy,), self._of[place], device))
-        return self._copies[place, device]
+            transfers.append(transfer)
+        return self._copies[place, device].outputs[0]
 
 
 def placement_of(node: Node) -> Device | DataParallel | None:

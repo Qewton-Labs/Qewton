@@ -334,6 +334,10 @@ class ComputingBackend(Backend[TensorType]):
 
         Not differentiable: differentiating through it raises; give `f`
         a rule with `grad.custom_vjp` (see `NumPyNode`).
+
+        On a GPU, the copies to the host and back run in a profiler scope
+        (`Component.TRANSFER`), except inside a function compiled by JAX or
+        TensorFlow, whose runtime makes them.
         """
         return cls._numpy_call(f, args, results)
 
@@ -341,8 +345,19 @@ class ComputingBackend(Backend[TensorType]):
     def _numpy_call(cls, f: Callable, args: tuple | list, results: tuple | list) -> tuple:
         """`numpy_call` on concrete values, for backends running eagerly."""
         device = cls.device_of(args[0]) if args else cpu
-        outputs = checked_outputs(f(*[cls.to_numpy(arg) for arg in args]), results)
-        return tuple(cls.build_tensor(output, dtype, device) for output, (_, dtype) in zip(outputs, results))
+        with cls._copying(device):
+            arrays = [cls.to_numpy(arg) for arg in args]
+        outputs = checked_outputs(f(*arrays), results)
+        with cls._copying(device):
+            return tuple(cls.build_tensor(output, dtype, device) for output, (_, dtype) in zip(outputs, results))
+
+    @classmethod
+    def _copying(cls, device: Device) -> contextlib.AbstractContextManager:
+        """The profiler scope of copies between `device` and the host; none
+        on the CPU, where nothing is copied to another device."""
+        from qewton.backends.profile import Component, Scope
+
+        return contextlib.nullcontext() if device == cpu else cls.profile.scope(Scope(Component.TRANSFER))
 
     @classmethod
     def dtype_of(cls, data) -> Any:
