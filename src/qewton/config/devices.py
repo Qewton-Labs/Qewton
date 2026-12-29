@@ -99,13 +99,29 @@ def device_named(name: str) -> Device:
     raise ValueError(f"No device is named {name!r}; devices are 'cpu', 'cuda' and 'cuda:i'.")
 
 
+def saved_placement(placement: Device | DataParallel) -> str | list[str]:
+    """`placement` as it is written to a file: the name of a device, or the
+    names of several with one rank each (:func:`loaded_placement`)."""
+    if isinstance(placement, DataParallel):
+        return [str(device) for device in placement.devices]
+    return str(placement)
+
+
+def loaded_placement(saved: str | list[str]) -> Device | DataParallel:
+    """The placement written as `saved` (:func:`saved_placement`)."""
+    if isinstance(saved, list):
+        return DataParallel(map(device_named, saved))
+    return device_named(saved)
+
+
 class DataParallel:
     """A placement of a run over several devices, one rank (a process) per
     device: the sample dims of its sources (`DataNode.sample_axes`) are
     divided across the ranks, every rank holds all parameters, and
     reductions over the divided dims combine across the ranks.
 
-    A placement belongs to the environment of a run and is not saved.
+    A placement belongs to the environment of a run and is saved only when
+    asked (:func:`~qewton.config.saving.callables.save`).
 
     Args:
         devices: The devices, all CPUs or all GPUs; one rank runs on each.

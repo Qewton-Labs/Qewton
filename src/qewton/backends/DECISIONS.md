@@ -534,19 +534,60 @@ library: torch with gloo at once, with NCCL after the timeout of `start`
 the process. A rank that lives but never reaches a collective is excluded
 by equal decisions on every rank; torch alone ends it by its timeout.
 
-### Later stages (R24)
+### Model parallel training and later stages (R24)
 
-| Stage | Divides | Enters at |
+Every strategy is said with the same four parts. A new one adds a kind of
+placement or of transfer, or an optimizer that uses several devices; it needs
+no trainer, graph class or node method of its own.
+
+| Part | Says | Where |
 |---|---|---|
-| ZeRO-1 | optimizer state | `step_function` only: each rank updates its part, then all-gather |
-| FSDP | dims of parameters | gathered before use as a redistribution; `step_function` reduce-scatters gradients |
-| Tensor parallelism | weight dims of single nodes | nodes declaring parallel versions |
-| Spatial parallelism, FEM coupling | geometry dims (grids, dofs of a partitioned geometry) | FEM nodes get their partition and the `parallel` part's communicator; explicit redistribution nodes where a sample split meets a domain split; a `POINTWISE` property for nodes that declare geometry axes but compute along them pointwise (graphs RU9); distributed FFT for an FNO over split grids |
-| Pipeline | steps of the plan on different ranks | deferred |
+| placement | where a node computes: devices, and what is divided over them | `Node.placement` (`config/devices.py`) |
+| placement of a value | which of its dims are divided; derived | `Splits`, `Placements` (`graphs`) |
+| transfer | how a value gets from one placement to another | `Transfer`, inserted by the plan |
+| update | which device updates which parameters | `OptimBackend`, `StepFunction` |
 
-A placement for these (a mesh of devices and which dims it divides over
-which of its axes) comes with the first stage beyond data parallelism;
-`DataParallel` is the placement of data parallelism.
+| Strategy | Placement | Transfer | Update | State |
+|---|---|---|---|---|
+| Samples divided | `DataParallel` | none; reductions combine | gradients averaged over the ranks | built |
+| Layers on several devices | a `Device` per node | copy | one optimizer per device | placement and transfers built, update missing (below) |
+| Layers on several devices, samples divided | several devices per rank | copy inside a rank | both of the above | open: a rank has one device |
+| Tensor parallelism | weight dims of a node divided | gather, divide | each rank its part | open |
+| FSDP | dims of parameters divided | gather before use | gradients reduce-scattered | open |
+| ZeRO-1 | as `DataParallel` | none | each rank updates its part, then all-gather | open; `step_function` only |
+| Spatial parallelism, FEM coupling | geometry dims divided (grids, dofs of a partitioned geometry) | exchange between neighbours; sample ↔ geometry division | as `DataParallel` | open; also a `POINTWISE` property for nodes that declare geometry axes but compute along them pointwise (graphs RU9), and a distributed FFT for an FNO |
+| Pipeline | layers on several devices | as there, several batches under way | as there | open; needs steps of the plan that run at the same time |
+
+**Layers on several devices: one optimizer per device.** The nodes are placed
+with `Node.to`, a trainer without `device` keeps them, and gradients pass the
+transfers. Only the optimizers expect all parameters on one device, so
+`GraphTrainingStep` refuses others. The gradient is taken once over all
+devices; then an optimizer of the library per device updates the parameters
+there. This belongs in `backends/optim.py`, for all backends: `state_of` gives
+one state in the order of the parameters, so it stays the state a training on
+one device continues from, and schedules act on every optimizer. L-BFGS works
+on all parameters as one vector, which lies on one device.
+
+Tried on two GPUs (two layers, 3 steps; difference to one GPU):
+
+| | parameters on two devices given to today's optimizer | one optimizer per device |
+|---|---|---|
+| torch | Adam, SGD equal, uncompiled only; compiled and L-BFGS raise | equal, uncompiled; its recorded update differed (2e-2, not explained: the update must run eagerly or be recorded per device) |
+| JAX | raises | equal, uncompiled and compiled |
+| TensorFlow | runs, but moves every parameter to the first GPU without a word | equal, uncompiled and compiled (6e-8) |
+
+A whole compiled step (`Compilation.STEP`) stays on one device in JAX; there
+the regions and each update are compiled.
+
+**Several devices per rank.** Two things assume one device per rank: a rank
+sees only its own GPU (`run_on_ranks` sets `CUDA_VISIBLE_DEVICES`), and
+`DataParallel.local_device` is one device. The proposed generalization is a
+mesh: devices in an array with named axes, and for each axis what is divided
+along it (samples, a geometry, parameters, or nothing: layers placed on its
+entries). `DataParallel` is the mesh with one axis dividing samples. A node
+then holds the mesh and its place in it. The mesh comes with the first
+strategy that needs it; it changes `config/devices.py`, `Splits` and
+`run_on_ranks`, not the nodes.
 
 ## Future features checked against this design
 

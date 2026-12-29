@@ -4,7 +4,7 @@ them from plain Python functions."""
 from __future__ import annotations
 from collections import deque
 from contextlib import contextmanager, ExitStack, nullcontext
-from typing import Any, Callable, Iterable, TYPE_CHECKING
+from typing import Any, Callable, Iterable, Iterator, TYPE_CHECKING
 from warnings import warn
 import inspect
 import zlib
@@ -1719,8 +1719,9 @@ class Graph(Serializable):
                 factor of a space-time domain; geometries missing from it use
                 None (the coarsest mesh). Unused with plain reference data,
                 and with ``run=False`` (the last run's distance is used).
-            device: If given, every node needed for `port` is moved to this
-                device before running, and mesh-mode points are created there.
+            device: If given, every node needed for `port` computes on this
+                device, and mesh-mode points are created there; afterwards the
+                nodes are back where they were placed.
             share_scale: With `reference`, whether the reference and prediction
                 panels share one color scale. The error panel always has its
                 own scale.
@@ -1797,75 +1798,92 @@ class Graph(Serializable):
                     "reference_config is required when reference is plain "
                     "data, not a Port or a callable."
                 )
-            return self._visualize_with_reference(
-                ports[0],
-                reference,
-                error,
-                mask,
-                plot_type,
-                max_vertex_distance,
-                device,
-                share_scale,
-                color_scale,
-                controls,
-                variables,
-                prediction_config,
-                reference_config,
-                mode,
-                **plot_kwargs,
-            )
+            compared = [reference] if isinstance(reference, Port) else []
+            with self._computing_on(device, [*ports, *compared, mask]):
+                return self._visualize_with_reference(
+                    ports[0],
+                    reference,
+                    error,
+                    mask,
+                    plot_type,
+                    max_vertex_distance,
+                    device,
+                    share_scale,
+                    color_scale,
+                    controls,
+                    variables,
+                    prediction_config,
+                    reference_config,
+                    mode,
+                    **plot_kwargs,
+                )
 
         from qewton.data.dataloaders.sampler.point_sampler import discretization_mode
         from qewton.visualization.auto import AutoPlots
         from qewton.visualization.layout import auto_layout
 
         run_ports = (*ports, mask) if mask is not None else tuple(ports)
-        nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
-        if device is not None:
-            for node in nodes_to_run:
-                node.to(device)
-
-        samplers = self._samplers_on_path_to(ports)
-        combined_variable = Variable.compose(variables) if variables else None
-        value = self._shared_value(variables)
-        plots = AutoPlots(controls)
-        # The configurations are read in the mode the values were made in:
-        # in mesh mode the dims bound to the number of points of a sampler
-        # have the number of mesh points. Without running, that is the mode
-        # of the last run, mesh or sampled as usual.
-        distance = max_vertex_distance if run else self._discretization
-        mesh = (
-            discretization_mode(samplers, distance, device)
-            if distance is not None
-            else nullcontext()
-        )
-        with mesh:
-            if run:
-                self._run_nodes_needed_for(
-                    run_ports, mode=mode, discretization=max_vertex_distance
-                )
-            mask_values = self._mask_values(mask)
-
-            # Move right before plotting, not before running - the sampler(s)
-            # and model can stay on the set device
-            for sampler in samplers:
-                for sampled_geometry in sampler.sampled_geometries:
-                    sampled_geometry.to_numpy()
-
-            for p in ports:
-                data = p.node.backend.to_numpy(self.value_of(p))
-                config = self._with_named_features(p.get_data_configuration(self), p)
-                if combined_variable is not None:
-                    data, config = self._narrow_to_variable(
-                        data, config, combined_variable
+        with self._computing_on(device, run_ports):
+            samplers = self._samplers_on_path_to(ports)
+            combined_variable = Variable.compose(variables) if variables else None
+            value = self._shared_value(variables)
+            plots = AutoPlots(controls)
+            # The configurations are read in the mode the values were made in:
+            # in mesh mode the dims bound to the number of points of a sampler
+            # have the number of mesh points. Without running, that is the mode
+            # of the last run, mesh or sampled as usual.
+            distance = max_vertex_distance if run else self._discretization
+            mesh = (
+                discretization_mode(samplers, distance, device)
+                if distance is not None
+                else nullcontext()
+            )
+            with mesh:
+                if run:
+                    self._run_nodes_needed_for(
+                        run_ports, mode=mode, discretization=max_vertex_distance
                     )
-                data, config, panel_kwargs = self._with_mask(data, config, value, mask_values)
-                plots.add(
-                    data, config, plot_type, color_scale=color_scale, **panel_kwargs,
-                    **plot_kwargs,
-                )
+                mask_values = self._mask_values(mask)
+
+                # Move right before plotting, not before running - the sampler(s)
+                # and model can stay on the set device
+                for sampler in samplers:
+                    for sampled_geometry in sampler.sampled_geometries:
+                        sampled_geometry.to_numpy()
+
+                for p in ports:
+                    data = p.node.backend.to_numpy(self.value_of(p))
+                    config = self._with_named_features(p.get_data_configuration(self), p)
+                    if combined_variable is not None:
+                        data, config = self._narrow_to_variable(
+                            data, config, combined_variable
+                        )
+                    data, config, panel_kwargs = self._with_mask(data, config, value, mask_values)
+                    plots.add(
+                        data, config, plot_type, color_scale=color_scale, **panel_kwargs,
+                        **plot_kwargs,
+                    )
         plots.check_controls()
         return auto_layout(plots.plots)
+
+    @contextmanager
+    def _computing_on(self, device: Device | str | None, ports: Iterable[Port | None]) -> Iterator[None]:
+        """Inside, the nodes needed for `ports` are placed on `device`;
+        afterwards each is back where it was. None changes nothing."""
+        from qewton.graphs.control_nodes.graph_node import nodes_inside
+
+        if device is None:
+            yield
+            return
+        needed = self._nodes_needed_for({port.node for port in ports if port is not None})
+        before = [(node, node.placement) for node in nodes_inside(needed)]
+        try:
+            for node in needed:
+                node.to(device)
+            yield
+        finally:
+            for node, placement in before:
+                node.place_back(placement)
 
     def _mask_values(self, mask: Port | None) -> "tuple[np.ndarray, Variable] | None":
         """The value of the run port `mask` as numpy, with its Variable;
@@ -2008,10 +2026,6 @@ class Graph(Serializable):
 
             if callable(reference) and not isinstance(reference, Port):
                 run_ports = (port, mask) if mask is not None else (port,)
-                nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
-                if device is not None:
-                    for node in nodes_to_run:
-                        node.to(device)
 
                 samplers = self._samplers_on_path_to((port,))
                 modes.enter_context(discretization_mode(samplers, max_vertex_distance, device))
@@ -2053,10 +2067,6 @@ class Graph(Serializable):
                 )
 
                 run_ports = (port, ref_port, mask) if mask is not None else (port, ref_port)
-                nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
-                if device is not None:
-                    for node in nodes_to_run:
-                        node.to(device)
 
                 self._run_nodes_needed_for(run_ports, mode=mode)
 
@@ -2086,10 +2096,6 @@ class Graph(Serializable):
                 self._check_reference_variable(port, pred_variable, ref_variable)
 
                 run_ports = (port, mask) if mask is not None else (port,)
-                nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
-                if device is not None:
-                    for node in nodes_to_run:
-                        node.to(device)
 
                 with active_discretization_mode(samplers, ref_geometry):
                     self._run_nodes_needed_for(run_ports, mode=mode)

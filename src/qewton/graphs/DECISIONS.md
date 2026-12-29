@@ -304,7 +304,8 @@ needed for the comparison.
 ## Devices
 
 ### Nodes record their placement
-`Node.to` records where the node computes (`Node.placement`, not saved; None
+`Node.to` records where the node computes (`Node.placement`, saved only when
+asked, config DECISIONS V3; None
 for a node never placed, which follows its inputs): a device, or a
 `DataParallel` placement over several ranks. All else follows from it and is
 not stored again: the device in this process (`Node.device`), the part of the
@@ -318,8 +319,9 @@ itself: it gets the rank's part as input.
 
 A graph has no device of its own: its nodes may lie on several (e.g. a solver
 on the CPU next to a model on a GPU). `Graph.visualize` without `device` runs
-every node where it is; with an explicit `device` it moves the nodes and, so
-far, leaves them there.
+every node where it is; with an explicit `device` it moves the nodes and
+afterwards moves them back, so a plot never changes where the next training
+runs.
 
 ### The plan copies values between devices
 Where the two ends of an edge compute on different devices, planning inserts

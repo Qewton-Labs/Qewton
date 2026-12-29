@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterator
 
 from qewton.backends.optim import Compilation, RunInputs
 from qewton.config import dtypes as qd
+from qewton.config.devices import cpu
 from qewton.backends.base import Backend
 from qewton.graphs.plan import in_backend, run_key_place
 from qewton.optim.base import EvaluationPhase
@@ -172,8 +173,6 @@ class GraphTrainingStep(TrainingStep):
         parameters: The trainable parameters of the trainer.
         state_nodes: The StateNodes of the trainer.
         backend: The backend of the parameters (makes the weights arrays).
-        device: The device of the weights of constraints never placed; the
-            others lie on the device of their constraint.
         compile: How the step is compiled (:class:`~qewton.backends.optim.Compilation`;
             True is `STEP`, False `NONE`). `STEP` runs as `REGIONS` if a
             step of the function is not traceable in one backend (with a
@@ -188,7 +187,7 @@ class GraphTrainingStep(TrainingStep):
             (:meth:`~qewton.graphs.plan.Plan.undifferentiable`).
     """
 
-    def __init__(self, graphs, constraints, parameters, state_nodes: list, backend, device,
+    def __init__(self, graphs, constraints, parameters, state_nodes: list, backend,
                  compile: bool | Compilation) -> None:
         super().__init__(parameters, state_nodes)
         bound = {group.node for group in parameters} | set(state_nodes)
@@ -196,19 +195,27 @@ class GraphTrainingStep(TrainingStep):
             _GraphPart(graph, [c for c in constraints if c in graph.nodes], bound)
             for graph in graphs
         ]
-        self.backend, self.device = backend, device
+        self.backend = backend
         blocking = next(
             (node for part in self.parts if (node := part.function.untraceable()) is not None), None
         )
         requested = Compilation.of(compile)
-        devices = {group.node.device for group in parameters} - {None}
+        devices = {group.node.device or cpu for group in parameters}
         if len(devices) > 1:
             raise ValueError(
                 f"The parameters to train lie on several devices ({', '.join(sorted(map(str, devices)))}); an "
                 "optimizer updates parameters on one device. Place their nodes alike."
             )
+        #: The device of the parameters, on which the losses are summed.
+        self.device = devices.pop()
+        #: The device each loss is computed on.
+        self._computed_on: dict[str, Any] = {}
         for part in self.parts:
             part.graph.plan.check_placements()
+            placements = {place: step.placement for step in part.graph.plan.evaluations for place in step.outputs}
+            for constraint, place in zip(part.constraints, part.loss_places):
+                placement = placements.get(place)
+                self._computed_on[constraint.name] = self.device if placement is None else placement.local_device
             self._check_gradients(part)
             if (requested is Compilation.STEP and part.function.spans_devices
                     and not backend.optim.steps_over_devices):
@@ -231,7 +238,7 @@ class GraphTrainingStep(TrainingStep):
         self._weights: dict[str, tuple[float, Any]] = {}
         if self.compilation is Compilation.STEP:  # arrays of NumPy nodes become its inputs
             for part in self.parts:
-                part.taken = lambda value: in_backend(value, backend, next(iter(devices), device))
+                part.taken = lambda value: in_backend(value, backend, self.device)
 
     def _check_gradients(self, part: _GraphPart) -> None:
         """Raise if no gradient passes from a loss of `part` to a parameter
@@ -261,7 +268,7 @@ class GraphTrainingStep(TrainingStep):
             value *= constraint.activation_condition(iteration)
         cached = self._weights.get(constraint.name)
         if cached is None or cached[0] != value:
-            cached = (value, self.backend.build_tensor(value, dtype=qd.Float32, device=constraint.device or self.device))
+            cached = (value, self.backend.build_tensor(value, dtype=qd.Float32, device=self._computed_on[constraint.name]))
             self._weights[constraint.name] = cached
         return cached[1]
 
@@ -291,7 +298,10 @@ class GraphTrainingStep(TrainingStep):
             self.parts, inputs.fixed, part_varying, inputs.keys, weights
         ):
             losses.update(part.losses(fixed, varying, keys, part_weights, self._compiled_regions))
-        return losses
+        return {
+            name: loss if self._computed_on[name] == self.device else self.backend.to(loss, self.device)
+            for name, loss in losses.items()
+        }
 
     def finish(self) -> None:
         for part in self.parts:

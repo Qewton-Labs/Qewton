@@ -24,7 +24,7 @@ from qewton.backends.profile import Component
 from qewton.config.axes import FeatureAxes
 from qewton.config.devices import DataParallel, cpu, cuda
 from qewton.geometries import Rectangle
-from qewton.graphs.control_nodes.graph_node import FromFunctionNode
+from qewton.graphs.control_nodes.graph_node import FromFunctionNode, nodes_inside
 from qewton.graphs.nodes import Node, OutputPort
 from qewton.graphs.plan import DerivativeStep
 from qewton.graphs.transfers import Transferred
@@ -97,6 +97,7 @@ PLACED = {
     ),
     "a new sampler": ("laplacian", {"model": G0}, [("points", G0)]),
     "a new sampler, the rest placed": ("laplacian", {None: G0, "points": cpu}, [("points", G0)]),
+    "a loss on another device": ("chain", {None: G0, "fit": cpu}, [("last", cpu), ("data", cpu)]),
     "points read twice": ("source", {None: G0, "points": cpu}, [("points", G0)]),
 }
 
@@ -158,38 +159,28 @@ def test_a_run_transfers_and_gives_the_values_of_one_device(backend, case, compi
                     assert backend.device_of(value) == step.placement, step.node.name
 
 
-class PartlyPlacedTrainer(GraphBasedTrainer):
-    """Trains with its nodes placed as given after it prepared them."""
-
-    placement: dict = {}
-
-    def _prepared(self, placement):
-        super()._prepared(placement)
-        for graph in self.graphs:
-            _place(graph, self.placement)
-        parameters = functools.reduce(
-            lambda a, b: a.combine(b), [p for n in self.all_nodes if not (p := n.trainable_parameters).empty]
-        )
-        self.set_trainable_parameters(parameters=parameters)
-        return parameters
-
-
 def _trained(backend, name, placement, compilation, save_path):
     graph, loss = _set_up(backend, name)
-    trainer = PartlyPlacedTrainer(
+    _place(graph, placement)
+    before = {node: node.placement for node in nodes_inside(graph.nodes)}
+    trainer = GraphBasedTrainer(
         [OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=3)], [graph], [loss],
-        device=placement[None], save_path=str(save_path), enable_logging=False, compile=compilation,
+        save_path=str(save_path), enable_logging=False, compile=compilation,
     )
-    trainer.placement = placement
     trainer.run(show_progress=False)
+    assert {node: node.placement for node in nodes_inside(graph.nodes)} == before
     for group, value in zip(trainer.trainable_parameters, trainer.trainable_parameters.values(), strict=True):
-        assert backend.device_of(value) == group.node.device
+        assert backend.device_of(value) == (group.node.device or cpu)
     return [_numpy(backend, value) for value in trainer.trainable_parameters.values()]
+
+
+#: The placements no training is compared with: why.
+UNTRAINED = {"a new sampler": "its residual is not placed and reads values on two devices, an error (`ERRORS`)"}
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("compilation", Compilation)
-@pytest.mark.parametrize("case", [case for case, (_, placement, _) in PLACED.items() if None in placement])
+@pytest.mark.parametrize("case", [case for case in PLACED if case not in UNTRAINED])
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
 def test_a_training_across_devices_gives_the_parameters_of_one_device(backend, case, compilation, tmp_path):
     name, placement, _ = PLACED[case]
@@ -259,6 +250,9 @@ def test_a_training_reports_its_transfers_once(backend, case, tmp_path, caplog):
 
 #: name -> (graph, placement, the error of a run)
 ERRORS = {
+    "a model never placed after data on the GPU": (
+        "chain", {"data": G0, "middle": G0}, "is not placed and its inputs lie on different devices",
+    ),
     "inputs on two devices": ("source", {"model": G0}, "is not placed and its inputs lie on different devices"),
     "over ranks and one device": (
         "chain", {None: cpu, "middle": DataParallel([cpu, cpu])}, "from or to a placement over several ranks",

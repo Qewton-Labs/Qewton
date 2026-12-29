@@ -19,7 +19,7 @@ from qewton.optim.trainer.training_controllers import OptimizationPhase, Trainer
 from qewton.optim.trainer.training_step import TrainingStep
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
-from qewton.config.devices import Device, cpu, device_named
+from qewton.config.devices import Device, device_named
 
 
 ###############################
@@ -44,7 +44,8 @@ class Trainer:
             used to receive training events.
         hyperparameters (set[HyperParameter]): A set of global hyperparameters
             used during training.
-        device (str): Target device string for training, e.g. "cpu" or "cuda".
+        device (str | Device | None): The device the nodes are placed on to train,
+            e.g. "cpu" or "cuda"; None (default) keeps them where they are placed.
         save_path (str): Directory or file path where training results are stored.
         progress_bar (ProgressBarCallback | None, optional): Optional progress bar
             callback instance. If omitted, a default ProgressBarCallback is added.
@@ -57,7 +58,7 @@ class Trainer:
         optimization_phases: OptimizationPhase | list[OptimizationPhase],
         callbacks: Callback | list[Callback],
         hyperparameters: set[HyperParameter],
-        device: str | Device = cpu,
+        device: str | Device | None = None,
         save_path: str = "train_results",
         progress_bar: ProgressBarCallback | None = None,
         enable_logging=True,
@@ -230,7 +231,8 @@ class Trainer:
 
     def set_device(self, device):
         """Set the target device for training: a device, its name (see
-        :func:`~qewton.config.devices.device_named`) or a placement."""
+        :func:`~qewton.config.devices.device_named`), a placement, or None
+        to train where the nodes are placed."""
         self.device = device_named(device) if isinstance(device, str) else device
 
     def reset_optimizers(self) -> None:

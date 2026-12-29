@@ -111,7 +111,8 @@ every rank (every rank asks for it), e.g. for a plot.
 `node.to(device)` places a single node. Where connected nodes compute on
 different devices, the plan copies the value between them, once per device
 however many nodes read it there; values, derivatives and gradients are those
-of a run on one device. A node never placed computes where its inputs lie. So a
+of a run on one device. A node never placed computes where its inputs lie, one
+without inputs on the CPU. So a
 model trained on a GPU runs in a new graph with a new sampler on the CPU:
 
 ```python
@@ -124,6 +125,17 @@ print(*graph.transfers)                                    # the copied points: 
 `graph.transfers` lists every value a run copies between nodes on different
 devices or backends, with the ports that read it. A trainer logs the transfers
 of its step once when it starts, as they cost time in every step.
+
+`visualize(port, device=...)` computes on another device for the plot only;
+afterwards every node is back where it was.
+
+A graph is saved without its placements, so it loads on any machine. Written
+on request, they are applied on request:
+
+```python
+save(graph, path, placements=True)
+graph = load(path, placements=True)    # raises if a device is missing here
+```
 
 A run raises where placements leave it open where to compute: a node never
 placed whose inputs lie on different devices (place it, or the whole graph),

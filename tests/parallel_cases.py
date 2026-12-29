@@ -348,7 +348,7 @@ def node_placements(backend, name: str, devices: list, one_by_one: bool) -> tupl
     from qewton.config.devices import DataParallel
     from qewton.data.dataloaders.base import DataNode
     from qewton.optim.base import EvaluationPhase
-    from qewton.optim.trainer.graph_trainer import _nodes_inside
+    from qewton.graphs.control_nodes.graph_node import nodes_inside
 
     placement = DataParallel(devices)
     with use_backend(backend):
@@ -360,7 +360,7 @@ def node_placements(backend, name: str, devices: list, one_by_one: bool) -> tupl
                 node.to(placement)
         else:
             graph.to(placement)
-        nodes = _nodes_inside(graph.nodes)
+        nodes = nodes_inside(graph.nodes)
         placements = [(node.name, node.placement, node.device) for node in nodes]
         parts = [node._part for node in nodes if isinstance(node, DataNode)]
         graph.run(EvaluationPhase.TRAIN)

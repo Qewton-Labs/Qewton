@@ -570,3 +570,15 @@ class CopiedNode(GraphNode):
         This prevents infinite recursion if `copy` is called on an already copied node.
         """
         return CopiedNode(self.copied_node)
+
+
+def nodes_inside(nodes) -> list[Node]:
+    """`nodes` and every node inside their GraphNodes, at any depth, a
+    GraphNode before the nodes inside it."""
+    found, todo = [], list(nodes)
+    while todo:
+        node = todo.pop()
+        found.append(node)
+        if isinstance(node, GraphNode):
+            todo.extend(node.inner_graph.nodes)
+    return found

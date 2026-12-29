@@ -17,7 +17,7 @@ from qewton.backends.parallel import run_on_ranks
 from qewton.config.devices import DataParallel, cpu, cuda, cuda_available
 from qewton.data.dataloaders.base import DataNode
 from qewton.graphs.control_nodes.graph_node import GraphNode
-from qewton.optim.trainer.graph_trainer import _nodes_inside
+from qewton.graphs.control_nodes.graph_node import nodes_inside
 
 needs_gpu = pytest.mark.skipif(not cuda_available(), reason="needs a GPU")
 
@@ -55,11 +55,11 @@ def test_every_node_keeps_its_placement(backend, name, given, placement, device)
     with use_backend(backend):
         for node in _graph(backend, name).nodes:  # one by one
             node.to(given)
-            for each in _nodes_inside([node]):
+            for each in nodes_inside([node]):
                 assert (each.placement, each.device) == (placement, device), each.name
         graph = _graph(backend, name)
         graph.to(given)
-        for node in _nodes_inside(graph.nodes):
+        for node in nodes_inside(graph.nodes):
             assert (node.placement, node.device) == (placement, device), node.name
         graph.run()
 
@@ -69,7 +69,7 @@ def test_a_node_never_placed(name):
     """A source provides its data on the CPU; the others follow their inputs."""
     backend = DL_BACKEND_PARAMS[0].values[0]
     with use_backend(backend):
-        for node in _nodes_inside(_graph(backend, name).nodes):
+        for node in nodes_inside(_graph(backend, name).nodes):
             assert node.placement == (cpu if isinstance(node, DataNode) else None), node.name
 
 
@@ -79,7 +79,7 @@ def test_a_move_to_a_backend_keeps_the_placement():
         graph = _graph(backend, "fcn-data")
         graph.to(DataParallel([cpu]))
         graph.to(backend=backend)
-        assert {node.placement for node in _nodes_inside(graph.nodes)} == {DataParallel([cpu])}
+        assert {node.placement for node in nodes_inside(graph.nodes)} == {DataParallel([cpu])}
 
 
 def test_a_copy_keeps_no_placement_of_its_inner_graph_apart():
@@ -89,7 +89,7 @@ def test_a_copy_keeps_no_placement_of_its_inner_graph_apart():
         graph = _graph(backend, "fcn-data")
         graph.to(cpu)
         model = copy.deepcopy(next(node for node in graph.nodes if isinstance(node, GraphNode)))
-        assert len({node.placement for node in _nodes_inside([model])}) == 1
+        assert len({node.placement for node in nodes_inside([model])}) == 1
 
 
 @pytest.mark.parametrize("name", GRAPHS)

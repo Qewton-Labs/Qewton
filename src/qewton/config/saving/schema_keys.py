@@ -15,6 +15,8 @@ class SavingKeys:
     KEY_TYPE = "type"
     KEY_VALUES = "values"
     KEY_COMPRESSED = "compressed"
+    KEY_PLACEMENTS = "placements"
+    KEY_PLACEMENT = "placement"
 
     KEY_LIST = "list"
     KEY_TUPLE = "tuple"

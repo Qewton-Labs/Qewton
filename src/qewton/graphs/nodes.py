@@ -39,7 +39,7 @@ from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
 from qewton.backends.selection import backend_or_in_use
 from qewton.backends.moving import Move, count_placing, memory_of, moving
-from qewton.config.devices import DataParallel, Device, cpu
+from qewton.config.devices import DataParallel, Device, cpu, loaded_placement, saved_placement
 
 # region: Ports
 
@@ -780,6 +780,14 @@ class Node(ABC, Serializable, Generic[TensorType]):
             self._placement = move.placement
             count_placing()
 
+    def place_back(self, placement: Device | DataParallel | None) -> None:
+        """Move this node to a `placement` it had before; None: never
+        placed, its data then lies on the CPU."""
+        self.to(cpu if placement is None else placement)
+        if placement is None:
+            self._placement = None
+            count_placing()
+
     def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
         """What the node declares about itself when it runs in `mode`;
         `properties` by default.
@@ -957,6 +965,16 @@ class Node(ABC, Serializable, Generic[TensorType]):
             if annotated and port.node is self:
                 port.update_static_data_configuration(config)
 
+    def save(self, serializer: Serializer) -> None:
+        """Save the node, with its placement if `serializer` writes them.
+
+        Args:
+            serializer: The serializer managing the saving process.
+        """
+        super().save(serializer)
+        if serializer.placements and self._placement is not None:
+            serializer.id_dictionary[id(self)][SavingKeys.KEY_PLACEMENT] = saved_placement(self._placement)
+
     def load(self, serializer: Deserializer, data_config: dict) -> None:
         """Load the node state and give it a node ID unique in this session.
 
@@ -969,6 +987,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
         # created in this session.
         self.node_id += Node._node_id_counter
         serializer.update_reference_node(self)
+        if SavingKeys.KEY_PLACEMENT in data_config:
+            serializer.placements[self] = loaded_placement(data_config[SavingKeys.KEY_PLACEMENT])
 
 
 # endregion

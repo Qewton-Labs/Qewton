@@ -13,6 +13,7 @@ from qewton.optim.trainer.training_step import GraphTrainingStep
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.base import EvaluationPhase
 from qewton.graphs import Graph
+from qewton.graphs.control_nodes.graph_node import nodes_inside
 from qewton.graphs.node_set import NodeSet
 from qewton.graphs.nodes import Node, NodeState
 from qewton.constraints.base import Constraint
@@ -56,15 +57,19 @@ class GraphBasedTrainer(Trainer):
         callbacks: Additional callbacks.
         validation_interval: The number of iterations between validation
             evaluations.
-        device: The device to train on, e.g. ``"cpu"`` or ``"cuda"``; or a
-            placement over several devices
+        device: Where every node of the graphs is placed to train: a device,
+            e.g. ``"cpu"`` or ``"cuda"``; or a placement over several devices
             (:class:`~qewton.config.devices.DataParallel`): every rank (a
             process per device) trains on its part of the samples, the
             gradients averaged over the ranks. Called in one process,
             :meth:`run` starts the ranks itself and afterwards holds the
             trained parameters on the first device and the train state of
             rank 0, as after a training on one device; under a launcher
-            (every process runs the script) each process is a rank.
+            (every process runs the script) each process is a rank. None
+            (default) keeps the nodes where they are placed
+            (:meth:`~qewton.graphs.graphs.Graph.to`,
+            :meth:`~qewton.graphs.nodes.Node.to`), also on different
+            devices; nodes never placed compute on the CPU.
         save_path: Directory or file path where training results are stored.
         progress_bar: The progress bar callback. If ``None``, a default
             :class:`~qewton.optim.trainer.callbacks.progressbar_callback.ProgressBarCallback`
@@ -111,7 +116,7 @@ class GraphBasedTrainer(Trainer):
         training_objectives: list[Constraint],
         callbacks: Callback | list[Callback] | None = None,
         validation_interval: int = 100,
-        device: str | Device | DataParallel = cpu,
+        device: str | Device | DataParallel | None = None,
         save_path: str = "train_results",
         progress_bar: ProgressBarCallback | None = None,
         enable_logging=True,
@@ -331,7 +336,7 @@ class GraphBasedTrainer(Trainer):
                 values.
         """
         super().set_hyperparameter(param_dict)
-        for node in _nodes_inside(self.all_nodes):
+        for node in nodes_inside(self.all_nodes):
             changed = any(hp.name in param_dict for hp in node.hyperparameters)
             if changed and node.state != NodeState.FIXED:
                 node.set_state(NodeState.UNINITIALIZED)
@@ -347,14 +352,41 @@ class GraphBasedTrainer(Trainer):
         Args:
             show_progress (bool): Whether the progress bar is shown.
         """
-        if self.device.world > 1:
+        placement = self._placement()
+        if placement is not None and placement.world > 1:
             backend = self.train_state.backend = self._backend_of_parameter_nodes()
-            if self.device.world > backend.parallel.world():
+            if placement.world > backend.parallel.world():
+                if self.device is None:
+                    raise ValueError(
+                        f"The nodes to train are placed on {placement}, whose ranks do not run; a trainer "
+                        "starts them if the placement is its `device`."
+                    )
                 self.drop_progress_bar(show_progress)
-                results = run_on_ranks(_trained_on_rank, list(self.device.devices), backend, args=(self, show_progress))
+                results = run_on_ranks(_trained_on_rank, list(placement.devices), backend, args=(self, show_progress))
                 self._take_training(*results[0])
                 return
         super().run(show_progress)
+
+    def _placement(self) -> Device | DataParallel | None:
+        """Where the training runs as a whole: `device`; without it, the
+        placement over several ranks its nodes have, else None (each node
+        computes where it is placed).
+
+        Raises:
+            ValueError: If only some nodes are placed over several ranks.
+        """
+        if self.device is not None:
+            return self.device
+        found = {node.placement for node in nodes_inside(self.all_nodes)} - {None}
+        over_ranks = [placement for placement in found if placement.world > 1]
+        if not over_ranks:
+            return None
+        if len(found) > 1:
+            raise ValueError(
+                f"The nodes to train are placed on {', '.join(sorted(map(str, found)))}; a training over "
+                "several ranks has all its nodes on one placement."
+            )
+        return over_ranks[0]
 
     def _backend_of_parameter_nodes(self):
         """The backend of the parameters it trains, whose ranks train them
@@ -375,8 +407,8 @@ class GraphBasedTrainer(Trainer):
     def on_training_start(self):
         """Prepare the graphs for training.
 
-        Sets up all graphs, places them (moves all nodes to the training
-        device) and registers the trainable parameters of all nodes. Placed
+        Sets up all graphs, places them on `device` if one is given and
+        registers the trainable parameters of all nodes. Placed
         over several ranks, every rank starts from the parameters of rank 0.
         Values the training step copies between devices are logged once, as
         they cost time in every step.
@@ -384,8 +416,9 @@ class GraphBasedTrainer(Trainer):
         Raises:
             ValueError: If no node has trainable parameters.
         """
+        placement = self._placement()
         parameters = self._prepared(self.device)
-        if self.device.world > 1:
+        if placement is not None and placement.world > 1:
             backend = next(iter(parameters)).node.backend
             parameters.assign([_trainable(backend, backend.parallel.broadcast(value, 0)) for value in parameters.values()])
         self.training_step = GraphTrainingStep(
@@ -394,7 +427,6 @@ class GraphBasedTrainer(Trainer):
             parameters,
             self.state_nodes,
             backend=next(iter(parameters)).node.backend,
-            device=self.device.local_device,
             compile=self.compile,
         )
         transfers = self.training_step.transfers
@@ -405,15 +437,18 @@ class GraphBasedTrainer(Trainer):
 
     def _prepared(self, placement):
         """The trainable parameters of all nodes, after setting up the graphs
-        and placing them on `placement`; also collects the state nodes."""
+        and placing them on `placement` (None: where they are placed); also
+        collects the state nodes."""
         # placed before setup, so what the setup makes (fitted data, drawn
         # parameters) is made on the device
-        for node in self.all_nodes:
-            node.to(placement)
+        if placement is not None:
+            for node in self.all_nodes:
+                node.to(placement)
         for graph in self.graphs:
             graph.setup()
-        for graph in self.graphs:
-            graph.to(placement)
+        if placement is not None:
+            for graph in self.graphs:
+                graph.to(placement)
 
         # Now also collect all trainable parameters inside the graph
         parameters = None
@@ -473,17 +508,4 @@ def _parameter_backends(nodes) -> set:
     """The backends of the ParameterNodes among `nodes` and inside them."""
     from qewton.algorithms.building_blocks.parameters import ParameterNode
 
-    return {node.backend for node in _nodes_inside(nodes) if isinstance(node, ParameterNode)}
-
-
-def _nodes_inside(nodes) -> list[Node]:
-    """`nodes` and every node inside their GraphNodes, at any depth."""
-    from qewton.graphs.control_nodes.graph_node import GraphNode
-
-    found, todo = [], list(nodes)
-    while todo:
-        node = todo.pop()
-        found.append(node)
-        if isinstance(node, GraphNode):
-            todo.extend(node.inner_graph.nodes)
-    return found
+    return {node.backend for node in nodes_inside(nodes) if isinstance(node, ParameterNode)}

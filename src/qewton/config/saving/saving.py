@@ -23,9 +23,12 @@ class Serializer:
             Defaults to False.
         compress (bool, optional): If True, compresses the saved files.
             Defaults to False.
+        placements (bool, optional): If True, nodes write where they are
+            placed. Defaults to False.
     """
 
-    def __init__(self, path: str | Path, replace: bool = False, compress=False) -> None:
+    def __init__(self, path: str | Path, replace: bool = False, compress=False, placements: bool = False) -> None:
+        self.placements = placements
         self.original_path = Path(path)
         if self.original_path.exists() and not replace:
             raise FileExistsError(f"The path {path} already exists. \
@@ -191,6 +194,7 @@ class Serializer:
         config_data = {
             SavingKeys.KEY_VERSION: SavingKeys.VERSION,
             SavingKeys.KEY_COMPRESSED: self.compress,
+            SavingKeys.KEY_PLACEMENTS: self.placements,
         }
         with open(self.path / SavingKeys.FILE_CONFIG, "w", encoding="utf-8") as f:
             f.write(json.dumps(config_data, indent=4))

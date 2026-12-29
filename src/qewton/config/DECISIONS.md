@@ -165,10 +165,12 @@ their structure; there is no conversion of files.
 Saved is what an object is (structure, configurations, values, its
 backend, so it runs right away) and what a training has reached (its
 progress, keys and step, to resume it). Not saved is where and how a run
-computes (devices, placements, compilation) and what a run leaves behind
+computes (devices, placements unless asked for, compilation) and what a run leaves behind
 (caches, the mode and step of a run, batches on a device, plans). A
 saved model so runs on any machine; a loaded one is on the CPU until it
-is moved with `to()`, as a newly built one.
+is moved with `to()`, as a newly built one. `save(..., placements=True)`
+writes the placements of nodes too, and only `load(..., placements=True)`
+applies them: whether the devices exist is known where a file is loaded.
 
 An attribute says itself that it is not saved: its class declares it
 `Transient(default)`. Saving leaves it out, and a loaded object reads

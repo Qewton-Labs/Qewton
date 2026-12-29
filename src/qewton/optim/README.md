@@ -17,6 +17,16 @@ The `optim` module manages the training, optimization, and hyperparameter tuning
 ## Parallelism
 The `Tuner` uses a worker-queue model to distribute training trials across available CPUs or GPUs, ensuring efficient utilization of hardware during hyperparameter searches.
 
+A trainer without `device` trains every node where it is placed, on the CPU if
+never placed; nodes may lie on different devices, their parameters on one.
+With `device`, it places all nodes there first:
+
+```python
+solver.to(cpu)                                                  # model.to(cuda(0))
+trainer = GraphBasedTrainer(phases, graphs, objectives)         # as placed
+trainer = GraphBasedTrainer(phases, graphs, objectives, device="cuda")   # all on one GPU
+```
+
 One training runs over several devices with a placement as its device:
 
 ```python

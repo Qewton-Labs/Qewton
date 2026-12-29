@@ -160,11 +160,11 @@ class Placements:
     """Where the values of the steps planned so far lie, and in which backend.
 
     A node computes on its placement, in its backend, and expects its inputs
-    there; a node never placed computes where its inputs lie, one of a backend
-    computing on the host only (NumPy) on the CPU. Where the two ends of an
-    edge differ, the value is transferred, once per device and backend. Where
-    a value lies that no step computes (e.g. an input from outside) or that a
-    node never placed makes without inputs is not known; it is read as it is.
+    there; a node never placed computes where its inputs lie, one without
+    inputs (e.g. a parameter) or of a backend computing on the host only
+    (NumPy) on the CPU. Where the two ends of an edge differ, the value is
+    transferred, once per device and backend. Where a value lies that no step
+    computes (e.g. an input from outside) is not known; it is read as it is.
 
     A step on the host that depends on values of one deep learning backend is
     called from it (:class:`CalledFrom`), so that gradients pass through it.
@@ -239,7 +239,7 @@ class Placements:
                     "Say where it computes with its `to`, or place the whole graph with `Graph.to`."
                 )
                 return [], dataclasses.replace(step, problem=problem), []
-            computes_on = next(iter(found), None)
+            computes_on = next(iter(found), None if step.sources else cpu)
         called = self._called_from(step)
         before: list[Transfer] = []
         sources = {place: place for place in step.sources}

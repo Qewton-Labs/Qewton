@@ -155,6 +155,10 @@ concurrently later (on different devices, with transfers started early by
   takes single values: a node as the rule gives higher derivatives.
 - **D16** (2026-12-29) What a backend can do in a compiled function is a
   capability the backend declares; the plan names no backend.
+- **D19** (2026-12-29) `save(..., placements=True)` writes placements,
+  `load(..., placements=True)` applies them.
+- **D20** (2026-12-29) A node without inputs never placed (e.g. a parameter)
+  computes on the CPU; a trainer without `device` starts no ranks.
 
 ## Checked against the use cases (2026-12-28)
 
@@ -163,9 +167,6 @@ Against [docs/USE_CASES.md](../../../docs/USE_CASES.md). What needs care:
 - **Loops** (RU8): a compiled loop body runs on one device, as a region.
 - **Split meshes** need an exchange between neighbours, a
   transfer kind of R24.
-
-backends DECISIONS (R24) names explicit redistribution nodes for a sample
-split meeting a domain split; D3 replaces them and changes that text.
 
 ## Spike results (2026-12-27, RTX A6000, scratch scripts)
 
@@ -192,21 +193,14 @@ thread (perhaps PETSc, MPI) needs the plan to call it from one thread.
 
 ## Open questions
 
-- **Q1** The API of saving placements (an argument of `save`/`load`, or a
-  call on the loaded graph).
 - **Q2** Data nodes and loading ahead: see the proposal below.
 - **Q3** Which rank runs a node placed on one device in a run over
   several ranks (R24).
 - **Q4** Running independent branches concurrently (later).
-- **Q5** The placement type of R24 (a mesh and the dims it divides) and
-  how `DataParallel` becomes one case of it.
-- **Q6** A node without placement that holds data (e.g. a parameter node
-  never placed): its placement is unknown; no transfer is inserted at
-  it. Whether `setup` should give it the CPU like a source.
-- **Q8** Parameters on several devices in one training: the optimizers of all
-  backends keep their state (and learning rate) on one device and update all
-  parameters in one function. It is an error until stage 5, which needs an
-  optimizer state per device, and losses summed over devices.
+- **Q5** The mesh of R24, proposed in backends DECISIONS ("Model parallel
+  training and later stages").
+- **Q8** Parameters on several devices in one training stay an error; how they
+  are built is written in backends DECISIONS ("Model parallel training").
 - **Q7** `problems` (branch `NewEquations`) has a class `Placement` with
   another meaning; one of the two needs another name before the merge.
 
@@ -260,7 +254,7 @@ Open in it:
 3. (built 2026-12-28) Visibility: `Graph.transfers`, `Component.TRANSFER`, the trainer's
    report (P5).
 4. (built 2026-12-29) Transfer edges between backends (P12) and nodes of NumPy (P13).
-5. Trainer default (with Q8) and saving (P7, P8); `visualize` moves back (P9).
+5. (built 2026-12-29) Trainer default and saving (P7, P8); `visualize` moves back (P9).
 6. Available devices from the backends (P10).
 7. Documents: graphs, backends, optim, config README/DECISIONS/
    REQUIREMENTS; this file and SPEC deleted.

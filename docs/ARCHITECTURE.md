@@ -112,8 +112,9 @@ Agreed, not built. What the structure has to allow: [USE_CASES](USE_CASES.md).
 - State between evaluations belongs to drivers (runner, trainer, tuner),
   never to nodes.
 - Transfers between devices and, where an edge allows it, between backends
-  exist (`Graph.transfers`); training with parameters on several devices is
-  planned ([plan](../src/qewton/graphs/PLAN.md)).
+  exist (`Graph.transfers`). Parallel strategies beyond divided samples (layers
+  on several GPUs, divided parameters or grids) use the same parts:
+  [model parallel training](../src/qewton/backends/DECISIONS.md#model-parallel-training-and-later-stages-r24).
 
 ## 8. Open
 
