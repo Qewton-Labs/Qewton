@@ -53,8 +53,7 @@ class GraphEvalCallback(Callback):
     `evaluation_phase` and the loss of each constraint is stored in
     ``state.losses[evaluation_phase]`` under the constraint name.
 
-    A graph runs once for every batch of the phase, from the first on, and
-    the loss is the mean over the batches weighted by their sizes: that
+    A graph runs once for every batch of the phase, and the loss is the mean over the batches weighted by their sizes: that
     over all samples, for a loss that is a mean over samples. A constraint
     counts the batches of the data it depends on (of the node with the
     most batches), so another one in the graph may need more runs. A graph
@@ -133,9 +132,9 @@ class GraphEvalCallback(Callback):
             sizes = {c: [1] for c in constraints}
         else:
             sizes = {c: self._batch_sizes(graph, c) for c in constraints}
-            for node in _data_nodes(graph.nodes):
-                node.restart(phase)
         runs = max(map(len, sizes.values()), default=1)
+        if not training:  # those of the batches of these runs
+            sizes = {c: self._batch_sizes(graph, c, iteration * runs) for c in constraints}
         losses: dict[Constraint, Any] = {}
         for run in range(runs):
             graph.run(
@@ -152,10 +151,11 @@ class GraphEvalCallback(Callback):
                     losses[c] = losses[c] + loss if c in losses else loss
         return losses
 
-    def _batch_sizes(self, graph: Graph, constraint: Constraint) -> list[int]:
-        """The sizes of the batches `constraint` is averaged over."""
+    def _batch_sizes(self, graph: Graph, constraint: Constraint, first: int = 0) -> list[int]:
+        """The sizes of the batches `constraint` is averaged over, from the
+        run of step `first` on."""
         data_nodes = _data_nodes(graph.nodes_needed_for({constraint}))
-        sizes = [node.batch_sizes_in(self.evaluation_phase) for node in data_nodes]
+        sizes = [node.batch_sizes_in(self.evaluation_phase, first) for node in data_nodes]
         return max(sizes, key=len, default=[1])
 
 

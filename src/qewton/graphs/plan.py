@@ -15,7 +15,9 @@ from qewton.backends.grad import DifferentiatedFunction, DifferentiationMode
 from qewton.backends.profile import Component, Scope
 from qewton.config import dtypes as qd
 from qewton.graphs.node_properties import NodeProperty
+from qewton.config.devices import DataParallel, Device
 from qewton.graphs.nodes import InputPort, Node, Port
+from qewton.graphs.transfers import Placements, Transfer
 from qewton.optim.base import EvaluationPhase
 
 if TYPE_CHECKING:
@@ -46,6 +48,10 @@ class Step:
         inputs: For a node that runs inside a compiled step from its step
             inputs (:attr:`~qewton.graphs.nodes.Node.runs_in_step`), the
             place of their values; else None.
+        placement: Where the node computes: its placement, or that of its
+            inputs if it was never placed; None if neither is known.
+        problem: Why the step cannot run with the placements of the nodes
+            (raised by a run); else None.
     """
 
     node: Node
@@ -55,6 +61,8 @@ class Step:
     states: tuple[tuple[Place, Node], ...] = field(default=(), kw_only=True)
     random: int | None = field(default=None, kw_only=True)
     inputs: Place | None = field(default=None, kw_only=True)
+    placement: Device | DataParallel | None = field(default=None, kw_only=True)
+    problem: str | None = field(default=None, kw_only=True)
     #: The scope the step runs in: its node's component (a plain forward
     #: step that of its owner, e.g. a step inside a constraint is
     #: constraint work), labeled by the node inside its owner
@@ -69,6 +77,11 @@ class Step:
         if component is Component.FORWARD:
             component = self.owner.component
         object.__setattr__(self, "scope", Scope(component, label))
+
+    @property
+    def properties(self) -> frozenset[NodeProperty]:
+        """What its node declares about itself."""
+        return self.node.properties
 
     def scoped(self) -> contextlib.AbstractContextManager:
         """The context the step runs in: its `scope` in its backend's
@@ -125,7 +138,8 @@ class DerivativeStep(Step):
 @dataclass(frozen=True, eq=False)
 class Region:
     """Consecutive steps of a plan that run together: compiled as one
-    function by their backend if every node is `TRACEABLE`, else one by one.
+    function by their backend if every node is `TRACEABLE` (on one device),
+    else one by one.
 
     Attributes:
         steps: The steps in order.
@@ -142,7 +156,7 @@ class Region:
             training.
     """
 
-    steps: tuple[Step, ...]
+    steps: tuple[Step | Transfer, ...]
     compiled: bool
     backend: type | None
     reads: tuple[Place, ...]
@@ -164,6 +178,8 @@ class Plan:
     read after it and those to keep. In a run over several ranks a step
     that combines across them runs apart, between the compiled regions:
     its communication runs eagerly, so no compiled region communicates.
+    Where nodes compute on different devices, transfers copy the values
+    between them, also between the compiled regions, each of one device.
 
     Args:
         steps: The steps in the order they are run.
@@ -171,8 +187,12 @@ class Plan:
             the backend that prepares them.
     """
 
-    def __init__(self, steps: Iterable[Step], tracked: Mapping[Place, type] | None = None) -> None:
-        self.steps: tuple[Step, ...] = tuple(steps)
+    def __init__(self, steps: Iterable[Step | Transfer], tracked: Mapping[Place, type] | None = None) -> None:
+        self.steps: tuple[Step | Transfer, ...] = tuple(steps)
+        #: The steps that copy a value to another device.
+        self.transfers: tuple[Transfer, ...] = tuple(s for s in self.steps if isinstance(s, Transfer))
+        #: The steps that evaluate a node: all others.
+        self.evaluations: tuple[Step, ...] = tuple(s for s in self.steps if not isinstance(s, Transfer))
         self.tracked: dict[Place, type] = dict(tracked or {})
         #: The steps grouped into regions, in order: maximal runs of
         #: `TRACEABLE` steps (compiled) and the other steps between them.
@@ -180,7 +200,7 @@ class Plan:
         #: The backends of the random steps, which read a key of the run, in
         #: order of their names (the order their keys are made in).
         self.random_backends: tuple[type, ...] = tuple(sorted(
-            {step.node.backend for step in self.steps if step.random is not None}, key=lambda b: b.__name__
+            {step.node.backend for step in self.evaluations if step.random is not None}, key=lambda b: b.__name__
         ))
         #: For each StateNode the steps change, the place of its last new
         #: value: assigned to it after a run.
@@ -204,12 +224,36 @@ class Plan:
             state.assign(values[place])
 
     def of(self, owners: set[Node]) -> Plan:
-        """The steps that belong to `owners`, in order; the same plan for the
-        same owners, with its compiled functions."""
+        """The steps that belong to `owners` and the transfers they need, in
+        order; the same plan for the same owners, with its compiled
+        functions."""
         key = frozenset(owners)
         if key not in self._parts:
-            self._parts[key] = Plan((step for step in self.steps if step.owner in key), self.tracked)
+            chosen = {step for step in self.evaluations if step.owner in key}
+            needed = {place for step in chosen for place in _places_read(step)}
+            needed.update(place for step in chosen for place, _ in step.states)
+            chosen.update(step for step in self.transfers if step.outputs[0] in needed)
+            self._parts[key] = Plan((step for step in self.steps if step in chosen), self.tracked)
         return self._parts[key]
+
+    @property
+    def spans_devices(self) -> bool:
+        """Whether its steps compute on more than one device."""
+        return bool(self.transfers) or len({s.placement for s in self.steps if s.placement is not None}) > 1
+
+    def check_placements(self) -> None:
+        """Raise if a step cannot run with the placements of the nodes.
+
+        Raises:
+            ValueError: If a node never placed has inputs on different
+                devices; if a value would have to be transferred from or to
+                a placement over several ranks; if a node differentiating
+                its inputs itself would get a copy of one that others do not
+                depend on alone.
+        """
+        for step in self.steps:
+            if step.problem is not None:
+                raise ValueError(step.problem)
 
     def between(self, x: Place, u: Place) -> Plan:
         """The steps that depend on the value at `x` and that the value at
@@ -235,8 +279,11 @@ class Plan:
         states) and those of nodes that run inside the step from their step
         inputs (`runs_in_step`, e.g. a DataLoader with its data on its
         device), and the steps that are not `TRACEABLE` and read only
-        values the host computes (e.g. samplers fed by samplers). Their
-        values are inputs of the function, not constants of it.
+        values the host computes (e.g. samplers fed by samplers, transfers
+        of data to the device of the model). A node whose values are
+        transferred runs on the host, too, so the function computes on one
+        device if only its data lies on another. Their values are inputs of
+        the function, not constants of it.
 
         Args:
             bound: Nodes whose steps belong to the function although they
@@ -246,14 +293,16 @@ class Plan:
             tuple: The host steps and the function steps, each in order.
         """
         host, function, on_host = [], [], set()
+        nodes = {step: step.node for step in self.evaluations}
+        transferred = {step.sources[0] for step in self.transfers}
         for step in self.steps:
-            if step.node in bound:
+            if nodes.get(step) in bound:
                 function.append(step)
-            elif _sourceless(step) and step.node.runs_in_step:
+            elif _sourceless(step) and step.node.runs_in_step and transferred.isdisjoint(step.outputs):
                 path = step.outputs[0][0] if step.outputs else ()
                 function.append(dataclasses.replace(step, inputs=(path, NodeInputs(step.node))))
             elif _sourceless(step) or (
-                NodeProperty.TRACEABLE not in step.node.properties
+                NodeProperty.TRACEABLE not in step.properties
                 and not isinstance(step, DerivativeStep)
                 and all(source in on_host or isinstance(source[1], InputPort) for source in step.sources)
             ):
@@ -269,7 +318,7 @@ class Plan:
         step inputs), or one of a second computing backend; None if there is
         none."""
         backends = set()
-        for step in self.steps:
+        for step in self.evaluations:
             if NodeProperty.TRACEABLE not in step.node.properties and step.inputs is None:
                 return step.node
             if issubclass(step.node.backend, ComputingBackend):
@@ -316,25 +365,31 @@ class Plan:
             dict: `given` and the value of every output of the steps; in a
                 compiled evaluation with `keep`, without the outputs of
                 compiled regions that are neither read later nor kept.
+
+        Raises:
+            ValueError: If the placements of the nodes do not allow the run
+                (:meth:`check_placements`).
         """
-        for plan_step in self.steps:
+        self.check_placements()
+        for plan_step in self.evaluations:
             plan_step.node.set_step(step)
         try:
             self._splits = splits
             return self._evaluate(dict(given), mode, on_node_done, compiled, keep)
         finally:
-            for plan_step in self.steps:
+            for plan_step in self.evaluations:
                 plan_step.node.set_step(None)
 
     def _evaluate(self, values, mode, on_node_done, compiled, keep) -> dict[Place, Any]:
         for place in self.tracked.keys() & values.keys():
             values[place] = self.tracked[place].grad.track(values[place])
         if on_node_done is not None or not compiled:
-            last_step = {step.owner: index for index, step in enumerate(self.steps)}
-            for index, step in enumerate(self.steps):
+            last_step = {step.owner: step for step in self.evaluations}
+            finished = {step: owner for owner, step in last_step.items()}
+            for step in self.steps:
                 self._run(step, values, mode, replaying=False)
-                if on_node_done is not None and last_step[step.owner] == index:
-                    on_node_done(step.owner, values)
+                if on_node_done is not None and step in finished:
+                    on_node_done(finished[step], values)
             return values
         kept = None if keep is None else self._kept(keep)
         regions, read_after = self._layout()
@@ -367,7 +422,7 @@ class Plan:
     def _layout(self) -> tuple[list[Region], list[frozenset[Place]]]:
         """The regions of the evaluation (with the steps combining across
         ranks apart) and for each the places the regions after it read."""
-        apart = frozenset(step for step in self.steps if self._combination(step) is not None)
+        apart = frozenset(step for step in self.evaluations if self._combination(step) is not None)
         if apart not in self._layouts:
             regions = _regions_of(self.steps, apart)
             self._layouts[apart] = (regions, _read_after(regions))
@@ -419,7 +474,12 @@ class Plan:
             self._run(step, values, mode, replaying=True)
         return values
 
-    def _run(self, step: Step, values: dict[Place, Any], mode: EvaluationPhase, replaying: bool) -> None:
+    def _run(self, step: Step | Transfer, values: dict[Place, Any], mode: EvaluationPhase, replaying: bool) -> None:
+        if isinstance(step, Transfer):
+            with step.scoped():
+                copy = step.copied(value_at(values, step.sources[0]))
+            self._store(step.outputs[0], copy, values, replaying)
+            return
         step.node.set_mode(mode)
         with step.scoped():
             if isinstance(step, DerivativeStep):
@@ -434,9 +494,14 @@ class Plan:
             count = backend.math.shape(value_at(values, step.sources[combining.input]))[combining.axis]
             outputs = tuple(combining.combination.combine(value, backend, count) for value in outputs)
         for place, value in zip(step.outputs, outputs):
-            if not replaying and place in self.tracked:
-                value = self.tracked[place].grad.track(value)
-            values[place] = value
+            self._store(place, value, values, replaying)
+
+    def _store(self, place: Place, value: Any, values: dict[Place, Any], replaying: bool) -> None:
+        """Put `value` at `place` of `values`, prepared for differentiation
+        if it is differentiated with respect to."""
+        if not replaying and place in self.tracked:
+            value = self.tracked[place].grad.track(value)
+        values[place] = value
 
 
 def _call(step: Step, values: dict[Place, Any], divided: bool = False) -> Any:
@@ -493,20 +558,32 @@ def _regions_of(steps: tuple[Step, ...], apart: frozenset[Step] = frozenset()) -
     come first and are never compiled: their values change between runs
     without any input changing, so they are inputs of compiled regions,
     not constants of them. For the same reason the steps of GraphNodes
-    running as one step with such nodes inside are not compiled. The
-    steps `apart` run uncompiled, each in a region of its own."""
+    running as one step with such nodes inside are not compiled. A
+    compiled region computes on one device. The steps `apart` run
+    uncompiled, each in a region of its own."""
     compilable = lambda step: _compilable(step) and step not in apart  # noqa: E731
     sourceless = [step for step in steps if _sourceless(step)]
     groups: list[list[Step]] = [sourceless] if sourceless else []
     for step in steps:
         if _sourceless(step):
             continue
-        if groups and step not in apart and groups[-1][0] not in apart and compilable(groups[-1][0]) == compilable(step):
+        if (
+            groups and step not in apart and groups[-1][0] not in apart
+            and compilable(groups[-1][0]) == compilable(step)
+            and not (compilable(step) and _on_different_devices(groups[-1], step))
+        ):
             groups[-1].append(step)
         else:
             groups.append([step])
     differentiated = _differentiated_steps(steps)
     return [_region(tuple(group), differentiated, compilable) for group in groups]
+
+
+def _on_different_devices(group: list[Step], step: Step) -> bool:
+    """Whether `step` is known to compute on another device than `group`."""
+    if step.placement is None:
+        return False
+    return any(other.placement not in (None, step.placement) for other in group)
 
 
 def _read_after(regions: list[Region]) -> list[frozenset[Place]]:
@@ -519,13 +596,13 @@ def _read_after(regions: list[Region]) -> list[frozenset[Place]]:
     return read_after[::-1]
 
 
-def _sourceless(step: Step) -> bool:
+def _sourceless(step: Step | Transfer) -> bool:
     return not step.sources and not isinstance(step, DerivativeStep)
 
 
-def _compilable(step: Step) -> bool:
+def _compilable(step: Step | Transfer) -> bool:
     return (
-        NodeProperty.TRACEABLE in step.node.properties
+        NodeProperty.TRACEABLE in step.properties
         and not _sourceless(step)
         and not _holds_sourceless(step.node)
     )
@@ -559,7 +636,7 @@ def _differentiated_steps(steps: tuple[Step, ...]) -> set[Step]:
         if isinstance(step, DerivativeStep):
             found.add(step)
             found.update(step.path.steps)
-        elif NodeProperty.DIFFERENTIATES_INPUTS in step.node.properties:
+        elif NodeProperty.DIFFERENTIATES_INPUTS in step.properties:
             todo = [step]
             while todo:
                 current = todo.pop()
@@ -570,9 +647,11 @@ def _differentiated_steps(steps: tuple[Step, ...]) -> set[Step]:
 
 
 def _region(steps: tuple[Step, ...], differentiated: set[Step], compilable: Callable[[Step], bool]) -> Region:
-    backends = {step.node.backend for step in steps if issubclass(step.node.backend, ComputingBackend)}
     # compiled: traceable steps with inputs, of one backend
-    compiled = compilable(steps[0]) and len(backends) == 1
+    compiled = compilable(steps[0])
+    if compiled:
+        backends = {step.node.backend for step in steps if issubclass(step.node.backend, ComputingBackend)}
+        compiled = len(backends) == 1
     return Region(
         steps,
         compiled,
@@ -617,7 +696,11 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
     """The plan of `steps`: each step of a differential operator becomes a
     `DerivativeStep` with its path and mode, and the values it
     differentiates with respect to, like the inputs of nodes that
-    differentiate their inputs themselves, are tracked.
+    differentiate their inputs themselves, are tracked. Where the
+    placements of the nodes differ, transfers are inserted
+    (:class:`~qewton.graphs.transfers.Placements`); placements that do not
+    allow a run are no error here but of the run (`Plan.check_placements`),
+    as a graph may be planned before it is placed.
 
     Args:
         steps: The steps in order.
@@ -631,7 +714,8 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
     """
     from qewton.algorithms.building_blocks.derivatives import DifferentialOperator
 
-    planned: list[Step] = []
+    planned: list[Step | Transfer] = []
+    placements = Placements()
     tracked: dict[Place, type] = {}
     latest: dict[Place, Place] = {}  # place of a StateNode -> its latest value
     names: dict[str, int] = {}  # place name of a random node -> how often it occurred
@@ -639,14 +723,49 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
         step = _with_states(step, latest)
         step = _with_random_number(step, names)
         node = step.node
-        if NodeProperty.DIFFERENTIATES_INPUTS in node.properties:
-            _check_differentiates_values(node)
-            tracked.update({place: node.backend for place in step.sources})
         if isinstance(node, DifferentialOperator):
             step = _derivative_step(step, Plan(planned), config_of)
             tracked[step.x] = node.backend
-        planned.append(step)
+            # it computes where x lies, from the values at x and u themselves
+            before, step, after = placements.placed(step, placements.of(step.x), (step.x, step.u))
+        else:
+            declared = step.sources
+            before, step, after = placements.placed(step)
+        planned += before
+        if NodeProperty.DIFFERENTIATES_INPUTS in node.properties:
+            _check_differentiates_values(node)
+            tracked.update({place: node.backend for place in step.sources})
+            step = _checked_copies(step, declared, Plan(planned))
+        planned += [step, *after]
     return Plan(planned, tracked)
+
+
+def _checked_copies(step: Step, declared: tuple[Place, ...], earlier: Plan) -> Step:
+    """`step`, whose node differentiates its inputs with respect to each
+    other, with a problem if it reads a copy of one of `declared` and another
+    input depends on that one not through the copy alone: the derivative with
+    respect to the copy would miss a part."""
+    for place, copy in zip(declared, step.sources):
+        if place == copy:
+            continue
+        for u in step.sources:
+            if u != copy and earlier.between(place, u).steps and _place_read(earlier, place, u)[0] != copy:
+                return dataclasses.replace(step, problem=(
+                    f"{step.node.name} differentiates with respect to {place[1].name} of {place[1].node.name}, "
+                    f"which lies on another device and is read there, too. Place the nodes between them alike."
+                ))
+    return step
+
+
+def _place_read(earlier: Plan, x: Place, u: Place) -> tuple[Place, Plan]:
+    """Where the value at `x` is read on the way to `u`, with the steps from
+    there to `u`: at its copy on another device if everything on the way
+    reads that one, else at `x` itself."""
+    path = earlier.between(x, u)
+    readers = [step for step in path.steps if x in step.sources]
+    if len(readers) == 1 and isinstance(readers[0], Transfer):
+        return _place_read(earlier, readers[0].outputs[0], u)
+    return x, path
 
 
 def _with_random_number(step: Step, names: dict[str, int]) -> Step:
@@ -692,23 +811,25 @@ def _derivative_step(step: Step, earlier: Plan, config_of: Callable[[Place], Any
     node = step.node
     sources = dict(zip(node.input_ports, step.sources))
     x, u = sources[node.x_port], sources[node.u_port]
-    path = earlier.between(x, u)
+    _check_floating(node, config_of(x))
+    x_components = _components(config_of(x))
+    declared, (x, path) = x, _place_read(earlier, x, u)
     if not path.steps and u != x:
         raise ValueError(
             f"{node.name} differentiates {u[1].name} of {u[1].node.name}, which does not depend "
-            f"on {x[1].name} of {x[1].node.name}; connect the value computed from it."
+            f"on {declared[1].name} of {declared[1].node.name}; connect the value computed from it."
         )
-    _check_floating(node, config_of(x))
-    mode = node.resolved_mode(_components(config_of(x)), _components(config_of(u)))
+    mode = node.resolved_mode(x_components, _components(config_of(u)))
     mode = _reverse_if_needed(node, path, mode)
     if node.backend.grad.replays(mode):
-        fixed = [s.node.name for s in path.steps if NodeProperty.REPLAYABLE not in s.node.properties]
+        fixed = [s.node.name for s in path.evaluations if NodeProperty.REPLAYABLE not in s.properties]
         if fixed:
             raise ValueError(
                 f"{node.name} differentiates in {mode.name} mode, which evaluates the steps between "
                 f"x and u again, but {fixed} cannot run again; use a mode that does not, or another backend."
             )
-    return DerivativeStep(step.node, step.sources, step.outputs, step.owner,
+    read = tuple(x if place == declared else place for place in step.sources)
+    return DerivativeStep(step.node, read, step.outputs, step.owner,
                           x=x, u=u, path=path, differentiation=mode)
 
 
@@ -720,7 +841,7 @@ def _reverse_if_needed(node: Node, path: Plan, mode: DifferentiationMode) -> Dif
         ValueError: If the node's own mode runs forwards through such a step.
     """
     reverse = (DifferentiationMode.REVERSE, DifferentiationMode.REVERSE_OVER_REVERSE)
-    reverse_only = [s.node.name for s in path.steps if NodeProperty.REVERSE_ONLY in s.node.properties]
+    reverse_only = [s.node.name for s in path.evaluations if NodeProperty.REVERSE_ONLY in s.node.properties]
     if not reverse_only or mode in reverse:
         return mode
     if node.differentiation is DifferentiationMode.AUTO:

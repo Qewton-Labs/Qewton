@@ -155,10 +155,10 @@ def test_environment_is_not_saved(name, check, tmp_path):
 
 def test_a_copied_data_loader_starts_without_its_device_state():
     loader = _loader_after_a_run()
-    assert loader._on_device.next_batches
+    assert loader._on_device.phases
     copied = pickle.loads(pickle.dumps(loader))
-    assert not copied._on_device.next_batches and not copied._on_device.positions
-    assert copied._progress == loader._progress
+    assert not copied._on_device.phases and not copied._on_device.positions
+    assert copied._next_batch == loader._next_batch
 
 
 def test_every_transient_declaration_has_a_case():

@@ -55,7 +55,7 @@ def _validated(graphs, constraints, **kwargs) -> list[dict[str, float]]:
 
 def _loss_of_all(loader, network) -> float:
     """The mean squared error over the whole validation split at once."""
-    order = loader._permutation_splits[VALIDATION]
+    order = loader.samples_in(VALIDATION)
     to_numpy = loader.backend.to_numpy
     x, u = (np.asarray(to_numpy(data))[order] for data in loader.data_set.load_complete_data())
     return float(np.mean((np.asarray(to_numpy(network(loader.backend.build_tensor(x)))) - u) ** 2))
@@ -74,12 +74,13 @@ def test_a_validation_gives_the_loss_over_all_validation_data(backend, batch_siz
 
 @pytest.mark.parametrize("graphs", [1, 2], ids=["one-graph", "a-graph-each"])
 def test_each_constraint_counts_the_batches_of_its_own_data(graphs):
-    """Two loaders of 4 and 2 validation batches (5, 5, 5, 5 and 5, 1
-    samples) for one network."""
+    """Two loaders of 4 and 3 validation batches (5, 5, 5, 5 and 5, 5, 2
+    samples) for one network: the second starts most validations in the
+    middle of its samples."""
     backend = DL_BACKENDS[0]
     with use_backend(backend):
         network = FCN(X, 4, U, 1)
-        loaders = _loader(backend, samples=40), _loader(backend, samples=12, seed=1)
+        loaders = _loader(backend, samples=40), _loader(backend, samples=24, seed=1)
         used = [Graph() for _ in range(graphs)]
         constraints = [
             _fit(graph, loader, model, name=name)

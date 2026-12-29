@@ -48,7 +48,7 @@ flowchart TD
 | Plan | the steps and what was decided about them | `Plan`, `Step`, `Region` | [graphs](../src/qewton/graphs/DECISIONS.md) |
 | Constraint | a loss or a metric | `Constraint` | [constraints](../src/qewton/constraints/README.md) |
 | Backend | which library computes, in parts such as `math`, `grad`, `optim` | `ComputingBackend`, `DeepLearningBackend` | [backends](../src/qewton/backends/README.md) |
-| Device | where a node computes; `DataParallel` runs a training on several | `Device`, `DataParallel` | [backends](../src/qewton/backends/README.md#several-devices) |
+| Device | where a node computes (`Node.placement`); `DataParallel`: on several, one process each | `Device`, `DataParallel` | [backends](../src/qewton/backends/README.md#several-devices) |
 
 ## 4. Packages
 
@@ -79,11 +79,11 @@ findings (F) are in
 | | Rule | Broken by |
 |---|---|---|
 | R1 | A declaration never changes and belongs to one port. | F13, F15 |
-| R2 | A node holds what all its places share, a place what differs between them, a run what it computes. | F6, F7, F10, F12, F18, F19 |
+| R2 | A node holds what all its places share, a place what differs between them, a run what it computes. | F6, F7, F12, F19 |
 | R3 | What an axis runs over has an identity; equal content is equal. | F14, F16 |
 | R4 | A node says along which axes it mixes values, and every analysis uses that. | F9 |
-| R5 | Objects are told apart by where they are, not by their name. | F2, F3 |
-| R6 | What is optimized is said in one place. | F1, F8, F22 |
+| R5 | Objects are told apart by where they are, not by their name. | – |
+| R6 | What is optimized is said in one place. | F1, F22 |
 | R7 | Packages import in one direction. | F21 |
 
 How code is written: [CODE_DESIGN](CODE_DESIGN.md),
@@ -111,8 +111,9 @@ Agreed, not built. What the structure has to allow: [USE_CASES](USE_CASES.md).
   the plan decided. A frontend shows the same objects as the library.
 - State between evaluations belongs to drivers (runner, trainer, tuner),
   never to nodes.
-- Parts of a graph compute on different devices, with visible transfers
-  between them ([plan](../src/qewton/graphs/PLAN.md)).
+- Transfers between devices exist in the plan of a graph; between backends,
+  in the trainer's report and in training with parameters on several devices
+  they are planned ([plan](../src/qewton/graphs/PLAN.md)).
 
 ## 8. Open
 

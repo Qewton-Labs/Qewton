@@ -303,15 +303,44 @@ needed for the comparison.
 
 ## Devices
 
-### Nodes record their device
-`Node.to` records the device (`Node.device`, not saved; None for a node
-never placed, which follows its inputs). A node without inputs computes on
-it (a data loader, a sampler), and `setup()` creates parameters on it when
-`to()` was called before. A GraphNode places the nodes of a graph it sets
-up on its own device.
+### Nodes record their placement
+`Node.to` records where the node computes (`Node.placement`, not saved; None
+for a node never placed, which follows its inputs): a device, or a
+`DataParallel` placement over several ranks. All else follows from it and is
+not stored again: the device in this process (`Node.device`), the part of the
+samples a source provides, and whether a run of a graph divides anything
+(`Graph.splits_in`). So a graph placed node by node runs like one placed as a
+whole. A node without inputs computes on its device (a data loader, a
+sampler), and `setup()` creates parameters on it when `to()` was called
+before. A GraphNode places the nodes of a graph it sets up like itself. The
+inner graph of a GraphNode that runs as part of its node divides nothing
+itself: it gets the rank's part as input.
 
-Status of the rest: planned. A `GraphNode` and a `Graph` aggregate the
-devices of their nodes, and `Graph.visualize` runs on the graph's device
-without moving anything; with an explicit `device` it moves the nodes and
-moves them back afterwards. Today `Graph.visualize` without `device`
-creates mesh points on each sampler's device.
+A graph has no device of its own: its nodes may lie on several (e.g. a solver
+on the CPU next to a model on a GPU). `Graph.visualize` without `device` runs
+every node where it is; with an explicit `device` it moves the nodes and, so
+far, leaves them there.
+
+### The plan copies values between devices
+Where the two ends of an edge compute on different devices, planning inserts
+a `Transfer` (`graphs/transfers.py`), a step without a node, listed in
+`Plan.transfers`. Nodes know nothing of it. Transfers as nodes, put in by
+hand, would burden every plot of a trained model with a new sampler; copies
+made inside the backends (as TensorFlow does silently) would hide a cost
+paid in every step.
+
+- One copy per value and device, shared by all that read it there. A
+  derivative is taken with respect to the copy if all of u depends on x
+  through it, so it is computed where the model computes; else with respect to
+  x itself, through the transfer, so no part of it is lost.
+- What cannot be decided is an error of the run, not of planning: `setup`
+  plans a graph before a trainer places it.
+- A new value of a state goes back to the device of its StateNode, whose
+  placement says where the value lies.
+- A compiled region computes on one device and ends at transfers. In a
+  training step, data and points on another device are copied ahead of the
+  step on the host, so the step itself stays on one device. A whole
+  compiled step over several devices is an error in JAX, as XLA compiles for
+  one device (`OptimBackend.steps_over_devices`).
+- When nodes are placed elsewhere, only the plan is made anew
+  (`moving.placings`); the matching holds no devices and stays.

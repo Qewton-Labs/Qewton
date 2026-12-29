@@ -8,8 +8,7 @@ xfails. The rules R1–R7 are in [ARCHITECTURE.md](ARCHITECTURE.md), section 5; 
 concepts named under "Fix" are proposals (section 8 there).
 
 Fixed and removed from the tables: F2 (hyperparameters are set by identity instead of by
-name), F3, F4 (a validation goes through all
-validation data), F8, F10, F17, F23.
+name), F3, F4 (a validation goes through all validation data), F8, F10, F17, F18, F23.
 
 ---
 
@@ -38,7 +37,6 @@ validation data), F8, F10, F17, F23.
 
 | | What happens | Cause | Fix |
 |---|---|---|---|
-| **F18** | "Runs of the same step repeat one evaluation" (RU4, `Graph.run`) does not hold for data: step 0 asked for again gives another batch, a new graph starting at step 2 gets the batch of step 0. | The `DataLoader` keeps a position; only the last step is repeated. | Sources as functions of seed, phase and step. |
 | **F19** | Tracking is a flag of the process: a node computing in another thread is recorded in the graph being built and returns a `TrackingObject`. The frontend plans to train and edit in one process. | `nodes.py:342`, `graphs.py:2295`: class attributes. | A `ContextVar`, as for the backend in use. |
 | **F20** | Geometries hold float32 whatever they are given. The size h of a cell computed from them has a relative error of about 6e-8/h, too much for classical solvers on fine meshes. | `Float32` is written into the geometries 43 times. | A precision that is set once, with R18. |
 | **F21** | algorithms, constraints, data, graphs, optim and visualization import each other. | `optim/parameters`, `EvaluationPhase`, `graphs/pipelines` and `data/data_processing` lie in the wrong package. | Three moves; computed, not only estimated. |
@@ -68,4 +66,4 @@ Not looked at in depth: visualization, analyzers, TensorFlow, everything on a GP
 1. F1 and F5: small, and they give users wrong numbers.
 2. F6, F7, F12–F16 and F19 together, as they change where things belong.
 3. F11 before the GNN branch is merged. F9 at any time.
-4. F4, F18, F20, F21, F22 with the work they belong to (F20 with R18).
+4. F20, F21, F22 with the work they belong to (F20 with R18).

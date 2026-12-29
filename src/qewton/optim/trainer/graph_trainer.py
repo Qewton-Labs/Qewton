@@ -348,11 +348,10 @@ class GraphBasedTrainer(Trainer):
     def _prepared(self, placement):
         """The trainable parameters of all nodes, after setting up the graphs
         and placing them on `placement`; also collects the state nodes."""
-        device = placement.local_device
         # placed before setup, so what the setup makes (fitted data, drawn
         # parameters) is made on the device
         for node in self.all_nodes:
-            node.to(device)
+            node.to(placement)
         for graph in self.graphs:
             graph.setup()
         for graph in self.graphs:

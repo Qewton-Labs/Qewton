@@ -127,7 +127,13 @@ class ProductSampler(PointSampler[TensorType]):
         self.sampler_a.unset_mesh_mode()
         self.sampler_b.unset_mesh_mode()
 
-    def _batch_of_all_ranks(self):
+    @property
+    def draws_its_part(self) -> bool:
+        """False: the points are the pairs of the factors, which are sampled
+        whole."""
+        return False
+
+    def samples(self, n: int):
         """The product points (and normals) of one batch over all ranks.
 
         In mesh mode, the vertices of both factor meshes are combined.
@@ -139,18 +145,19 @@ class ProductSampler(PointSampler[TensorType]):
                 self.sampler_a.forward(), None, self.sampler_b.forward(), None
             )
             return points
-        return super()._batch_of_all_ranks()
+        return super().samples(n)
 
-    def sample_points(self) -> tuple[TensorType, TensorType | None]:
-        """Sample both factors and combine every pair of points.
+    def sample_points(self, n: int) -> tuple[TensorType, TensorType | None]:
+        """Sample both factors and combine every pair of points: `n` pairs, as
+        many as the numbers of points of the factors give.
 
         Returns:
             tuple of TensorType: The points of shape
                 ``(*geometry_shape_a, *geometry_shape_b, dim_a + dim_b)`` and
                 the broadcast normals, or ``None``.
         """
-        points_a, normals_a = self.sampler_a.sample_points()
-        points_b, normals_b = self.sampler_b.sample_points()
+        points_a, normals_a = self.sampler_a.sample_points(self.sampler_a.batch_size)
+        points_b, normals_b = self.sampler_b.sample_points(self.sampler_b.batch_size)
         # The output's axes are those of the factors, so their geometries
         # hold the current points too, e.g. for plotting.
         self.sampler_a.sampled_geometry.set_current_discretization(points_a, None)

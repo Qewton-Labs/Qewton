@@ -224,6 +224,8 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
     (`jax.value_and_grad`) and returns the updated values. Options take
     torch's names (`betas`, `weight_decay`, `momentum`, `max_iter`, ...)."""
 
+    steps_over_devices = False  # XLA compiles a function for one device
+
     @staticmethod
     def adam(parameters: list, lr: float, **options: Any) -> JaxOptimizer:
         with on_device_of(parameters):  # its state where the steps run

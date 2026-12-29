@@ -31,10 +31,10 @@ from qewton.graphs.edges import Edge
 from qewton.graphs.node_set import NodeSet
 from qewton.backends.selection import backend_of
 from qewton.backends.base import Backend
-from qewton.backends.moving import moves, moving
+from qewton.backends.moving import moves, moving, placings
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
 from qewton.graphs.splits import Splits
-from qewton.backends.parallel import agreed, gathered
+from qewton.backends.parallel import agreed, check_ranks, gathered
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -120,6 +120,12 @@ class Graph(Serializable):
         # The number of moves between backends when the matching was made
         # (see `_follow_moves`).
         self._moves = moves()
+        # The steps before planning, the placements of their nodes when
+        # planned, and the number of nodes placed until then (see
+        # `_follow_placings`).
+        self._steps: list[Step] = []
+        self._placements: tuple = ()
+        self._placings = placings()
 
     # What a run leaves behind, rebuilt from the structure when needed.
     mode = Transient(EvaluationPhase.PREDICT)
@@ -133,11 +139,13 @@ class Graph(Serializable):
     _compiled = Transient(False)
     #: What the last run divided across the ranks (None on one rank).
     _run_splits = Transient(None)
-    # Where it runs (`to`): environment of a run.
-    _placement = Transient(None)
+    #: What a run in each phase divides across the ranks (`splits_in`).
     _splits = Transient(factory=dict)
     #: The moves to another backend it has followed (`_follow_moves`).
     _moves = Transient(factory=moves)
+    _steps = Transient(factory=list)
+    _placements = Transient(())
+    _placings = Transient(factory=placings)
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
@@ -237,6 +245,16 @@ class Graph(Serializable):
         self._plan, self._values, self._kept, self._compiled = None, {}, None, False
         self._rematch()
         self._moves = moves()
+
+    def _follow_placings(self) -> None:
+        """Plan the steps again if nodes of them were placed elsewhere since
+        (`Node.to`, counted by `placings`): the transfers between their
+        devices are part of the plan. The matching stays valid."""
+        if self._plan is None or self._placings == placings():
+            return
+        if self._placements != tuple(step.node.placement for step in self._steps):
+            self._plan_steps()
+        self._placings = placings()
 
     def _backends_held(self) -> set:
         """The concrete backends of the nodes of this graph, inside
@@ -1170,6 +1188,7 @@ class Graph(Serializable):
 
     def _ensure_plan(self) -> None:
         self._follow_moves()
+        self._follow_placings()
         if self._plan is None:
             self._make_plan()
 
@@ -1193,10 +1212,17 @@ class Graph(Serializable):
         self._splits = {}
         self._rebuild(refine=True)
         inner_runs: set = set()
-        steps = self._list_steps((), inner_runs)
+        self._steps = self._list_steps((), inner_runs)
         self._inner_runs = frozenset(inner_runs)
-        self._plan = plan_steps(steps, lambda place: self._matched_config(*place))
+        self._plan_steps()
         self._key_initial_values()
+
+    def _plan_steps(self) -> None:
+        """Plan the listed steps for the placements their nodes have."""
+        self._placings = placings()
+        self._placements = tuple(step.node.placement for step in self._steps)
+        self._splits = {}
+        self._plan = plan_steps(self._steps, lambda place: self._matched_config(*place))
 
     def _key_initial_values(self, draw: bool = False) -> None:
         """Give every node, inside GraphNodes too, the key of its initial
@@ -1265,7 +1291,8 @@ class Graph(Serializable):
             kept = frozenset(self.place_of(port) for port in keep)
         self._kept = None
         step = self._step_of(mode, step)
-        splits = self.splits_in(mode)
+        # given values, it runs as part of a node, on the rank's part of them
+        splits = self.splits_in(mode) if given is None else None
         self._values = plan.evaluate(
             {**self._values, **self._keys_of(plan, mode, step), **(given or {})}, mode,
             node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
@@ -1325,40 +1352,33 @@ class Graph(Serializable):
                 raise ValueError(
                     f"The graph holds nodes of {names}; give `from_backend` to say whose move."
                 )
-        device = None if placement is None else placement.local_device
-        with moving(self, device, backend) as move:
+        with moving(self, placement, backend) as move:
             if move is None:
                 return
+            placed_here = placement is not None and move.root is self
+            if placed_here:  # before anything moves
+                for step in self.plan.evaluations:
+                    if isinstance(step.node, DataNode):
+                        check_ranks(backend or step.node.backend, placement)
             for node in self.nodes:
                 if backend is not None and node.backend is Backend and isinstance(node, GraphNode):
-                    node.inner_graph.to(device, backend, from_backend)
-                    node.to(device, backend)  # its device; the inner graph moved already
+                    node.inner_graph.to(placement, backend, from_backend)
+                    node.to(placement, backend)  # its placement; the inner graph moved already
                 elif backend is None or from_backend is None or node.backend is from_backend:
-                    node.to(device, backend)
+                    node.to(placement, backend)
             if backend is not None:
                 self._plan, self._values, self._kept, self._compiled = None, {}, None, False
-            placed_here = move.root is self
-        if placement is None or not placed_here:
+        if not placed_here:
             return
         if placement.world > 1:  # the ranks draw from the keys of rank 0
-            for backend in {step.node.backend for step in self.plan.steps if isinstance(step.node, DataNode)}:
+            for backend in {step.node.backend for step in self.plan.evaluations if isinstance(step.node, DataNode)}:
                 self._seed = agreed(backend, self.run_seed(backend))
-        for step in self.plan.steps:
-            if isinstance(step.node, DataNode):
-                parallel = step.node.backend.parallel
-                if parallel.world() != placement.world:
-                    raise ValueError(
-                        f"The graph is placed over {placement.world} devices but runs on "
-                        f"{parallel.world()} ranks; run it on ranks (`run_on_ranks` or a launcher)."
-                    )
-                step.node.provide_part(parallel.rank() if placement.world > 1 else 0, placement.world)
-        self._placement = placement
         self._splits = {}
 
     def splits_in(self, mode: EvaluationPhase) -> Splits | None:
-        """What a run in `mode` divides across the ranks (see `to`); None on
-        one rank."""
-        if self._placement is None or self._placement.world == 1:
+        """What a run in `mode` divides across the ranks; None if no node is
+        placed over several (see :meth:`Node.placement`)."""
+        if not any(node.placement is not None and node.placement.world > 1 for node in self.nodes):
             return None
         if mode not in self._splits:
             self._splits[mode] = Splits.of(self, mode)

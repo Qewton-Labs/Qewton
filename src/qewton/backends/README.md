@@ -81,8 +81,8 @@ trainer.run()                                            # goes on where it stop
 `to(device=None, backend=None)` of nodes, graphs, geometries, data sets
 and meshes moves to a device, a backend or both; None keeps each. It
 changes the objects themselves: the data they hold becomes data of the
-backend, on the device. A node records its device (`Node.device`, not
-saved); a node without inputs computes on it. What moves is what the
+backend, on the device. A node records its placement (`Node.placement`, and
+its device in this process, `Node.device`; not saved); a node without inputs computes on it. What moves is what the
 classes mark with `BackendData` where they declare their attributes:
 
 ```python

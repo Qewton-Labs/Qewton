@@ -119,8 +119,8 @@ def test_std_normalization_device_transfer(backend, device):
     graph.connect(norm, inv)
     graph.setup()
 
-    norm.to(device=device)
-    inv.to(device=device)
+    norm.to(device)
+    inv.to(device)
     x = backend.build_tensor([[float(i + j * 0.1) for j in range(4)] for i in range(2)])
     x = backend.to(x, device=device)
 

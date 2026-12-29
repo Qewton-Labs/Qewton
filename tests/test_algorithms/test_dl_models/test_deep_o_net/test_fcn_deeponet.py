@@ -42,7 +42,7 @@ def connected(model, *values) -> Graph:
 def evaluated(model, device, *values):
     """The output of `model` for `values` on `device`, run in a graph."""
     graph = connected(model, *values)
-    model.to(device=device)
+    model.to(device)
     graph.run()
     return graph.value_of(model.output_ports[0])
 
@@ -171,7 +171,7 @@ def test_fcn_deeponet_setup_rebuilds_a_reset_model(backend, device):
     assert model.merge_node is not original_merge_node
     assert model.intermediate_neurons.current_value == 4
 
-    model.to(device=device)
+    model.to(device)
     graph.run()
     assert graph.value_of(model.output_ports[0]).shape == (4, 3, 3)
 

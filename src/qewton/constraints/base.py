@@ -128,14 +128,14 @@ class Constraint(Node):
         self.evaluated_in_mode = phases_of(new_mode)
 
     def upgrade(self, version: int) -> None:
-        """Files of version 4 and before hold one phase, whose value 3 stood
-        for all of them.
+        """A file may hold one phase, whose value 3 then stood for all of
+        them (up to version 4, and in some of version 5).
 
         Args:
             version: The format version of the file.
         """
         super().upgrade(version)
-        if version < 5:
-            phase = self.evaluated_in_mode
+        phase = self.evaluated_in_mode
+        if isinstance(phase, EvaluationPhase):
             self.evaluated_in_mode = ALWAYS if phase is EvaluationPhase.PREDICT else phases_of(phase)
 

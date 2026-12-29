@@ -78,7 +78,7 @@ class Splits:
 
         matching = graph._matching
         places = []
-        for step in graph.plan.steps:
+        for step in graph.plan.evaluations:
             key = (step.outputs[0][0] if step.outputs else (), step.node)
             if not matching.has_place(key):
                 raise ValueError(f"{_name(key)} is not set up; set up the graph before it runs placed.")

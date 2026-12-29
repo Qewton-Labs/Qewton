@@ -574,9 +574,9 @@ graphs, geometries, data sets and meshes runs one move (`moving` in
 `_moved_with` only for what a mark cannot say: a `ParameterNode` stays a
 parameter and is copied, a `DataLoader` moves its data sets only to the
 backend (the device is where its batches go) and drops what it prepared.
-A node records its device in the base class (`Node.device`); after the
-placement over processes (graphs RU9) a process holds one device, so the
-record is one device also in a data-parallel training. Only a move to
+A node records its placement in the base class (`Node.placement`, graphs
+DECISIONS "Devices"); a process holds one device, so the device derived from
+it is one also in a data-parallel training. Only a move to
 another backend counts for graphs (below): configurations do not depend on
 the device.
 

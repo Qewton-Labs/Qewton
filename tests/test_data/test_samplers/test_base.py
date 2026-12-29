@@ -24,12 +24,12 @@ class DummyPointSampler(PointSampler):
         super().__init__(geometry, n_points, backend=backend)
         self._points = points
 
-    def sample_points(self):
+    def sample_points(self, n):
         if self._points is None:
             points = self.backend.build_tensor([[0.25], [0.75]])
         else:
             points = self.backend.build_tensor(self._points)
-        points = self.backend.to(points, device=self._device)
+        points = self.backend.to(points, device=self.device)
         return points, None
 
 
@@ -91,7 +91,7 @@ def test_grid_sampler_moves_its_own_cache_even_when_populated_before_to():
     - PointSampler.to() used to only move the cache when created_cache was
     True, so a GridSampler run once (e.g. via DataNode.visualize()) before
     .to(device) kept silently serving points on the old device forever
-    after, even though the sampler's own _device said otherwise."""
+    after, even though the sampler's own device said otherwise."""
     from qewton.backends.torch.base import TorchBackend
 
     interval = Interval(T, 0, 1, backend=TorchBackend)
