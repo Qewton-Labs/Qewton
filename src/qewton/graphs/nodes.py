@@ -861,7 +861,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
     def fix_node_state(self) -> None:
         """Set the state to FIXED, so the node is neither trained nor
-        recreated.
+        recreated. A node that learns from the data it sees in training
+        (batch normalization) keeps what it learned and uses it.
 
         An uninitialized node is not fixed; a UserWarning is issued
         instead.

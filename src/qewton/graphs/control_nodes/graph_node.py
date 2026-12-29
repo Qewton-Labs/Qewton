@@ -380,8 +380,8 @@ class GraphNode(Node[TensorType]):
     def fix_node_state(self) -> None:
         """Fix every node of the inner graph as well (see
         :meth:`Node.fix_node_state`), so that none of its parameters is
-        trained. Values that runs change (a StateNode, e.g. the running
-        statistics of a batch normalization) still change."""
+        trained and a batch normalization inside keeps its running
+        statistics."""
         super().fix_node_state()
         if self.state == NodeState.FIXED:
             for node in self._graph.nodes:

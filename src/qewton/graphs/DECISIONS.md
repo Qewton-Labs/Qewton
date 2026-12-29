@@ -131,7 +131,7 @@ its inner nodes (`TRACEABLE`, `REPLAYABLE`: every inner node; `STATEFUL`,
 `properties` holds in every mode: what a node allows, it allows in every
 mode; what it does, it may do in some mode. `properties_in(mode)` gives
 them in one mode (`properties` unless overridden); a node behaving by its
-mode (batch normalization) overrides it, a GraphNode takes it from its
+mode (batch normalization, unless fixed) overrides it, a GraphNode takes it from its
 inner nodes in that mode. Whoever knows the mode of a run reads
 `properties_in`, whoever does not (building the plan, `Vectorized`) reads
 `properties`, the case of every mode. One register with a mode keeps a
@@ -184,6 +184,16 @@ of its last place; replays and failed runs change nothing. Training binds
 the states like the parameters and passes them from one evaluation to the
 next. Saving format 3: older files keep running statistics in
 ParameterNodes; `BatchNorm.upgrade` moves them.
+
+A node that updates a state from the data it sees in training stops when it
+is fixed (`fix_node_state`): a fixed batch normalization normalizes with its
+running statistics in every phase and gives no new ones, as a frozen layer in
+Keras. The phase stays the one of the run; the node reads both, its state and
+the phase, in `forward` and in `properties_in`, so a fixed one no longer
+mixes the batch and runs divided over ranks. In PyTorch,
+`requires_grad=False` leaves the statistics following the data; here that is
+fixing only the nodes of the weight and bias. A graph plans again when a node
+of it was fixed, since a compiled function holds how the node computed.
 
 ### GraphNodes that run as one step (RU6)
 

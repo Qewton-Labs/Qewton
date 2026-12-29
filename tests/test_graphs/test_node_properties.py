@@ -97,6 +97,13 @@ def test_batch_norm_mixes_its_batch_and_changes_its_state_in_training_only(mode)
     assert _graph_node_with(FunctionalBatchNorm(dim=1)).properties_in(mode) == expected
 
 
+def test_a_fixed_batch_norm_does_neither():
+    node = FunctionalBatchNorm(dim=1)
+    container = _graph_node_with(node)
+    node.fix_node_state()
+    assert node.properties_in(TRAIN) == container.properties_in(TRAIN) == DEFAULT_PROPERTIES
+
+
 def _graph_node_with(*nodes) -> GraphNode:
     graph = Graph()
     for node in nodes:

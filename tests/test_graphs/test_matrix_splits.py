@@ -95,8 +95,11 @@ def _centered_points():
     return graph
 
 
-def _batch_norm():
+def _batch_norm(fixed=False):
     norm = BatchNorm(num_features=2, dim=2)
+    if fixed:
+        norm.setup()
+        norm.fix_node_state()
     return _supervised(norm, (2, 4))
 
 
@@ -115,6 +118,7 @@ GRAPHS: dict[str, Callable[[], Graph]] = {
     "pinn-std": lambda: _pinn(Std()),
     "points-mixed": _centered_points,
     "batch-norm": _batch_norm,
+    "batch-norm-fixed": lambda: _batch_norm(fixed=True),
 }
 
 MODES = (EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION)
@@ -131,6 +135,7 @@ EXPECTED: dict[tuple, Any] = {
     ("points-mixed", None): "mixes the elements along its GeometryAxes",
     ("batch-norm", EvaluationPhase.TRAIN): "mixes the samples of its batch",
     ("batch-norm", EvaluationPhase.VALIDATION): ["Mean"],
+    ("batch-norm-fixed", None): ["Mean"],
 }
 
 

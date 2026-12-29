@@ -127,6 +127,8 @@ class Graph(Serializable):
         self._steps: list[Step] = []
         self._placements: tuple = ()
         self._placings = placings()
+        # Which of their nodes were fixed then (see `_follow_fixing`).
+        self._fixed: tuple = ()
 
     # What a run leaves behind, rebuilt from the structure when needed.
     mode = Transient(EvaluationPhase.PREDICT)
@@ -147,6 +149,7 @@ class Graph(Serializable):
     _steps = Transient(factory=list)
     _placements = Transient(())
     _placings = Transient(factory=placings)
+    _fixed = Transient(())
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
@@ -256,6 +259,16 @@ class Graph(Serializable):
         if self._placements != tuple(step.node.placement for step in self._steps):
             self._plan_steps()
         self._placings = placings()
+
+    def _follow_fixing(self) -> None:
+        """Plan the steps again if nodes of them were fixed since
+        (:meth:`Node.fix_node_state`): a fixed node may compute in another
+        way (batch normalization), which compiled functions do not see."""
+        if self._plan is not None and self._fixed != self._fixed_now():
+            self._plan_steps()
+
+    def _fixed_now(self) -> tuple[bool, ...]:
+        return tuple(step.node.state is NodeState.FIXED for step in self._steps)
 
     def _backends_held(self) -> set:
         """The concrete backends of the nodes of this graph, inside
@@ -1214,6 +1227,7 @@ class Graph(Serializable):
     def _ensure_plan(self) -> None:
         self._follow_moves()
         self._follow_placings()
+        self._follow_fixing()
         if self._plan is None:
             self._make_plan()
 
@@ -1259,6 +1273,7 @@ class Graph(Serializable):
         """Plan the listed steps for the placements their nodes have."""
         self._placings = placings()
         self._placements = tuple(step.node.placement for step in self._steps)
+        self._fixed = self._fixed_now()
         self._splits = {}
         outside = {
             edge.to_port: self._source((), edge.from_port) for edge in self.edges_to_outside + self.skip_connections

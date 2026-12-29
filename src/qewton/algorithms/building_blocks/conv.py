@@ -996,6 +996,10 @@ class Interpolate(Node[TensorType]):
 class FunctionalBatchNorm(Node[TensorType]):
     """A node implementing a batch normalization operation for 1D data.
 
+    In training it normalizes with the statistics of the batch and updates
+    the running statistics; in the other phases, and always once it is fixed
+    (:meth:`fix_node_state`), it normalizes with the running statistics.
+
     Args:
         dim (Literal[1, 2, 3]): The dimension of the input data.
         momentum (float, optional): The momentum used to update the running bias.
@@ -1011,7 +1015,8 @@ class FunctionalBatchNorm(Node[TensorType]):
     #: 1 and 2, the new values of the StateNodes at `running_mean` and
     #: `running_var`); replayable, since they are explicit inputs.
     #: `MIXES_BATCH`: in training it normalizes with the statistics of the
-    #: batch. In other modes it normalizes each sample with the running
+    #: batch. In other modes, and in every mode once it is fixed
+    #: (`fix_node_state`), it normalizes each sample with the running
     #: statistics and has neither (:meth:`properties_in`).
     properties = frozenset(
         {NodeProperty.TRACEABLE, NodeProperty.REPLAYABLE, NodeProperty.STATEFUL, NodeProperty.MIXES_BATCH}
@@ -1049,7 +1054,7 @@ class FunctionalBatchNorm(Node[TensorType]):
         return (nn.batch_norm1d, nn.batch_norm2d, nn.batch_norm3d)[self.dim - 1]
 
     def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
-        if mode == EvaluationPhase.TRAIN:
+        if mode == EvaluationPhase.TRAIN and self.state != NodeState.FIXED:
             return self.properties
         return self.properties - {NodeProperty.STATEFUL, NodeProperty.MIXES_BATCH}
 
@@ -1088,7 +1093,7 @@ class FunctionalBatchNorm(Node[TensorType]):
             running_var=running_var,
             weight=weight,
             bias=bias,
-            training=self.training,
+            training=self.training and self.state != NodeState.FIXED,
             momentum=self.momentum,
             eps=self.eps,
         )
@@ -1096,6 +1101,10 @@ class FunctionalBatchNorm(Node[TensorType]):
 
 class BatchNorm(GraphNode, Generic[TensorType]):
     """A node implementing a batch normalization operation for 1D data.
+
+    Fixed (:meth:`fix_node_state`), it normalizes with its running
+    statistics in training too and keeps them. To keep only the weight and
+    bias, fix their nodes (`weight_node`, `bias_node`).
 
     Args:
         num_features (int | HyperParameter): The number of features in the input data.
