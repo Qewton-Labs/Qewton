@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from backend_registry import DL_BACKENDS
 
-from qewton.backends.optim import Compilation, RunInputs
+from qewton.backends.optim import Compilation, Losses, RunInputs
 from qewton.config import dtypes as qd
 
 #: name -> (optimizer, options, learning rate)
@@ -53,7 +53,7 @@ def _losses_of(backend):
         _, real, complex_ = values
         loss = math.sum((real - 1.0) ** 2 + 0.1 * real**4)
         loss = loss + math.sum(math.abs(complex_ - 0.5) ** 2)
-        return {"loss": loss}, states
+        return Losses(loss, {"loss": loss}), states
 
     return losses_of
 

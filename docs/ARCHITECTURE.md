@@ -111,9 +111,9 @@ Agreed, not built. What the structure has to allow: [USE_CASES](USE_CASES.md).
   the plan decided. A frontend shows the same objects as the library.
 - State between evaluations belongs to drivers (runner, trainer, tuner),
   never to nodes.
-- Transfers between devices exist in the plan of a graph; between backends,
-  in the trainer's report and in training with parameters on several devices
-  they are planned ([plan](../src/qewton/graphs/PLAN.md)).
+- Transfers between devices and, where an edge allows it, between backends
+  exist (`Graph.transfers`); training with parameters on several devices is
+  planned ([plan](../src/qewton/graphs/PLAN.md)).
 
 ## 8. Open
 

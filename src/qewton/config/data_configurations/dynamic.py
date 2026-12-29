@@ -48,7 +48,7 @@ class DynamicDataConfiguration(DataConfiguration):
         super().__init__(*axes, dtype=dtype, element_dtype=element_dtype)
         self.matching = matching
 
-    def merge(self, other: DataConfiguration) -> None:
+    def merge(self, other: DataConfiguration, convert: bool = False) -> None:
         """Make this configuration and `other` describe the same data in the
         matching (see :meth:`Matching.merge_configurations`): corresponding
         axes and dims become one group, ellipses are bound to what they stand
@@ -57,11 +57,13 @@ class DynamicDataConfiguration(DataConfiguration):
         Args:
             other: The configuration to merge with, of the matching or a
                 declaration.
+            convert: Whether the data is converted between the two: each
+                keeps its dtype.
 
         Raises:
             DataConfigMismatchError: If the configurations contradict.
         """
-        self.matching.merge_configurations(self, other)
+        self.matching.merge_configurations(self, other, convert)
 
     def resolve(self) -> DynamicDataConfiguration:
         """This configuration as known so far: merged objects replaced by

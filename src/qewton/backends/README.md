@@ -102,8 +102,8 @@ raises, naming it; a class with data a mark cannot reach extends
 `_moved_with`. `memory_consumption` counts the marked tensors, each once.
 A node moved alone to another backend no longer
 matches neighbors of the old backend: the graph raises a
-`DataConfigMismatchError` at its next run, unless a conversion node sits in
-between. A graph holding nodes of several backends moves only those of
+`DataConfigMismatchError` at its next run, unless the edges between them
+convert (`connect(..., convert=True)`). A graph holding nodes of several backends moves only those of
 `from_backend`.
 
 An optimizer computes with the backend of its parameters. A second
@@ -118,9 +118,9 @@ Differential operators (`gradient`, `laplacian`, `hessian`, ...) take
 `differentiation`, a `DifferentiationMode` (`REVERSE`, `FORWARD`,
 `REVERSE_OVER_REVERSE`, `FORWARD_OVER_REVERSE`) or `AUTO`, the faster mode
 of the backend for the sizes at hand. Computations in NumPy (SciPy, FEM
-packages) run in graphs of every backend, inside compiled steps too, as a
-`NumPyNode`; with a `vjp` rule they can be differentiated through
-(`CustomDerivative` for rules in backend operations).
+packages) are nodes of the NumPy backend in graphs of every backend, see the
+graphs README; a node gives a derivative rule of its own by `vjp`
+(`CustomDerivative`), in NumPy or in backend operations.
 
 ## Compiled training
 

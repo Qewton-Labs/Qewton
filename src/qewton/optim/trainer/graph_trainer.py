@@ -1,5 +1,6 @@
 """Trainer that trains models defined as graphs."""
 
+import logging
 import warnings
 from collections.abc import Mapping
 from typing import Any
@@ -21,6 +22,9 @@ from qewton.constraints.base import Constraint
 from qewton.backends.parallel import run_on_ranks
 from qewton.config.devices import DataParallel, Device, cpu
 from qewton.data.dataloaders.base import DataNode
+
+
+logger = logging.getLogger(__name__)
 
 
 def _trained_on_rank(trainer: "GraphBasedTrainer", show_progress: bool):
@@ -325,6 +329,8 @@ class GraphBasedTrainer(Trainer):
         Sets up all graphs, places them (moves all nodes to the training
         device) and registers the trainable parameters of all nodes. Placed
         over several ranks, every rank starts from the parameters of rank 0.
+        Values the training step copies between devices are logged once, as
+        they cost time in every step.
 
         Raises:
             ValueError: If no node has trainable parameters.
@@ -343,6 +349,9 @@ class GraphBasedTrainer(Trainer):
             device=self.device.local_device,
             compile=self.compile,
         )
+        transfers = self.training_step.transfers
+        if transfers and self.training_step.backend.parallel.rank() == 0:
+            logger.warning("Every training step copies values between devices or backends: %s.", "; ".join(map(str, transfers)))
 
         return super().on_training_start()
 

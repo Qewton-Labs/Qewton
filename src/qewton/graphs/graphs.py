@@ -29,10 +29,11 @@ from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
 from qewton.graphs.node_set import NodeSet
-from qewton.backends.selection import backend_of
+from qewton.backends.selection import backend_of, registered_backends
 from qewton.backends.base import Backend
 from qewton.backends.moving import moves, moving, placings
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
+from qewton.graphs.transfers import Transfer
 from qewton.graphs.splits import Splits
 from qewton.backends.parallel import agreed, check_ranks, gathered
 
@@ -483,12 +484,22 @@ class Graph(Serializable):
     def _merge_edge(self, path: tuple, edge: Edge) -> None:
         """Merge the configurations of both ends of `edge` at `path`."""
         try:
-            self._config(path, edge.from_port).merge(self._config(path, edge.to_port))
+            self._config(path, edge.from_port).merge(self._config(path, edge.to_port), edge.convert)
         except DataConfigMismatchError as error:
             raise DataConfigMismatchError(
                 f"Connection of {edge.from_port.node.name} to "
-                f"{edge.to_port.node.name} failed: {error}"
+                f"{edge.to_port.node.name} failed: {error}{self._conversion_hint(path, edge)}"
             ) from error
+
+    def _conversion_hint(self, path: tuple, edge: Edge) -> str:
+        """How to connect the ends of `edge` if they are of two backends."""
+        dtypes = {self._config(path, port).dtype for port in (edge.from_port, edge.to_port)}
+        if edge.convert or len(dtypes & {backend.default_dtype for backend in registered_backends()}) < 2:
+            return ""
+        return (
+            " They compute in two backends: move one of them (`Node.to`), or let the value be converted in "
+            "every run with `connect(..., convert=True)` or `Graph.tracker(convert=True)`."
+        )
 
     def _relate(self, path: tuple, node: Node, refine: bool) -> bool:
         """Merge the outputs of `node` at `path` with what its `relate`
@@ -607,7 +618,7 @@ class Graph(Serializable):
 
     @classmethod
     def from_function(
-        cls, func: Callable
+        cls, func: Callable, convert: bool = False
     ) -> tuple[Graph, list[list[InputPort] | InputPort], list[OutputPort | int]]:
         """Build a graph by tracking the execution of `func`.
 
@@ -618,6 +629,8 @@ class Graph(Serializable):
         Args:
             func: The function to track. Its parameters become the graph
                 inputs, its returned tracking objects the graph outputs.
+            convert: Whether the connections may lead between nodes of
+                different backends (see :meth:`connect`).
 
         Returns:
             tuple: A tuple ``(graph, input_ports, output_ports)`` of
@@ -637,7 +650,7 @@ class Graph(Serializable):
         not_used_inputs = []
         input_ports = []
         if len(sig.parameters) > 0:
-            with graph.tracker(n_tracking_vars=len(sig.parameters)) as tracking_vars:
+            with graph.tracker(n_tracking_vars=len(sig.parameters), convert=convert) as tracking_vars:
                 if isinstance(tracking_vars, TrackingObject):
                     tracking_vars = (tracking_vars,)
                 out = func(*tracking_vars)  # type: ignore
@@ -647,7 +660,7 @@ class Graph(Serializable):
                         not_used_inputs.append(i)
                 input_ports = [var.to_ports for var in tracking_vars]  # type: ignore
         else:
-            with graph.tracker():
+            with graph.tracker(convert=convert):
                 out = func()
             tracking_vars = ()
         tracking_vars_idcs = {
@@ -763,6 +776,7 @@ class Graph(Serializable):
         self,
         from_: Node | OutputPort,
         to_: Node | InputPort,
+        convert: bool = False,
     ) -> None:
         """Connect two nodes or ports within the graph.
 
@@ -774,6 +788,12 @@ class Graph(Serializable):
         Args:
             from_: The source node or output port.
             to_: The destination node or input port.
+            convert: Whether the two may compute in different backends, e.g.
+                a solver in NumPy after a model in torch. Every run then
+                converts the value, copying it between the host and a GPU
+                where needed (listed in :attr:`transfers`). False (default)
+                makes two backends an error, so no conversion happens
+                unnoticed.
 
         Raises:
             ValueError: If the numbers of ports do not match or an input port
@@ -820,7 +840,7 @@ class Graph(Serializable):
 
             # Configurations are merged
             for from_port, to_port in zip(from_ports, to_ports):
-                edge = Edge(from_port, to_port)
+                edge = Edge(from_port, to_port, convert=convert)
                 self._merge_edge((), edge)
                 self.incoming_edges[to_node].append(edge)
                 self.outgoing_edges[from_node].append(edge)
@@ -893,6 +913,7 @@ class Graph(Serializable):
                     edge.from_port,
                     edge.to_port,
                     connects_to_outside=edge.connects_to_outside,
+                    convert=edge.convert,
                 )
                 edge_mapping[edge] = new_edge
             return edge_mapping[edge]
@@ -1054,7 +1075,7 @@ class Graph(Serializable):
             )
         return ports[0]
 
-    def connect_from_outside_of_graph(self, from_port: Port, to_port: InputPort):
+    def connect_from_outside_of_graph(self, from_port: Port, to_port: InputPort, convert: bool = False):
         """Connect a port outside of this graph to an input port inside it.
 
         The node of `to_port` is added to this graph. The created edge
@@ -1065,6 +1086,8 @@ class Graph(Serializable):
         Args:
             from_port: The port outside of this graph that provides the data.
             to_port: The input port that receives the data.
+            convert: Whether the two may be of different backends (see
+                :meth:`connect`).
 
         Raises:
             ValueError: If `to_port` is already connected.
@@ -1078,13 +1101,13 @@ class Graph(Serializable):
         with self._unchanged_on_mismatch():
             self.add_node(to_node, check_warning=False)
 
-            edge = Edge(from_port, to_port, connects_to_outside=True)
+            edge = Edge(from_port, to_port, connects_to_outside=True, convert=convert)
             self._merge_edge((), edge)
             self.edges_from_outside.append(edge)
             self.incoming_edges[to_node].append(edge)
             self._relate_waiting()
 
-    def connect_to_outside_of_graph(self, from_port: OutputPort, to_port: Port):
+    def connect_to_outside_of_graph(self, from_port: OutputPort, to_port: Port, convert: bool = False):
         """Connect an output port inside this graph to a port outside of it.
 
         The node of `from_port` is added to this graph; `to_port` carries the
@@ -1094,6 +1117,8 @@ class Graph(Serializable):
             from_port: The output port inside this graph that provides the
                 data.
             to_port: The port outside of this graph that receives the data.
+            convert: Whether the two may be of different backends (see
+                :meth:`connect`).
 
         Raises:
             DataConfigMismatchError: If the data configurations of the ports
@@ -1104,7 +1129,7 @@ class Graph(Serializable):
         from_node = from_port.node
         with self._unchanged_on_mismatch():
             self.add_node(from_node, check_warning=False)
-            edge = Edge(from_port, to_port, connects_to_outside=True)
+            edge = Edge(from_port, to_port, connects_to_outside=True, convert=convert)
             self._merge_edge((), edge)
             self.edges_to_outside.append(edge)
             self.outgoing_edges[from_node].append(edge)
@@ -1199,6 +1224,19 @@ class Graph(Serializable):
         self._ensure_plan()
         return self._plan
 
+    @property
+    def transfers(self) -> tuple[Transfer, ...]:
+        """The values a run copies between nodes placed on different devices,
+        in order. Each names the port of the value, the input ports that read
+        the copy (`readers`) and both devices; how long it takes is seen in a
+        profiler (`Component.TRANSFER`)::
+
+            print(*graph.transfers, sep="\\n")  # points/points → model/x: cpu → cuda:0
+
+        A gradient through a transfer takes the way back, which is not listed.
+        """
+        return self.plan.transfers
+
     def _make_plan(self) -> None:
         """Match all configurations from the declarations and list the
         evaluation steps.
@@ -1222,7 +1260,10 @@ class Graph(Serializable):
         self._placings = placings()
         self._placements = tuple(step.node.placement for step in self._steps)
         self._splits = {}
-        self._plan = plan_steps(self._steps, lambda place: self._matched_config(*place))
+        outside = {
+            edge.to_port: self._source((), edge.from_port) for edge in self.edges_to_outside + self.skip_connections
+        }
+        self._plan = plan_steps(self._steps, lambda place: self._matched_config(*place), outside)
 
     def _key_initial_values(self, draw: bool = False) -> None:
         """Give every node, inside GraphNodes too, the key of its initial
@@ -1406,7 +1447,7 @@ class Graph(Serializable):
         """
         self._ensure_plan()
         self._execute(mode, step=step, given={((), port): value for port, value in inputs.items()})
-        return [self._values.get(self._source((), port)) for port in outputs]
+        return [self._values.get(self._plan.outside.get(port, self._source((), port))) for port in outputs]
 
     # endregion
 
@@ -2222,7 +2263,7 @@ class Graph(Serializable):
         return params_collection
 
     @contextmanager
-    def tracker(self, n_tracking_vars=1):
+    def tracker(self, n_tracking_vars=1, convert: bool = False):
         """Context manager that builds this graph from node calls.
 
         While active, calling a node with :class:`TrackingObject` arguments
@@ -2234,6 +2275,9 @@ class Graph(Serializable):
         Args:
             n_tracking_vars (int, optional): The number of tracking objects to
                 yield. Default is 1.
+            convert (bool, optional): Whether the connections made may lead
+                between nodes of different backends (see :meth:`connect`).
+                Default is False.
 
         Yields:
             TrackingObject or list[TrackingObject] or None: A single tracking
@@ -2249,7 +2293,8 @@ class Graph(Serializable):
                  graph for tracking or clear the current graph before starting tracking."
             )
         prev_tracked_graph = TrackingObject.current_graph_tracked
-        TrackingObject.current_graph_tracked = self
+        prev_converting = TrackingObject.converting
+        TrackingObject.current_graph_tracked, TrackingObject.converting = self, convert
 
         if prev_tracked_graph is None:
             Node.set_tracking(True)
@@ -2261,7 +2306,7 @@ class Graph(Serializable):
             else:
                 yield
         finally:
-            TrackingObject.current_graph_tracked = prev_tracked_graph
+            TrackingObject.current_graph_tracked, TrackingObject.converting = prev_tracked_graph, prev_converting
             if TrackingObject.current_graph_tracked is None:
                 Node.set_tracking(False)
 
@@ -2308,6 +2353,8 @@ class TrackingObject:
     Attributes:
         current_graph_tracked (Graph or None): Class attribute: the graph
             currently being tracked, None outside of :meth:`Graph.tracker`.
+        converting (bool): Class attribute: whether its connections may lead
+            between backends (`convert` of :meth:`Graph.tracker`).
         last_output_port (OutputPort or None): The output port that produces
             this value.
         to_ports (list[InputPort]): For a graph input, the input ports it was
@@ -2315,6 +2362,7 @@ class TrackingObject:
     """
 
     current_graph_tracked: Graph | None = None
+    converting: bool = False
 
     def __init__(self, last_output_port: OutputPort | None = None):
         self.last_output_port: OutputPort | None = last_output_port

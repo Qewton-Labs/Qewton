@@ -82,7 +82,7 @@ def test_ranks_on_gpus_communicate_values_on_the_gpu_and_on_the_host(backend):
     for rank, (on_gpu, on_host, gpu_result) in enumerate(results):
         _check(on_gpu, _expected(rank, 2))
         _check(on_host, _expected(rank, 2))
-        assert gpu_result == "CUDA(index=0)"
+        assert gpu_result == "cuda:0"
 
 
 def test_numpy_runs_in_one_process_only():

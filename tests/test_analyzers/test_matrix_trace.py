@@ -20,7 +20,8 @@ function is traced with `analyze`. Expected:
   GPU; there the data (in host memory) is copied host→device, by a
   worker thread of its own where the backend copies in one (`WORKER`);
 - a function call is a unit with its kernels on a GPU; NumPy has host
-  scopes only; a torch kernel launched through the CUDA driver (a Triton
+  scopes only; the copies of a `numpy_call` to the host and back are
+  transfers; a torch kernel launched through the CUDA driver (a Triton
   kernel of `torch.compile`) is in its unit too;
 - the trace starts after the skipped units; a run too short reports
   nothing;
@@ -192,6 +193,32 @@ def check_function(backend, device) -> None:
         return
     assert not kernels.empty and set(kernels.unit) == set(range(UNITS))
     assert 0 < trace.device_busy() <= 1
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
+def test_trace_shows_the_copies_of_a_numpy_call(backend):
+    in_own_process(check_numpy_call, backend)
+
+
+#: The copies always attributed to the scope of the transfer: JAX launches
+#: those to the GPU in a thread of its own, also after the scope ended.
+COPIES_IN_SCOPE = {
+    "TorchBackend": {Copy.DEVICE_TO_HOST.value, Copy.HOST_TO_DEVICE.value},
+    "JaxBackend": {Copy.DEVICE_TO_HOST.value},
+    "TensorflowBackend": {Copy.DEVICE_TO_HOST.value, Copy.HOST_TO_DEVICE.value},
+}
+
+
+def check_numpy_call(backend) -> None:
+    x = backend.build_tensor(np.ones((256, 256)), qd.Float32, cuda(0))
+    # a new value in every unit: JAX and TensorFlow keep the array of one read before
+    f = lambda: backend.numpy_call(lambda a: (np.sin(a),), (x + x,), (((256, 256), qd.Float32),))[0]  # noqa: E731
+    rows = analyze(f, [Trace(units=UNITS)], units=4).table(Trace)
+    copies = rows[rows.on_device & (rows.component == "transfer")]
+    assert COPIES_IN_SCOPE[backend.__name__] <= set(copies["copy"])
+    assert set(copies.unit) == set(range(UNITS))
 
 
 @pytest.mark.slow

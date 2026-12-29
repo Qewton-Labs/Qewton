@@ -5,9 +5,11 @@ are recorded and change nothing."""
 import numpy as np
 import pytest
 from backend_registry import DL_BACKENDS
+from host_nodes import NoRule
 
 from qewton.algorithms import FCN
 from qewton.backends import use_backend
+from qewton.backends.numpy.base import NumPyBackend
 from qewton.config import BatchAxes, DataConfiguration, FeatureAxes
 from qewton.config.variables import Variable
 from qewton.constraints import MSEConstraint, PINNConstraint
@@ -59,7 +61,8 @@ def _objective(graph, loader, network, **kwargs) -> MSEConstraint:
 def _trained(backend, optimizer, compile, metric: str | None, weight: float = 1.0, **kwargs):
     """A trainer after 4 steps on an objective, and the parameter values.
     With a `metric` that would pull the network to 3, of a large weight: in
-    the graph of the objective (``"shared"``), in one of its own
+    the graph of the objective (``"shared"``), there after a node in NumPy
+    without a derivative (``"host node"``), in a graph of its own
     (``"own"``) or none."""
     loader, network, graph = _loader(backend), _network(backend), Graph()
     graphs = [graph]
@@ -71,7 +74,10 @@ def _trained(backend, optimizer, compile, metric: str | None, weight: float = 1.
             graphs.append(graph)
             graph.connect(loader.output_ports[0], model.input_ports[0])
         constraint = PINNConstraint(lambda u: u - 3.0, name="metric", weight=100.0)
-        graph.connect(model.output_ports[0], constraint.input_ports[0])
+        if metric == "host node":
+            model = NoRule(NumPyBackend)
+            graph.connect(network.output_ports[0], model.input_ports[0], convert=True)
+        graph.connect(model.output_ports[0], constraint.input_ports[0], convert=True)
     trainer = GraphBasedTrainer(
         OptimizationPhase(optimizer(), 0.05, 4, optimizer_args=OPTIONS[optimizer]), graphs, [objective],
         compile=compile, log_interval=1, validation_interval=1, **kwargs,
@@ -81,14 +87,15 @@ def _trained(backend, optimizer, compile, metric: str | None, weight: float = 1.
     return trainer, [np.array(to_numpy(v)) for v in network.trainable_parameters.values()]
 
 
-@pytest.mark.parametrize("metric", ["shared", "own"])
+@pytest.mark.parametrize("metric", ["shared", "own", "host node"])
 @pytest.mark.parametrize("compile", list(Compilation), ids=lambda compile: compile.name)
 @pytest.mark.parametrize("optimizer", OPTIONS)
 @pytest.mark.parametrize("backend", DL_BACKENDS, ids=lambda backend: backend.__name__)
 def test_a_constraint_that_is_no_objective_changes_nothing(backend, optimizer, compile, metric):
     with use_backend(backend):
         trainer, parameters = _trained(backend, optimizer, compile, metric)
-        alone, expected = _trained(backend, optimizer, compile, None)
+        # a node in NumPy may keep the step from being compiled as a whole
+        alone, expected = _trained(backend, optimizer, trainer.training_step.compilation, None)
     for value, other in zip(parameters, expected, strict=True):
         np.testing.assert_allclose(value, other, rtol=1e-5, atol=1e-6)
     history, history_alone = trainer.train_state.history, alone.train_state.history

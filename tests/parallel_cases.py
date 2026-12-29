@@ -50,6 +50,20 @@ def _graphs(backend):
         model = qewton.FCN(in_neurons=X, hidden_neurons=8, out_neurons=U, n_hidden_layers=1)
         return supervised(model, loader(32, ([FeatureAxes(X)], [2]), ([FeatureAxes(U)], [1])))
 
+    def numpy_data():
+        # two nodes computing in NumPy between two models
+        from host_nodes import Cubic, Square
+
+        from qewton.backends.numpy.base import NumPyBackend
+        from qewton.graphs.control_nodes.graph_node import FromFunctionNode
+
+        H = qewton.Variable("h", 2)
+        first = qewton.FCN(in_neurons=X, hidden_neurons=8, out_neurons=H, n_hidden_layers=1, name="first")
+        last = qewton.FCN(in_neurons=H, hidden_neurons=8, out_neurons=U, n_hidden_layers=1, name="last")
+        cubic, square = Cubic(NumPyBackend), Square(NumPyBackend)
+        model = FromFunctionNode(lambda x: last(square(cubic(first(x)))), name="model", convert=True)
+        return supervised(model, loader(32, ([FeatureAxes(X)], [2]), ([FeatureAxes(U)], [1])))
+
     def cnn_data():
         axes = lambda: [FeatureAxes(shape=(2,)), GeometryAxes(shape=(4, 4))]  # noqa: E731
         model = qewton.CNN(in_channels=2, hidden_channels=4, out_channels=2, n_hidden_layers=1, kernel_size=(3, 3))
@@ -76,6 +90,7 @@ def _graphs(backend):
 
     return {
         "fcn-data": fcn_data,
+        "numpy-data": numpy_data,
         "cnn-data": cnn_data,
         "fno-data": fno_data,
         "pinn": pinn,
@@ -132,7 +147,7 @@ def whole_values(backend, devices: list) -> dict:
 
 
 #: The graphs every rank runs.
-NAMES = ("fcn-data", "cnn-data", "fno-data", "pinn")
+NAMES = ("fcn-data", "numpy-data", "cnn-data", "fno-data", "pinn")
 
 
 def all_losses(backend, devices: list) -> dict:

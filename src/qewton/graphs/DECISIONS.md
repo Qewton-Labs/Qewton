@@ -20,8 +20,8 @@ it by the node's backend when it matches (`Node.get_dtype`). No port
 stores `torch.Tensor` because its node computes with torch, so a node
 moved to another backend (`Node.to`) declares the new one without
 touching its ports. A port declaring a library's class explicitly keeps
-it: that is how a conversion node fixes one side, and how a part moved
-alone fails to match its neighbors.
+it, and a part moved alone fails to match its neighbors unless the edges
+between them convert.
 
 ### Removing matches again from the declarations (SU1)
 
@@ -342,5 +342,49 @@ paid in every step.
   step on the host, so the step itself stays on one device. A whole
   compiled step over several devices is an error in JAX, as XLA compiles for
   one device (`OptimBackend.steps_over_devices`).
+- A transfer names both ends, the port of the value and the ports that read the
+  copy, so it can be drawn at its edges. Sizes and times are not computed
+  for the list; a profiler measures them.
+- The trainer logs the transfers of its step as a warning, since Python
+  shows no lower level by default and a copy in every step should not go
+  unnoticed.
 - When nodes are placed elsewhere, only the plan is made anew
   (`moving.placings`); the matching holds no devices and stays.
+
+### A change of backend is a transfer the edge allows
+
+Where the backends of the two ends differ, the same `Transfer` converts the value,
+in one step with a copy between devices. It is not automatic as a change of
+device is: the dtype is part of what is matched, so a graph moved only in part
+stays an error, and a conversion (a synchronization with the host for NumPy)
+is a cost to choose. So the edge says it (`Edge.convert`). A node that converts
+would be a second mechanism for the same thing.
+
+No gradient passes between two deep learning backends: rarely sensible, and
+not worth the machinery. A training that needs one is refused before it
+starts (`Plan.undifferentiable`).
+
+### Nodes in NumPy are called from the backend around them
+
+A node of the NumPy backend is a node like any other; all that is special is
+in the plan. It is on the CPU whatever the placement of the graph.
+
+- **One function per group.** Consecutive such steps are put together
+  (`HostSteps`) and run as one function of the deep learning backend their inputs
+  come from, with one derivative rule: the rules of the nodes in reverse
+  (`HostProgram`). Values between them stay arrays, also in the backward pass.
+  A step that reads nothing of a deep learning backend, draws random numbers
+  or updates states runs on its own, and no gradient passes it.
+- **Inside compiled functions** where the backend declares that it compiles
+  calls of the host (`compiles_host_calls`: JAX, TensorFlow), so a training
+  step stays one program; elsewhere the compiled region ends there. The plan
+  names no backend.
+- **One name for the rule**, `vjp`, a method or a node. Backends cannot
+  differentiate NumPy code, so a method gives first derivatives; a node has a
+  rule itself. Both are called alike, with single values, since a port describes
+  one value.
+- **The last runs are kept** (`HostProgram.KEPT_RUNS`), so the backward pass
+  does not solve again what the forward pass did; inputs are compared by
+  value, as a backend may call from another thread or repeat a call.
+- Sizes of a run (a smaller last batch) come from its inputs, not from the
+  matching.

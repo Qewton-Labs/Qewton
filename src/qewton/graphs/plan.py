@@ -10,14 +10,17 @@ import dataclasses
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from qewton.backends.base import ComputingBackend
+from qewton.backends.base import Backend, ComputingBackend, DeepLearningBackend
 from qewton.backends.grad import DifferentiatedFunction, DifferentiationMode
+from qewton.backends.moving import converted
 from qewton.backends.profile import Component, Scope
+from qewton.backends.selection import backend_of
 from qewton.config import dtypes as qd
 from qewton.graphs.node_properties import NodeProperty
-from qewton.config.devices import DataParallel, Device
+from qewton.config.devices import DataParallel, Device, cpu
 from qewton.graphs.nodes import InputPort, Node, Port
-from qewton.graphs.transfers import Placements, Transfer
+from qewton.graphs.host_steps import HostSteps
+from qewton.graphs.transfers import CalledFrom, Placements, Transfer, Transferred, port_place
 from qewton.optim.base import EvaluationPhase
 
 if TYPE_CHECKING:
@@ -52,6 +55,9 @@ class Step:
             inputs if it was never placed; None if neither is known.
         problem: Why the step cannot run with the placements of the nodes
             (raised by a run); else None.
+        called_from: For a step on the host (e.g. in NumPy) that depends on
+            values of a deep learning backend, what it is called from; else
+            None.
     """
 
     node: Node
@@ -63,6 +69,7 @@ class Step:
     inputs: Place | None = field(default=None, kw_only=True)
     placement: Device | DataParallel | None = field(default=None, kw_only=True)
     problem: str | None = field(default=None, kw_only=True)
+    called_from: CalledFrom | None = field(default=None, kw_only=True)
     #: The scope the step runs in: its node's component (a plain forward
     #: step that of its owner, e.g. a step inside a constraint is
     #: constraint work), labeled by the node inside its owner
@@ -82,6 +89,11 @@ class Step:
     def properties(self) -> frozenset[NodeProperty]:
         """What its node declares about itself."""
         return self.node.properties
+
+    @property
+    def backend(self) -> type[Backend]:
+        """The backend its node computes with."""
+        return self.node.backend
 
     def scoped(self) -> contextlib.AbstractContextManager:
         """The context the step runs in: its `scope` in its backend's
@@ -142,7 +154,8 @@ class Region:
     else one by one.
 
     Attributes:
-        steps: The steps in order.
+        steps: The steps in order, those on the host that run together as
+            one (:class:`~qewton.graphs.host_steps.HostSteps`).
         compiled: Whether the steps run as one compiled function.
         backend: The backend that compiles them (None if not compiled).
         reads: The places the steps read that are computed before the
@@ -156,12 +169,18 @@ class Region:
             training.
     """
 
-    steps: tuple[Step | Transfer, ...]
+    steps: tuple[Step | Transfer | HostSteps, ...]
     compiled: bool
     backend: type | None
     reads: tuple[Place, ...]
     writes: tuple[Place, ...]
     differentiated: bool
+
+    @property
+    def device(self) -> Device | None:
+        """The device its steps compute on; None if not known."""
+        placement = next((step.placement for step in self.steps if step.placement is not None), None)
+        return None if placement is None else placement.local_device
 
 
 class Plan:
@@ -180,23 +199,37 @@ class Plan:
     its communication runs eagerly, so no compiled region communicates.
     Where nodes compute on different devices, transfers copy the values
     between them, also between the compiled regions, each of one device.
+    Steps on the host (nodes of the NumPy backend) between steps of a deep
+    learning backend run as functions of that backend (`runs`), inside its
+    compiled regions if it compiles calls of the host.
 
     Args:
         steps: The steps in the order they are run.
         tracked: Places whose values are prepared for differentiation, with
             the backend that prepares them.
+        outside: For each port outside the graph, the place whose value it
+            gets.
     """
 
-    def __init__(self, steps: Iterable[Step | Transfer], tracked: Mapping[Place, type] | None = None) -> None:
+    def __init__(
+        self,
+        steps: Iterable[Step | Transfer],
+        tracked: Mapping[Place, type] | None = None,
+        outside: Mapping[Port, Place] | None = None,
+    ) -> None:
+        self.outside: dict[Port, Place] = dict(outside or {})
         self.steps: tuple[Step | Transfer, ...] = tuple(steps)
-        #: The steps that copy a value to another device.
+        #: The steps that copy a value to another device or backend.
         self.transfers: tuple[Transfer, ...] = tuple(s for s in self.steps if isinstance(s, Transfer))
         #: The steps that evaluate a node: all others.
         self.evaluations: tuple[Step, ...] = tuple(s for s in self.steps if not isinstance(s, Transfer))
         self.tracked: dict[Place, type] = dict(tracked or {})
+        #: What an evaluation runs, in order: the steps, those on the host
+        #: called from a deep learning backend put together.
+        self.runs: tuple[Step | Transfer | HostSteps, ...] = _with_host_steps(self.steps)
         #: The steps grouped into regions, in order: maximal runs of
         #: `TRACEABLE` steps (compiled) and the other steps between them.
-        self.regions: list[Region] = _regions_of(self.steps)
+        self.regions: list[Region] = _regions_of(self.runs)
         #: The backends of the random steps, which read a key of the run, in
         #: order of their names (the order their keys are made in).
         self.random_backends: tuple[type, ...] = tuple(sorted(
@@ -232,14 +265,20 @@ class Plan:
             chosen = {step for step in self.evaluations if step.owner in key}
             needed = {place for step in chosen for place in _places_read(step)}
             needed.update(place for step in chosen for place, _ in step.states)
-            chosen.update(step for step in self.transfers if step.outputs[0] in needed)
+            for step in reversed(self.transfers):  # a copy may be made from a copy
+                if step.outputs[0] in needed:
+                    chosen.add(step)
+                    needed.update(step.sources)
             self._parts[key] = Plan((step for step in self.steps if step in chosen), self.tracked)
         return self._parts[key]
 
     @property
     def spans_devices(self) -> bool:
-        """Whether its steps compute on more than one device."""
-        return bool(self.transfers) or len({s.placement for s in self.steps if s.placement is not None}) > 1
+        """Whether its steps compute on more than one device, those on the
+        host called from a backend counting as its own."""
+        placements = {run.placement for run in self.runs if run.placement is not None}
+        copies = (run for run in self.runs if isinstance(run, Transfer))
+        return len(placements) > 1 or any(copy.origin != copy.placement for copy in copies)
 
     def check_placements(self) -> None:
         """Raise if a step cannot run with the placements of the nodes.
@@ -254,6 +293,36 @@ class Plan:
         for step in self.steps:
             if step.problem is not None:
                 raise ValueError(step.problem)
+
+    def undifferentiable(self) -> str | None:
+        """Why no derivative passes through its steps, e.g. the steps between
+        two values (:meth:`between`); None if one does."""
+        for step in self.steps:
+            if isinstance(step, Transfer):
+                called = self._maker(step.sources[0])
+                origin = step.origin_backend if called is None else called.backend
+                if step.converts and origin is not step.backend and not step.backend.on_host:
+                    return (
+                        f"{step} leads from {origin.__name__} to {step.backend.__name__}, and gradients do not "
+                        "pass between deep learning backends. Move the nodes to one backend (`Graph.to`)."
+                    )
+            elif step.node.backend.on_host:
+                name, backend = step.node.name, step.node.backend.__name__
+                if step.called_from is None:
+                    return (
+                        f"{name} computes in {backend} from values of several backends, draws random numbers or "
+                        "updates states; gradients do not pass through it."
+                    )
+                if getattr(step.node, "vjp", None) is None:
+                    return (
+                        f"{name} computes in {backend} and has no derivative; give it a rule, `vjp` "
+                        "(see CustomDerivative)."
+                    )
+        return None
+
+    def _maker(self, place: Place) -> CalledFrom | None:
+        """What the step that makes the value at `place` is called from."""
+        return next((s.called_from for s in self.evaluations if place in s.outputs), None)
 
     def between(self, x: Place, u: Place) -> Plan:
         """The steps that depend on the value at `x` and that the value at
@@ -302,27 +371,32 @@ class Plan:
                 path = step.outputs[0][0] if step.outputs else ()
                 function.append(dataclasses.replace(step, inputs=(path, NodeInputs(step.node))))
             elif _sourceless(step) or (
-                NodeProperty.TRACEABLE not in step.properties
+                (NodeProperty.TRACEABLE not in step.properties or nodes[step].backend.on_host)
                 and not isinstance(step, DerivativeStep)
                 and all(source in on_host or isinstance(source[1], InputPort) for source in step.sources)
             ):
                 host.append(step)
                 on_host.update(step.outputs)
             else:
-                function.append(step)
+                function.append(_reading_arrays(step, on_host))
         return Plan(host), Plan(function, self.tracked)
 
     def untraceable(self) -> Node | None:
         """The first node that keeps the plan from running as one compiled
         function: a step that is not `TRACEABLE` (and does not run from its
-        step inputs), or one of a second computing backend; None if there is
-        none."""
+        step inputs), or one of a second computing backend, unless it is on
+        the host and called from the first, which compiles such calls; None if
+        there is none."""
         backends = set()
         for step in self.evaluations:
             if NodeProperty.TRACEABLE not in step.node.properties and step.inputs is None:
                 return step.node
-            if issubclass(step.node.backend, ComputingBackend):
-                backends.add(step.node.backend)
+            called = step.called_from
+            if called is not None and not called.backend.compiles_host_calls:
+                return step.node
+            backend = step.node.backend if called is None else called.backend
+            if issubclass(backend, ComputingBackend):
+                backends.add(backend)
                 if len(backends) > 1:
                     return step.node
         return None
@@ -330,7 +404,7 @@ class Plan:
     def reads_from_outside(self) -> tuple[Place, ...]:
         """The places the steps read that none of them computes, in order
         of first reading (inputs of a function of the plan)."""
-        return _read_from_outside(self.steps)
+        return _read_from_outside(self.runs)
 
     def evaluate(
         self,
@@ -386,10 +460,13 @@ class Plan:
         if on_node_done is not None or not compiled:
             last_step = {step.owner: step for step in self.evaluations}
             finished = {step: owner for owner, step in last_step.items()}
-            for step in self.steps:
-                self._run(step, values, mode, replaying=False)
-                if on_node_done is not None and step in finished:
-                    on_node_done(finished[step], values)
+            for run in self.runs:
+                self._run(run, values, mode, replaying=False)
+                if on_node_done is None:
+                    continue
+                for step in run.steps if isinstance(run, HostSteps) else (run,):
+                    if step in finished:
+                        on_node_done(finished[step], values)
             return values
         kept = None if keep is None else self._kept(keep)
         regions, read_after = self._layout()
@@ -400,11 +477,19 @@ class Plan:
                 continue
             returned = region.writes if kept is None else self._returned(region, after, kept)
             function = self._compiled_function(region, mode, returned)
-            outputs = function([value_at(values, place) for place in region.reads])
+            outputs = function([self._input_of(region, place, values) for place in region.reads])
             for place in region.writes:
                 values.pop(place, None)  # no value of an earlier run stays
-            values.update(zip(returned, outputs))
+            arrays = _arrays_of(region)
+            for place, value in zip(returned, outputs):
+                values[place] = region.backend.to_numpy(region.backend.constant(value)) if place in arrays else value
         return values
+
+    @staticmethod
+    def _input_of(region: Region, place: Place, values: Mapping[Place, Any]) -> Any:
+        """The value at `place` as an input of the compiled `region`: an
+        array of the host as a value of its backend."""
+        return in_backend(value_at(values, place), region.backend, region.device)
 
     def unkept(self, keep: Iterable[Place]) -> frozenset[Place]:
         """The places a compiled evaluation with `keep` returns no value for:
@@ -424,7 +509,7 @@ class Plan:
         ranks apart) and for each the places the regions after it read."""
         apart = frozenset(step for step in self.evaluations if self._combination(step) is not None)
         if apart not in self._layouts:
-            regions = _regions_of(self.steps, apart)
+            regions = _regions_of(self.runs, apart)
             self._layouts[apart] = (regions, _read_after(regions))
         return self._layouts[apart]
 
@@ -460,7 +545,7 @@ class Plan:
             def run(inputs: list) -> list:
                 local = dict(zip(region.reads, inputs))
                 for step in region.steps:
-                    self._run(step, local, mode, replaying=False)
+                    self._run(step, local, mode, replaying=False, arrays_asked=returned)
                 return [local[place] for place in returned]
 
             self._compiled[key] = region.backend.compile(run, region.differentiated)
@@ -470,22 +555,27 @@ class Plan:
         """Run the steps again on `values` (changed in place) as a function of
         them: nothing is prepared for differentiation, and derivatives on the
         way differentiate their own functions."""
-        for step in self.steps:
-            self._run(step, values, mode, replaying=True)
+        for run in self.runs:
+            self._run(run, values, mode, replaying=True)
         return values
 
-    def _run(self, step: Step | Transfer, values: dict[Place, Any], mode: EvaluationPhase, replaying: bool) -> None:
-        if isinstance(step, Transfer):
-            with step.scoped():
-                copy = step.copied(value_at(values, step.sources[0]))
-            self._store(step.outputs[0], copy, values, replaying)
+    def _run(
+        self, step: Step | Transfer | HostSteps, values: dict[Place, Any], mode: EvaluationPhase, replaying: bool,
+        arrays_asked: Iterable[Place] = (),
+    ) -> None:
+        """Run `step` on `values` and add its results. In a function being
+        compiled, results of steps on the host are added only where they are
+        read or among `arrays_asked`, as values of the backend."""
+        if isinstance(step, (Transfer, HostSteps)):
+            self._run_without_node(step, values, mode, replaying, arrays_asked)
             return
         step.node.set_mode(mode)
         with step.scoped():
             if isinstance(step, DerivativeStep):
                 result = _differentiate(step, values, mode, replaying)
             else:
-                divided = self._splits is not None and step.outputs and (step.outputs[0][0], step.node) in self._splits.sources
+                splits = self._splits
+                divided = splits is not None and step.outputs and (step.outputs[0][0], step.node) in splits.sources
                 result = _call(step, values, divided)
         outputs = (result,) if len(step.outputs) == 1 else (result if step.outputs else ())
         combining = self._combination(step)
@@ -495,6 +585,24 @@ class Plan:
             outputs = tuple(combining.combination.combine(value, backend, count) for value in outputs)
         for place, value in zip(step.outputs, outputs):
             self._store(place, value, values, replaying)
+
+    def _run_without_node(
+        self, step: Transfer | HostSteps, values: dict[Place, Any], mode: EvaluationPhase, replaying: bool,
+        arrays_asked: Iterable[Place],
+    ) -> None:
+        """:meth:`_run` for what is not the evaluation of one node."""
+        if isinstance(step, Transfer):
+            with step.scoped():
+                copy = step.copied(value_at(values, step.sources[0]))
+            self._store(step.outputs[0], copy, values, replaying)
+            return
+        with step.scoped():
+            asked = [place for place in arrays_asked if place in step.outputs and place not in step.in_backend]
+            made = step.run([value_at(values, place) for place in step.sources], mode, asked)
+        for place in step.outputs:
+            values.pop(place, None)  # no value of an earlier run stays
+            if place in made:
+                self._store(place, made[place], values, replaying)
 
     def _store(self, place: Place, value: Any, values: dict[Place, Any], replaying: bool) -> None:
         """Put `value` at `place` of `values`, prepared for differentiation
@@ -546,20 +654,21 @@ def _differentiate(step: DerivativeStep, values: dict[Place, Any], mode: Evaluat
     u = None if replaying else value_at(values, step.u)
     function = DifferentiatedFunction(u_of)
     result = node.differentiate(function, u, value_at(values, step.x), *others, differentiation=step.differentiation)
-    if not replaying and function.u is not None and step.u != step.x and node.backend.grad.replays(step.differentiation):
+    computed_again = function.u is not None and step.u != step.x and node.backend.grad.replays(step.differentiation)
+    if not replaying and computed_again:
         # the steps before computed u too: later steps read this one, so a
         # compiled step needs only one of them (a single path to differentiate)
         values[step.u] = function.u
     return result
 
 
-def _regions_of(steps: tuple[Step, ...], apart: frozenset[Step] = frozenset()) -> list[Region]:
+def _regions_of(steps: tuple[Step | Transfer | HostSteps, ...], apart: frozenset[Step] = frozenset()) -> list[Region]:
     """The regions of `steps`. Steps without inputs (e.g. of parameters)
     come first and are never compiled: their values change between runs
     without any input changing, so they are inputs of compiled regions,
     not constants of them. For the same reason the steps of GraphNodes
     running as one step with such nodes inside are not compiled. A
-    compiled region computes on one device. The steps `apart` run
+    compiled region computes on one device in one backend. The steps `apart` run
     uncompiled, each in a region of its own."""
     compilable = lambda step: _compilable(step) and step not in apart  # noqa: E731
     sourceless = [step for step in steps if _sourceless(step)]
@@ -570,20 +679,119 @@ def _regions_of(steps: tuple[Step, ...], apart: frozenset[Step] = frozenset()) -
         if (
             groups and step not in apart and groups[-1][0] not in apart
             and compilable(groups[-1][0]) == compilable(step)
-            and not (compilable(step) and _on_different_devices(groups[-1], step))
+            and not (compilable(step) and _computes_elsewhere(groups[-1], step))
         ):
             groups[-1].append(step)
         else:
             groups.append([step])
-    differentiated = _differentiated_steps(steps)
+    differentiated = _differentiated_steps(
+        tuple(s for run in steps for s in (run.steps + run.transfers if isinstance(run, HostSteps) else (run,)))
+    )
     return [_region(tuple(group), differentiated, compilable) for group in groups]
 
 
-def _on_different_devices(group: list[Step], step: Step) -> bool:
-    """Whether `step` is known to compute on another device than `group`."""
-    if step.placement is None:
-        return False
-    return any(other.placement not in (None, step.placement) for other in group)
+def _computes_elsewhere(group: list, step: Step | HostSteps) -> bool:
+    """Whether `step` is known to compute on another device than `group`,
+    or in another backend."""
+    if any(None not in (step.placement, other.placement) and step.placement != other.placement for other in group):
+        return True
+    backends = {s.backend for s in (*group, step) if issubclass(s.backend, ComputingBackend)}
+    return len(backends) > 1
+
+
+def _with_host_steps(steps: tuple[Step | Transfer, ...]) -> tuple[Step | Transfer | HostSteps, ...]:
+    """`steps` with those on the host called from a deep learning backend
+    put together (:class:`~qewton.graphs.host_steps.HostSteps`). A step joins
+    the ones before it, also if others come between that it does not depend
+    on, so that values between them stay arrays."""
+    if not any(step.called_from is not None for step in steps):
+        return steps
+    runs: list[Any] = []  # steps, and lists of the steps put together
+    made: dict[Place, int] = {}  # a place -> which of `runs` makes its value
+    maker: dict[Place, CalledFrom] = {}  # a result on the host -> what its step is called from
+    group: int | None = None  # the last list
+    given: dict[int, list[Transfer]] = {}  # transfers of results to the backend, by list
+    for step in steps:
+        called = step.called_from
+        if called is not None:
+            joins = group is not None and _same_caller(runs[group][0].called_from, called) and all(
+                made.get(array, -1) == group or made.get(place, -1) < group
+                for array, place in zip(step.sources, called.sources)
+            )
+            if not joins:
+                group = len(runs)
+                runs.append([])
+                given[group] = []
+            runs[group].append(step)
+            for place in step.outputs:
+                made[place] = made[called.in_backend(place)] = group
+                maker[place] = called
+            continue
+        origin = maker.get(step.sources[0]) if isinstance(step, Transfer) else None
+        if origin is not None and step.outputs[0] == origin.in_backend(step.sources[0]):
+            given[made[step.sources[0]]].append(step)
+            continue
+        made.update({place: len(runs) for place in step.outputs})
+        runs.append(step)
+    lists = {i: run for i, run in enumerate(runs) if isinstance(run, list)}
+    sources = {
+        i: tuple(dict.fromkeys(
+            place for step in run for array, place in zip(step.sources, step.called_from.sources)
+            if made.get(array) != i
+        ))
+        for i, run in lists.items()
+    }
+    read = {place for places in sources.values() for place in places}
+    read.update(place for run in runs if not isinstance(run, list) for place in _places_read(run))
+    found: list[Step | Transfer | HostSteps] = []
+    for i, run in enumerate(runs):
+        if i not in lists:
+            to_host = isinstance(run, Transfer) and run.backend.on_host
+            if not to_host or run.outputs[0] in read:  # else the function of the steps makes the copy
+                found.append(run)
+            continue
+        transfers = tuple(given[i])
+        results = {step.called_from.in_backend(place): place for step in run for place in step.outputs}
+        wanted = {transfer.outputs[0] for transfer in transfers} | read
+        first = run[0].called_from
+        found.append(HostSteps(
+            tuple(run), transfers, first.backend, first.placement, sources[i],
+            {place: array for place, array in results.items() if place in wanted},
+        ))
+    return tuple(found)
+
+
+def _same_caller(first: CalledFrom, second: CalledFrom) -> bool:
+    return first.backend is second.backend and first.placement == second.placement
+
+
+def _reading_arrays(step: Step | Transfer, on_host: set[Place]) -> Step | Transfer:
+    """`step` reading the results of steps `on_host` as arrays, where it
+    would read them in its backend: they come from outside its function."""
+    if step.called_from is None:
+        return step
+    called = step.called_from
+    sources = tuple(
+        array if array in on_host and place not in on_host else place
+        for array, place in zip(step.sources, called.sources)
+    )
+    return dataclasses.replace(step, called_from=dataclasses.replace(called, sources=sources))
+
+
+def _arrays_of(region: Region) -> set[Place]:
+    """The results of steps on the host in `region`, held as arrays."""
+    return {
+        place for run in region.steps if isinstance(run, HostSteps) for step in run.steps for place in step.outputs
+    }
+
+
+def in_backend(value: Any, backend: type[DeepLearningBackend], device: Device | None) -> Any:
+    """`value`, an array of the host as a tensor of `backend` on `device`;
+    anything else as it is."""
+    made_by = backend_of(value)
+    if made_by is None or made_by is backend or not made_by.on_host:
+        return value
+    return converted(value, backend, device or cpu)
 
 
 def _read_after(regions: list[Region]) -> list[frozenset[Place]]:
@@ -596,11 +804,17 @@ def _read_after(regions: list[Region]) -> list[frozenset[Place]]:
     return read_after[::-1]
 
 
-def _sourceless(step: Step | Transfer) -> bool:
+def _sourceless(step: Step | Transfer | HostSteps) -> bool:
     return not step.sources and not isinstance(step, DerivativeStep)
 
 
-def _compilable(step: Step | Transfer) -> bool:
+def _compilable(step: Step | Transfer | HostSteps) -> bool:
+    if isinstance(step, HostSteps):
+        return NodeProperty.TRACEABLE in step.properties and all(map(_compilable, step.steps))
+    if isinstance(step, DerivativeStep) and any(
+        isinstance(run, HostSteps) and not _compilable(run) for run in step.path.runs
+    ):
+        return False  # it evaluates its path again
     return (
         NodeProperty.TRACEABLE in step.properties
         and not _sourceless(step)
@@ -646,11 +860,13 @@ def _differentiated_steps(steps: tuple[Step, ...]) -> set[Step]:
     return found
 
 
-def _region(steps: tuple[Step, ...], differentiated: set[Step], compilable: Callable[[Step], bool]) -> Region:
+def _region(
+    steps: tuple[Step | Transfer | HostSteps, ...], differentiated: set[Step], compilable: Callable[[Step], bool]
+) -> Region:
     # compiled: traceable steps with inputs, of one backend
     compiled = compilable(steps[0])
     if compiled:
-        backends = {step.node.backend for step in steps if issubclass(step.node.backend, ComputingBackend)}
+        backends = {step.backend for step in steps if issubclass(step.backend, ComputingBackend)}
         compiled = len(backends) == 1
     return Region(
         steps,
@@ -658,18 +874,20 @@ def _region(steps: tuple[Step, ...], differentiated: set[Step], compilable: Call
         next(iter(backends)) if compiled else None,
         _read_from_outside(steps),
         tuple(place for step in steps for place in step.outputs),
-        differentiated=any(step in differentiated for step in steps),
+        differentiated=any(
+            step in differentiated for run in steps for step in (run.steps if isinstance(run, HostSteps) else (run,))
+        ),
     )
 
 
-def _read_from_outside(steps: tuple[Step, ...]) -> tuple[Place, ...]:
+def _read_from_outside(steps: tuple[Step | Transfer | HostSteps, ...]) -> tuple[Place, ...]:
     """The places `steps` read that none of them computes, in order of
     first reading."""
     written = {place for step in steps for place in step.outputs}
     return tuple({place: None for step in steps for place in _places_read(step) if place not in written})
 
 
-def _places_read(step: Step) -> list[Place]:
+def _places_read(step: Step | Transfer | HostSteps) -> list[Place]:
     """The places `step` reads, and for a derivative those its path reads
     when it is evaluated again."""
     places = list(step.sources)
@@ -679,20 +897,26 @@ def _places_read(step: Step) -> list[Place]:
         places.append(run_key_place(step.node.backend))
     if isinstance(step, DerivativeStep):
         places += [step.x, step.u]
-        for path_step in step.path.steps:
+        for path_step in step.path.runs:
             places += _places_read(path_step)
     return places
 
 
 def value_at(values: Mapping[Place, Any], place: Place) -> Any:
-    """The value of `place`; an unconnected input gives its default."""
+    """The value of `place`; an unconnected input gives its default. A
+    result of the host not given to the backend by this run is read as the
+    array it is, a constant (e.g. in a run of a part of the graph)."""
     if place in values:
         return values[place]
     port = place[1]
+    if isinstance(port, Transferred):
+        return values.get(port_place(place))
     return port.default if isinstance(port, InputPort) else None
 
 
-def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan:
+def plan_steps(
+    steps: Iterable[Step], config_of: Callable[[Place], Any], outside: Mapping[Port, Place] | None = None
+) -> Plan:
     """The plan of `steps`: each step of a differential operator becomes a
     `DerivativeStep` with its path and mode, and the values it
     differentiates with respect to, like the inputs of nodes that
@@ -705,6 +929,8 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
     Args:
         steps: The steps in order.
         config_of: The matched data configuration of a place (or None).
+        outside: The place each port outside the graph gets its value from;
+            it is given in the backend of the node of the port.
 
     Raises:
         ValueError: If a derivative's u does not depend on its x; if its mode
@@ -715,7 +941,7 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
     from qewton.algorithms.building_blocks.derivatives import DifferentialOperator
 
     planned: list[Step | Transfer] = []
-    placements = Placements()
+    placements = Placements(config_of)
     tracked: dict[Place, type] = {}
     latest: dict[Place, Place] = {}  # place of a StateNode -> its latest value
     names: dict[str, int] = {}  # place name of a random node -> how often it occurred
@@ -724,7 +950,16 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
         step = _with_random_number(step, names)
         node = step.node
         if isinstance(node, DifferentialOperator):
-            step = _derivative_step(step, Plan(planned), config_of)
+            converting, u = placements.read_in(step.sources[node.input_ports.index(node.u_port)], node.backend)
+            planned += converting
+            step = _derivative_step(step, u, Plan(planned), config_of)
+            if placements.backend_of(step.x) not in (None, node.backend):
+                raise ValueError(
+                    f"{node.name} differentiates with respect to {step.x[1].name} of "
+                    f"{port_place(step.x)[1].node.name}, a value of "
+                    f"{placements.backend_of(step.x).__name__} that is read there, too. Make it a value of "
+                    f"{node.backend.__name__}, e.g. by moving its node."
+                )
             tracked[step.x] = node.backend
             # it computes where x lies, from the values at x and u themselves
             before, step, after = placements.placed(step, placements.of(step.x), (step.x, step.u))
@@ -737,7 +972,11 @@ def plan_steps(steps: Iterable[Step], config_of: Callable[[Place], Any]) -> Plan
             tracked.update({place: node.backend for place in step.sources})
             step = _checked_copies(step, declared, Plan(planned))
         planned += [step, *after]
-    return Plan(planned, tracked)
+    given = {}
+    for port, place in (outside or {}).items():
+        converting, given[port] = placements.given_to(port, latest.get(place, place))
+        planned += converting
+    return Plan(planned, tracked, given)
 
 
 def _checked_copies(step: Step, declared: tuple[Place, ...], earlier: Plan) -> Step:
@@ -752,7 +991,8 @@ def _checked_copies(step: Step, declared: tuple[Place, ...], earlier: Plan) -> S
             if u != copy and earlier.between(place, u).steps and _place_read(earlier, place, u)[0] != copy:
                 return dataclasses.replace(step, problem=(
                     f"{step.node.name} differentiates with respect to {place[1].name} of {place[1].node.name}, "
-                    f"which lies on another device and is read there, too. Place the nodes between them alike."
+                    "which lies on another device or in another backend and is read there, too. Place the nodes "
+                    "between them alike."
                 ))
     return step
 
@@ -807,20 +1047,25 @@ def _with_states(step: Step, latest: dict[Place, Place]) -> Step:
     return dataclasses.replace(step, sources=sources, states=tuple(states))
 
 
-def _derivative_step(step: Step, earlier: Plan, config_of: Callable[[Place], Any]) -> DerivativeStep:
+def _derivative_step(step: Step, u_read: Place, earlier: Plan, config_of: Callable[[Place], Any]) -> DerivativeStep:
+    """The step of a differential operator, reading the value it
+    differentiates at `u_read` (in its backend)."""
     node = step.node
     sources = dict(zip(node.input_ports, step.sources))
     x, u = sources[node.x_port], sources[node.u_port]
     _check_floating(node, config_of(x))
     x_components = _components(config_of(x))
-    declared, (x, path) = x, _place_read(earlier, x, u)
-    if not path.steps and u != x:
+    declared, (x, path) = x, _place_read(earlier, x, u_read)
+    if not path.steps and u_read != x:
         raise ValueError(
             f"{node.name} differentiates {u[1].name} of {u[1].node.name}, which does not depend "
             f"on {declared[1].name} of {declared[1].node.name}; connect the value computed from it."
         )
     mode = node.resolved_mode(x_components, _components(config_of(u)))
     mode = _reverse_if_needed(node, path, mode)
+    blocked = path.undifferentiable()
+    if blocked is not None:
+        raise ValueError(f"{node.name} differentiates {u[1].name} of {u[1].node.name}: {blocked}")
     if node.backend.grad.replays(mode):
         fixed = [s.node.name for s in path.evaluations if NodeProperty.REPLAYABLE not in s.properties]
         if fixed:
@@ -828,9 +1073,9 @@ def _derivative_step(step: Step, earlier: Plan, config_of: Callable[[Place], Any
                 f"{node.name} differentiates in {mode.name} mode, which evaluates the steps between "
                 f"x and u again, but {fixed} cannot run again; use a mode that does not, or another backend."
             )
-    read = tuple(x if place == declared else place for place in step.sources)
+    read = tuple({declared: x, u: u_read}.get(place, place) for place in step.sources)
     return DerivativeStep(step.node, read, step.outputs, step.owner,
-                          x=x, u=u, path=path, differentiation=mode)
+                          x=x, u=u_read, path=path, differentiation=mode)
 
 
 def _reverse_if_needed(node: Node, path: Plan, mode: DifferentiationMode) -> DifferentiationMode:

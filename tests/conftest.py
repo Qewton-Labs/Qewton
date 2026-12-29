@@ -53,5 +53,5 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason="slow: run with --slow"))
         params = getattr(getattr(item, "callspec", None), "params", {})
         backend, device = params.get("backend"), params.get("device")
-        if getattr(backend, "__name__", None) == "NumPyBackend" and "CUDA" in str(device):
+        if getattr(backend, "__name__", None) == "NumPyBackend" and "CUDA" in repr(device):
             item.add_marker(pytest.mark.skip(reason="NumPy has no CUDA device"))

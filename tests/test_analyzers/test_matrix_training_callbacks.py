@@ -101,7 +101,7 @@ def test_training_callbacks(backend, device, compile, optimizer, tmp_path):
         assert info["Peak memory [MiB]"] == pytest.approx(peaks.peak_bytes.max() / 2**20)
     if device == cpu:
         assert info["Peak memory [MiB]"] is None
-    assert memory.report.environment.device == str(device)
+    assert memory.report.environment.device == repr(device)
 
 
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)

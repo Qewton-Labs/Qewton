@@ -42,6 +42,12 @@ class Device(Serializable):
         """The device of the rank: the device itself."""
         return self
 
+    def __str__(self) -> str:
+        """The name of the device, as :func:`device_named` reads it."""
+        index = getattr(self, "index", None)
+        kind = type(self).__name__.lower()
+        return kind if index is None else f"{kind}:{index}"
+
     def save(self, serializer: Serializer) -> None:
         serializer.set_serialization_data(
             id(self),

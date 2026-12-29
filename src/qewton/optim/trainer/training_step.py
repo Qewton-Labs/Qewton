@@ -10,7 +10,8 @@ from typing import Any, Callable, Iterator
 
 from qewton.backends.optim import Compilation, Losses, RunInputs
 from qewton.config import dtypes as qd
-from qewton.graphs.plan import run_key_place
+from qewton.backends.base import Backend
+from qewton.graphs.plan import in_backend, run_key_place
 from qewton.optim.base import EvaluationPhase
 
 
@@ -86,6 +87,8 @@ class _GraphPart:
         self.graph, self.constraints, self.objectives, self.bound = graph, constraints, objectives, bound
         self.loss_places = [graph.place_of(c.loss_port) for c in constraints]
         self.host_values: dict = {}
+        #: Makes a value of the host one the function takes.
+        self.taken: Callable[[Any], Any] = lambda value: value
         self.layout: tuple = ()
         self._split()
 
@@ -127,7 +130,7 @@ class _GraphPart:
             for backend in self.key_backends:  # drawn here, not while a compiled step traces
                 self.graph.run_seed(backend)
             keys = [b.random.fold_data(iteration) for b in self.key_backends]
-        return fixed, [[self.host_values[place] for place in self.reads], varying], keys
+        return fixed, [[self.taken(self.host_values[place]) for place in self.reads], varying], keys
 
     def losses(self, fixed: list, varying: list, keys: list, weights: list,
                compiled_regions: bool) -> Losses:
@@ -185,7 +188,9 @@ class GraphTrainingStep(TrainingStep):
         ValueError: If the parameters lie on several devices; if the nodes
             cannot run with their placements
             (:meth:`~qewton.graphs.plan.Plan.check_placements`); if `STEP`
-            would compute on several devices and the backend compiles for one.
+            would compute on several devices and the backend compiles for one;
+            if an objective depends on a parameter through steps no gradient passes
+            (:meth:`~qewton.graphs.plan.Plan.undifferentiable`).
     """
 
     def __init__(self, graphs, constraints, objectives, parameters, state_nodes: list, backend, device,
@@ -209,6 +214,7 @@ class GraphTrainingStep(TrainingStep):
             )
         for part in self.parts:
             part.graph.plan.check_placements()
+            self._check_gradients(part)
             if (requested is Compilation.STEP and part.function.spans_devices
                     and not backend.optim.steps_over_devices):
                 raise ValueError(
@@ -223,11 +229,35 @@ class GraphTrainingStep(TrainingStep):
         if requested is Compilation.STEP and blocking is not None:
             warnings.warn(
                 f"The training step runs compiled by regions, not as a whole: {blocking.name} "
-                "cannot be traced or is of a second backend.",
+                f"cannot be traced, or computes in another backend that {backend.__name__} does not compile.",
                 RuntimeWarning,
                 stacklevel=2,
             )
         self._weights: dict[str, tuple[float, Any]] = {}
+        if self.compilation is Compilation.STEP:  # arrays of NumPy nodes become its inputs
+            for part in self.parts:
+                part.taken = lambda value: in_backend(value, backend, next(iter(devices), device))
+
+    def _check_gradients(self, part: _GraphPart) -> None:
+        """Raise if a loss of `part` is of another backend than the
+        parameters, or if no gradient passes from an objective to a parameter
+        it depends on (a loss only recorded needs none)."""
+        plan = part.graph.plan
+        nodes = {group.node for group in self.parameters}
+        for constraint, loss in zip(part.constraints, part.loss_places):
+            if constraint.backend not in (Backend, self.backend):
+                raise ValueError(
+                    f"The loss {constraint.name} is of {constraint.backend.__name__}, but the parameters are of "
+                    f"{self.backend.__name__}; compute it there."
+                )
+            if constraint not in part.objectives or len({s.node.backend for s in plan.evaluations} - {Backend}) < 2:
+                continue
+            for step in plan.evaluations:
+                blocked = None
+                if step.node in nodes and step.outputs:
+                    blocked = plan.between(step.outputs[0], loss).undifferentiable()
+                if blocked is not None:
+                    raise ValueError(f"The loss {constraint.name} cannot train {step.node.name}: {blocked}")
 
     def _weight(self, constraint, iteration: int) -> Any:
         """The weight of `constraint` at `iteration` as array, made anew only
@@ -240,6 +270,12 @@ class GraphTrainingStep(TrainingStep):
             cached = (value, self.backend.build_tensor(value, dtype=qd.Float32, device=constraint.device or self.device))
             self._weights[constraint.name] = cached
         return cached[1]
+
+    @property
+    def transfers(self) -> tuple:
+        """The values each step copies between devices
+        (:attr:`~qewton.graphs.graphs.Graph.transfers`)."""
+        return tuple(transfer for part in self.parts for transfer in part.graph.transfers)
 
     @property
     def layout(self) -> tuple:
