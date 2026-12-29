@@ -28,7 +28,8 @@ class JaxGradBackend(GradBackend[jax.Array]):
             return f(*inputs)
 
         def forward(*inputs):
-            outputs = f(*inputs)
+            # with the rule: a second derivative differentiates the outputs kept here
+            outputs = with_rule(*inputs)
             return outputs, (inputs, outputs)
 
         def backward(residuals, cotangents):

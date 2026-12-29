@@ -6,6 +6,8 @@ NumPy with a NumPy rule), `NumPySquare` (x² in NumPy whose rule calls the
 NumPyNode `NumPyDouble`, so it is differentiated twice), `NumPyNoRule`.
 
 - `rule-orders`: first and second derivatives through `Cube`;
+- `rule-in-nonlinear`: the same of the sine of `Cube` and of `NumPySquare`,
+  whose cotangent depends on the output of the node;
 - `numpy-first`, `numpy-second`: derivatives through `NumPySin` and,
   twice, through `NumPySquare`;
 - `numpy-no-rule`: a NumPyNode without rule runs and refuses derivatives;
@@ -116,6 +118,15 @@ def rule_orders(backend):
     first, second = _derivatives(backend, cube, _x(backend))
     _assert(backend, first, 3 * X**2)
     _assert(backend, second, 6 * X)
+
+
+def rule_in_nonlinear(backend):
+    with use_backend(backend):
+        nodes = {Cube(): (X**3, 3 * X**2, 6 * X), NumPySquare(): (X**2, 2 * X, np.full_like(X, 2.0))}
+    for node, (u, du, ddu) in nodes.items():
+        first, second = _derivatives(backend, lambda x, node=node: backend.math.sin(node(x)), _x(backend))
+        _assert(backend, first, np.cos(u) * du)
+        _assert(backend, second, np.cos(u) * ddu - np.sin(u) * du**2)
 
 
 def numpy_first(backend):
@@ -248,6 +259,7 @@ def _trains_as(build, own, reference, compile):
 
 CASES = {
     "rule-orders": rule_orders,
+    "rule-in-nonlinear": rule_in_nonlinear,
     "numpy-first": numpy_first,
     "numpy-second": numpy_second,
     "numpy-no-rule": numpy_no_rule,
