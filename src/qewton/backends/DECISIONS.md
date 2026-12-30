@@ -434,6 +434,12 @@ library, not held by Qewton.
   unpickles its function and arguments (they may hold values of the
   backend). `cloudpickle`, when installed (extra `parallel`), carries
   functions defined in a notebook. Data sets reach the ranks pickled.
+  The ranks open their ports seconds after the caller chose them, once their
+  library is imported. A port the system names as free may be given away until
+  then, so the caller takes ports the system gives to nobody and keeps their
+  block reserved while the ranks run (`reserved_ports`), against other
+  trainings starting on the machine. Starting again after a failure would need
+  to tell a taken port from other errors in every library.
 - From a launcher, every process runs the script and calls
   `start(backend)`; rank and world come from the environment
   (`RANK`/`WORLD_SIZE`, `SLURM_PROCID`/`SLURM_NTASKS`, `OMPI_COMM_WORLD_*`,

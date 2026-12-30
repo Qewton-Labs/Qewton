@@ -14,6 +14,7 @@ launcher run with `--slow`.
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
 import textwrap
@@ -26,7 +27,7 @@ from backend_registry import BACKEND_PARAMS, DL_BACKEND_PARAMS
 from parallel_cases import gpus
 from parallel_ranks import collectives, collectives_on_both, crashes_on_rank_1, fails_on_rank_1, sleeps
 
-from qewton.backends.parallel import _launched, _visible_gpu, run_on_ranks
+from qewton.backends.parallel import _BLOCK, _PORTS, _launched, _visible_gpu, reserved_ports, run_on_ranks
 from qewton.config import dtypes as qd
 from qewton.config.devices import cpu, cuda
 
@@ -37,6 +38,13 @@ def _slow_beyond_torch(params: list) -> list:
         else pytest.param(*param.values, id=param.id, marks=(*param.marks, pytest.mark.slow))
         for param in params
     ]
+
+
+@pytest.fixture
+def ports():
+    """The first of two reserved ports, for ranks started by a launcher."""
+    with reserved_ports(2) as first:
+        yield first
 
 
 #: backend -> the numbers of ranks it runs with; NumPy runs in one process.
@@ -252,10 +260,8 @@ LAUNCHED = textwrap.dedent(
 
 @pytest.mark.slow
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)
-def test_ranks_started_by_a_launcher_communicate(backend):
-    from qewton.backends.parallel import _free_ports
-
-    port = str(_free_ports(2))
+def test_ranks_started_by_a_launcher_communicate(backend, ports):
+    port = str(ports)
     tests = os.path.dirname(os.path.dirname(__file__))
     ranks = [
         subprocess.Popen(
@@ -310,10 +316,8 @@ ENDS_WITHOUT_PEER = {
 
 @pytest.mark.slow
 @pytest.mark.parametrize("backend", _slow_beyond_torch(DL_BACKEND_PARAMS))
-def test_a_rank_whose_peer_is_gone_does_not_wait_forever(backend):
-    from qewton.backends.parallel import _free_ports
-
-    port = str(_free_ports(2))
+def test_a_rank_whose_peer_is_gone_does_not_wait_forever(backend, ports):
+    port = str(ports)
     tests = os.path.dirname(os.path.dirname(__file__))
     ranks = [
         subprocess.Popen(
@@ -336,6 +340,87 @@ def test_a_rank_whose_peer_is_gone_does_not_wait_forever(backend):
         assert ranks[0].returncode != 0, out
     else:
         assert out.strip().splitlines()[-1] == expected, err[-2000:]
+
+
+# endregion
+
+
+# region: ports
+
+#: A process that reserves ports as a controller, says which and waits.
+RESERVES = textwrap.dedent(
+    """
+    import sys
+    from qewton.backends.parallel import reserved_ports
+
+    with reserved_ports(int(sys.argv[1])) as first:
+        print(first, flush=True)
+        sys.stdin.read()
+    """
+)
+
+
+def _reserving(count: int) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-c", RESERVES, str(count)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+
+
+def _binds(port: int) -> bool:
+    with socket.socket() as probe:
+        try:
+            probe.bind(("", port))
+        except OSError:
+            return False
+        return True
+
+
+def test_ports_reserved_at_the_same_time_do_not_overlap():
+    counts = [1, 2, 4, _BLOCK - 1] * 2
+    processes = [_reserving(count) for count in counts]
+    try:
+        blocks = [range(first, first + count) for first, count in zip((int(p.stdout.readline()) for p in processes), counts)]
+        with reserved_ports(4) as own:
+            blocks.append(range(own, own + 4))
+            taken = [port for block in blocks for port in block]
+            assert len(taken) == len(set(taken))
+            assert all(port in _PORTS for port in taken)
+            assert all(_binds(port) for port in taken)  # left for the ranks to open
+    finally:
+        for process in processes:
+            process.kill()
+            process.wait()
+
+
+@pytest.mark.parametrize("ends", ["returns", "is killed"])
+def test_ports_are_free_again_once_their_process_ended(ends):
+    process = _reserving(2)
+    guard = int(process.stdout.readline()) - 1
+    try:
+        assert not _binds(guard)
+        process.kill() if ends == "is killed" else process.stdin.close()
+    finally:
+        if ends == "is killed":
+            process.kill()
+        process.wait(timeout=60)
+    assert _binds(guard)
+
+
+def test_a_block_with_a_port_in_use_is_left_out(monkeypatch):
+    with reserved_ports(1) as first:
+        block = first - 1
+    monkeypatch.setattr("qewton.backends.parallel._PORTS", range(block, block + _BLOCK))
+    with socket.socket() as other:
+        other.bind(("", block + 2))
+        with reserved_ports(1) as first:
+            assert first == block + 1
+        with pytest.raises(RuntimeError, match="consecutive ports are free"), reserved_ports(2):
+            pass
+
+
+def test_more_ports_than_a_block_has_raise():
+    with pytest.raises(ValueError, match="At most"), reserved_ports(_BLOCK):
+        pass
 
 
 # endregion
