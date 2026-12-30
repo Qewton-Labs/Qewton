@@ -230,6 +230,38 @@ def all_trained(backend, devices: list, save_path: str) -> dict:
     }
 
 
+def continued(backend, placements: list, save_path: str, reset: bool = False) -> tuple[list, int]:
+    """The parameter values of fcn-data after a training on each of
+    `placements` (lists of devices) in turn with one trainer, and its number
+    of steps. It has a phase per kind of optimizer state: Adam (AMSGrad)
+    with a schedule, SGD with momentum, L-BFGS; with `reset`, their
+    optimizers start anew each time."""
+    import numpy as np
+
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.optim import LBFGS, SGD, Adam, GraphBasedTrainer, OptimizationPhase
+    from qewton.optim.trainer.optimizers.schedulers import StepLR
+
+    backend.random.set_seed(0)
+    with use_backend(backend):
+        graph, loss = _graphs(backend)["fcn-data"]()
+        graph.seed(0)
+        phases = [
+            OptimizationPhase(Adam(), 0.01, 3, {"amsgrad": True}, StepLR(step_size=2, gamma=0.5)),
+            OptimizationPhase(SGD(), 0.01, 3, {"momentum": 0.9}),
+            OptimizationPhase(LBFGS(), 0.1, 2, {"max_iter": 3, "history_size": 3}),
+        ]
+        trainer = GraphBasedTrainer(phases, [graph], [loss.node], save_path=save_path, enable_logging=False, compile=False)
+        for devices in placements:
+            trainer.set_device(devices[0] if len(devices) == 1 else DataParallel(devices))
+            if reset:
+                trainer.reset_optimizers()
+            trainer.run(show_progress=False)
+        values = [np.asarray(backend.to_numpy(value)) for value in trainer.trainable_parameters.values()]
+        return values, trainer.train_state.iteration
+
+
 def warnings_of_training(backend, devices: list, save_path: str) -> list[str]:
     """The messages of the runtime warnings of a training of fcn-data with
     Adam, compiled as whole steps, placed on `devices`."""

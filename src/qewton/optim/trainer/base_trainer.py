@@ -89,6 +89,13 @@ class Trainer:
         for cb in self.callbacks:
             cb.add_callback_info_to_state(self.train_state)
 
+    def __getstate__(self):
+        # The training step is made of functions of this process; every
+        # training makes its own.
+        state = self.__dict__.copy()
+        state.pop("training_step", None)
+        return state
+
     def set_trainable_parameters(self, parameters: _TrainableParameterBase):
         """Attach the trainable parameter container used by optimization phases.
 
@@ -121,7 +128,9 @@ class Trainer:
 
         Each optimization phase is initialized, stepped through for its
         configured number of iterations, and cleaned up. Registered callbacks
-        are invoked at lifecycle events.
+        are invoked at lifecycle events. Called again, the training goes on:
+        every phase runs its iterations once more, its optimizer from where
+        it stopped (:class:`OptimizationPhase`).
 
         Args:
             show_progress (bool): If False, remove progress bar callbacks before

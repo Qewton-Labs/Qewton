@@ -346,8 +346,10 @@ class GraphBasedTrainer(Trainer):
         trainer starts its ranks (:func:`~qewton.backends.parallel.run_on_ranks`),
         each trains a copy of it, and this trainer then takes the
         parameters, states and train state of rank 0 (its graphs on the
-        first device of the placement) and the results of its callbacks
+        first device of the placement), the progress of its optimizers and
+        the results of its callbacks
         (:meth:`~qewton.optim.trainer.callbacks.base_callback.Callback.result`).
+        The next `run` goes on from there, also on one device.
 
         Args:
             show_progress (bool): Whether the progress bar is shown.
@@ -466,17 +468,19 @@ class GraphBasedTrainer(Trainer):
 
     def _training(self) -> tuple:
         """What a rank's training has reached: its parameter values and
-        state values (on the CPU), its train state and the results of its
-        callbacks."""
+        state values (on the CPU), its train state, the progress of the
+        optimizer of each phase and the results of its callbacks."""
         backend = self.train_state.backend
         # as data: the trainer that takes them makes them its parameters
         on_cpu = lambda values: backend.transfer.start([backend.grad.constant(v) for v in values], cpu).result()  # noqa: E731
         state = self.train_state
         state.losses = state.detach_data(state.losses)
         results = [callback.result() for callback in self.callbacks]
-        return on_cpu(self.trainable_parameters.values()), on_cpu([node.value for node in self.state_nodes]), state, results
+        progress = [phase.progress for phase in self.optimization_phases]
+        states = on_cpu([node.value for node in self.state_nodes])
+        return on_cpu(self.trainable_parameters.values()), states, state, progress, results
 
-    def _take_training(self, parameters: list, states: list, state, results: list) -> None:
+    def _take_training(self, parameters: list, states: list, state, progress: list, results: list) -> None:
         """Take the training of a rank (see `_training`): the graphs are
         set up on the first device of the placement and hold its values."""
         device = self.device.devices[0]
@@ -487,6 +491,8 @@ class GraphBasedTrainer(Trainer):
         for node, value in zip(self.state_nodes, on_device(states), strict=True):
             node.assign(value)
         self.train_state = state
+        for phase, reached in zip(self.optimization_phases, progress, strict=True):
+            phase.go_on_from(reached)
         for callback, result in zip(self.callbacks, results, strict=True):
             callback.take_result(result)
 

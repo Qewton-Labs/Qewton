@@ -72,7 +72,9 @@ An `OptimizationPhase` keeps its optimizer between runs: the next
 loads the state of the previous one (`OptimBackend.state_of`/`load_state`)
 and the steps of its schedule. Building anew and loading every time serves
 the cases alike: parameters that are new tensors (moved to a device or
-another backend). `reset` (`Trainer.reset_optimizers`) starts anew, as
+another backend). What carries over is data of no backend
+(`OptimizationPhase.progress`), which also travels between processes: the
+ranks get it with their copy of the trainer, and rank 0 returns it. `reset` (`Trainer.reset_optimizers`) starts anew, as
 every run did before; the tuner resets the copy of the trainer each trial
 gets. A state that does not fit (sizes changed) raises instead of being
 dropped silently.
@@ -92,8 +94,9 @@ DECISIONS).
 - Called in one process, `run` starts the ranks (`run_on_ranks`); each
   trains a copy of the trainer. Rank 0 returns its parameter and state
   values as data on the CPU, its train state (without the running phase,
-  which holds the optimizer built in that process) and the results of its
-  callbacks (`Callback.result`); the trainer sets up its graphs on the
+  which holds the optimizer built in that process), the progress of the
+  optimizers (equal on every rank, as the gradients are averaged) and the
+  results of its callbacks (`Callback.result`); the trainer sets up its graphs on the
   first device and takes them (`take_result`). Under a launcher the
   trainer trains in its own process. The nodes stay on that one device, not
   on the placement over ranks: the ranks have ended, and a plot can read every

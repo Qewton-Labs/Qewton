@@ -94,7 +94,7 @@ def test_a_second_run_goes_on_from_the_first(backend, case, tmp_path):
 
 def _lbfgs_counts(trainer):
     phase = trainer.optimization_phases[0]
-    state = phase.backend.optim.state_of(phase.optimizer_obj)
+    state = phase.progress.state
     return state.n_iter, state.func_evals, len(state.ro)
 
 
@@ -120,6 +120,15 @@ def test_reset_starts_the_optimizer_anew(backend, tmp_path):
     _run(trainer)
     continued = _twice_in_one_run(backend, "adam", tmp_path)
     assert any(not np.allclose(a, b, rtol=1e-5, atol=1e-6) for a, b in zip(_weights(model), continued))
+
+
+@pytest.mark.parametrize("backend", DL_BACKENDS, ids=lambda b: b.__name__)
+def test_every_phase_runs_again(backend, tmp_path):
+    _, _, trainer = _setup(backend, "adam", tmp_path)
+    trainer.optimization_phases.append(OptimizationPhase(SGD(), lr=0.01, max_iterations=2))
+    for runs in (1, 2):
+        _run(trainer)
+        assert trainer.train_state.iteration == runs * (STEPS + 2)
 
 
 PAIRS = [pytest.param(a, b, id=f"{a.__name__}-{b.__name__}")
