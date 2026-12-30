@@ -9,6 +9,8 @@ tests never do.
 - `BACKEND_PARAMS`, `DL_BACKEND_PARAMS`: every known backend as a pytest
   parameter; one that cannot be imported (not installed or not written
   yet) is skipped with the reason.
+- `DEVICES`: the CPU and, if the default backend computes on one, the first
+  GPU.
 """
 
 from __future__ import annotations
@@ -17,8 +19,9 @@ import importlib
 
 import pytest
 
-from qewton.backends import KNOWN_BACKENDS
+from qewton.backends import KNOWN_BACKENDS, backend_in_use
 from qewton.backends.base import DeepLearningBackend
+from qewton.config.devices import cpu, cuda
 
 #: Every backend of Qewton as `module:Class`.
 KNOWN = list(KNOWN_BACKENDS.values())
@@ -39,6 +42,8 @@ _LOADED = [_load(path) for path in KNOWN]
 
 BACKENDS = [backend for _, backend, _ in _LOADED if backend is not None]
 DL_BACKENDS = [backend for backend in BACKENDS if issubclass(backend, DeepLearningBackend)]
+
+DEVICES = [device for device in (cpu, cuda(0)) if device in backend_in_use().available_devices()]
 
 
 def _param(name: str, backend: type | None, reason: str):

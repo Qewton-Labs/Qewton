@@ -6,13 +6,9 @@ import time."""
 
 def gpus() -> int:
     """The number of GPUs of this machine."""
-    from qewton.config.devices import cuda_available
+    from qewton.backends.torch.base import TorchBackend
 
-    if not cuda_available():
-        return 0
-    import torch
-
-    return torch.cuda.device_count()
+    return len(TorchBackend.available_devices()) - 1
 
 
 def _graphs(backend):

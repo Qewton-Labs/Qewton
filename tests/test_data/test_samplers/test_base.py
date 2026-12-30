@@ -1,7 +1,7 @@
 import pytest
 
 from qewton.backends.base import DeepLearningBackend
-from qewton.config.devices import cpu, cuda, cuda_available
+from qewton.config.devices import cpu, cuda
 from qewton.config.variables import Variable
 from qewton.data.dataloaders.sampler.grid_sampler import GridSampler
 from qewton.data.dataloaders.sampler.point_sampler import PointSampler
@@ -10,13 +10,12 @@ from qewton.data.dataloaders.sampler.random_sampler import RandomUniformSampler
 from qewton.geometries.continuous.domains_1d.interval import Interval
 from qewton.geometries.continuous.domains_2d.circle import Circle
 from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
-from backend_registry import BACKENDS
-
+from backend_registry import BACKENDS, DEVICES
 
 
 
 T = Variable("t", 1)
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 class DummyPointSampler(PointSampler):
@@ -84,7 +83,7 @@ def test_point_sampler_cache_and_clear_cache(backend):
     assert sampler.normal_cache is None
 
 
-@pytest.mark.skipif(not cuda_available(), reason="needs a real second device")
+@pytest.mark.skipif(cuda(0) not in DEVICES, reason="needs a real second device")
 def test_grid_sampler_moves_its_own_cache_even_when_populated_before_to():
     """GridSampler.sample_points() caches its grid unconditionally (self.
     point_cache), outside the base class's created_cache opt-in mechanism

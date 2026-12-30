@@ -2,14 +2,13 @@ import pytest
 
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.config.variables import Variable
-from qewton.config.devices import cpu, cuda, cuda_available
-from backend_registry import BACKENDS
-
+from qewton.config.devices import cpu
+from backend_registry import BACKENDS, DEVICES
 
 
 
 T = Variable("t", 1)
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

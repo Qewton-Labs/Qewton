@@ -1,19 +1,17 @@
 import pytest
 
 from qewton.backends.base import DeepLearningBackend
-from qewton.config.devices import cpu, cuda, cuda_available
 from qewton.data.dataloaders.base import DataNode
 from qewton.data.data_processing.pca import PCANode, InversePCANode
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import OutputPort, NodeState
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.axes import BatchAxes, AxesDim, EllipsisAxes
-from backend_registry import BACKENDS
+from backend_registry import BACKENDS, DEVICES
 
 
 
-
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 class DummyDataNode(DataNode):

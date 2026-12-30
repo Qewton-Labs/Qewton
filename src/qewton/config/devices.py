@@ -1,29 +1,11 @@
 from __future__ import annotations
 
-import shutil
-import subprocess
-
 from dataclasses import dataclass
 from functools import cache
 
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.saving import Serializable, Serializer
 from qewton.config.saving.schema_keys import SavingKeys
-
-
-def cuda_available():
-    if shutil.which("nvidia-smi") is None:
-        return False
-    try:
-        subprocess.run(
-            ["nvidia-smi"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
-        return True
-    except Exception:
-        return False
 
 
 @dataclass(frozen=True)

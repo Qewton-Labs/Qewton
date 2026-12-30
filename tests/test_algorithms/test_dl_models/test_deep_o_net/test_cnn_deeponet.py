@@ -2,17 +2,16 @@ import pytest
 
 from qewton.backends import resolve_backend
 from qewton.algorithms.dl_models.deeponet.deeponet_cnn import CNNDeepONet
-from qewton.config.devices import cpu, cuda, cuda_available
+from qewton.config.devices import cpu
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, OutputPort
-from backend_registry import DL_BACKENDS
+from backend_registry import DEVICES, DL_BACKENDS
 
 
 
-
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 class Values(Node):

@@ -9,17 +9,17 @@ it.
 import copy
 
 import pytest
-from backend_registry import DL_BACKEND_PARAMS
+from backend_registry import DEVICES, DL_BACKEND_PARAMS
 from parallel_cases import _graphs, losses, node_placements
 
 from qewton.backends import use_backend
 from qewton.backends.parallel import run_on_ranks
-from qewton.config.devices import DataParallel, cpu, cuda, cuda_available
+from qewton.config.devices import DataParallel, cpu, cuda
 from qewton.data.dataloaders.base import DataNode
 from qewton.graphs.control_nodes.graph_node import GraphNode
 from qewton.graphs.control_nodes.graph_node import nodes_inside
 
-needs_gpu = pytest.mark.skipif(not cuda_available(), reason="needs a GPU")
+needs_gpu = pytest.mark.skipif(cuda(0) not in DEVICES, reason="needs a GPU")
 
 #: name -> (what `to` is given, the placement kept, the device).
 PLACEMENTS = {

@@ -17,7 +17,7 @@ from .matching import Matching
 from .data_configurations import DataConfiguration, GridDataConfiguration
 
 from .variables import Variable
-from .devices import Device, cpu, cuda, cuda_available
+from .devices import Device, cpu, cuda
 from .dtypes import *
 
 from .saving.saving import Serializer, Serializable

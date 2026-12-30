@@ -255,6 +255,6 @@ Open in it:
    report (P5).
 4. (built 2026-12-29) Transfer edges between backends (P12) and nodes of NumPy (P13).
 5. (built 2026-12-29) Trainer default and saving (P7, P8); `visualize` moves back (P9).
-6. Available devices from the backends (P10).
+6. (built 2026-12-29) Available devices from the backends (P10): `cuda_available` is gone.
 7. Documents: graphs, backends, optim, config README/DECISIONS/
    REQUIREMENTS; this file and SPEC deleted.
