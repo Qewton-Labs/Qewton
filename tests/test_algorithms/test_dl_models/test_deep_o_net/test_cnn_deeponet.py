@@ -2,17 +2,16 @@ import pytest
 
 from qewton.backends import resolve_backend
 from qewton.algorithms.dl_models.deeponet.deeponet_cnn import CNNDeepONet
-from qewton.config.devices import cpu, cuda, cuda_available
+from qewton.config.devices import cpu
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, OutputPort
-from backend_registry import DL_BACKENDS
+from backend_registry import DEVICES, DL_BACKENDS
 
 
 
-
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 class Values(Node):
@@ -36,7 +35,7 @@ def evaluated(model, device, *values):
     for value, port in zip(values, model.input_ports):
         graph.connect(Values(value), port)
     graph.setup()
-    model.to(device=device)
+    model.to(device)
     graph.run()
     return graph.value_of(model.output_ports[0])
 
@@ -187,7 +186,7 @@ def test_cnn_deeponet_setup_reinitializes_graph(backend, device):
 
     branch_points = backend.math.zeros((4, 3, 20), device=device)
     trunk_points = backend.math.zeros((4, 5, 2), device=device)
-    model.to(device=device)
+    model.to(device)
     output = model(branch_points, trunk_points)
     assert output.shape == (4, 5, 3)
 

@@ -6,7 +6,7 @@ from qewton.graphs.node_properties import NodeProperty
 from qewton.graphs.nodes import InputPort, Node, NodeState, OutputPort, Port
 from qewton.backends.selection import backend_or_in_use, use_backend
 from qewton.graphs.graphs import Graph
-from qewton.backends import Backend, TensorType
+from qewton.backends import Backend, BackendData, TensorType
 from qewton.optim.base import EvaluationPhase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
@@ -45,7 +45,15 @@ class GraphNode(Node[TensorType]):
 
     Attributes:
         inner_graph (Graph): The encapsulated graph.
+        convert (bool, optional): Whether the ports of this node may be of
+            another backend than those of the inner graph they map to; values
+            are then converted (see :meth:`~qewton.graphs.graphs.Graph.connect`).
+            Defaults to False.
     """
+
+    _convert: bool = False  # of nodes in files saved without it
+
+    _graph: BackendData[Graph]
 
     def __init__(
         self,
@@ -54,9 +62,11 @@ class GraphNode(Node[TensorType]):
         output_ports: list[OutputPort] | dict[OutputPort, Port],
         name: str = "GraphNode",
         backend: type[Backend[TensorType]] = Backend,
+        convert: bool = False,
         **kwargs,
     ) -> None:
         super().__init__(name=name, backend=backend, **kwargs)
+        self._convert = convert
 
         if graph is None:
             self._without_inner_graph()
@@ -71,7 +81,7 @@ class GraphNode(Node[TensorType]):
             if isinstance(input_ports, dict):
                 self._input_ports.append(p)
                 for inner_port in input_ports[p]:
-                    self._graph.connect_from_outside_of_graph(p, inner_port)
+                    self._graph.connect_from_outside_of_graph(p, inner_port, convert=self._convert)
             else:
                 if self.configs_defined_in_forward:
                     port_config = in_forward_ports[i].data_configuration
@@ -84,7 +94,7 @@ class GraphNode(Node[TensorType]):
                         name=p.name,
                     )
                 )
-                self._graph.connect_from_outside_of_graph(self._input_ports[-1], p)
+                self._graph.connect_from_outside_of_graph(self._input_ports[-1], p, convert=self._convert)
 
         self._output_ports = []
         for i, p in enumerate(output_ports):
@@ -94,7 +104,7 @@ class GraphNode(Node[TensorType]):
                     self._graph.add_skip_connection(output_ports[p], p)
                 else:
                     self._graph.connect_to_outside_of_graph(
-                        output_ports[p], p  # type: ignore
+                        output_ports[p], p, convert=self._convert  # type: ignore
                     )
             else:
                 if self.configs_defined_in_forward:
@@ -108,7 +118,7 @@ class GraphNode(Node[TensorType]):
                         name=p.name,
                     )
                 )
-                self._graph.connect_to_outside_of_graph(p, self._output_ports[-1])
+                self._graph.connect_to_outside_of_graph(p, self._output_ports[-1], convert=self._convert)
 
     def upgrade(self, version: int) -> None:
         """See :meth:`Node.upgrade`; the inner nodes are upgraded first, and
@@ -164,9 +174,9 @@ class GraphNode(Node[TensorType]):
         for i, p in enumerate(new_input_ports):
             if isinstance(new_input_ports, dict):
                 for inner_port in new_input_ports[p]:
-                    self._graph.connect_from_outside_of_graph(p, inner_port)
+                    self._graph.connect_from_outside_of_graph(p, inner_port, convert=self._convert)
             else:
-                self._graph.connect_from_outside_of_graph(self._input_ports[i], p)
+                self._graph.connect_from_outside_of_graph(self._input_ports[i], p, convert=self._convert)
 
     def update_inner_output_ports(
         self, new_output_ports: list[OutputPort] | dict[OutputPort, OutputPort]
@@ -183,9 +193,9 @@ class GraphNode(Node[TensorType]):
         """
         for i, p in enumerate(new_output_ports):
             if isinstance(new_output_ports, dict):
-                self._graph.connect_to_outside_of_graph(new_output_ports[p], p)
+                self._graph.connect_to_outside_of_graph(new_output_ports[p], p, convert=self._convert)
             else:
-                self._graph.connect_to_outside_of_graph(p, self._output_ports[i])
+                self._graph.connect_to_outside_of_graph(p, self._output_ports[i], convert=self._convert)
 
     @property
     def inner_graph(self):
@@ -236,7 +246,7 @@ class GraphNode(Node[TensorType]):
     def state_nodes(self) -> list:
         """The StateNodes of the inner graph, at any depth."""
         found = []
-        for node in sorted(self._graph.nodes, key=lambda node: node.node_id):
+        for node in self._graph.nodes:
             found.extend(n for n in node.state_nodes if n not in found)
         return found
 
@@ -302,7 +312,9 @@ class GraphNode(Node[TensorType]):
         Sets up the encapsulated graph and its port mappings.
 
         This method is intended to be called during the `setup` phase of the node,
-        not during initialization, to allow for dynamic graph construction.
+        not during initialization, to allow for dynamic graph construction. The
+        nodes of `graph` are placed like this node before they
+        are set up, so what they make (e.g. drawn parameters) is made there.
 
         Args:
             graph (Graph): The graph to encapsulate.
@@ -312,6 +324,9 @@ class GraphNode(Node[TensorType]):
                 mapping.
         """
         self._graph = graph
+        if self.placement is not None:
+            for node in graph.nodes:
+                node.to(self.placement)
         self.update_inner_input_ports(input_ports)
         self.update_inner_output_ports(output_ports)
         self._graph.setup(plan=False)
@@ -362,24 +377,13 @@ class GraphNode(Node[TensorType]):
             node.reset()
         super().reset()
 
-    def to(self, device):
-        """
-        Moves all nodes within the encapsulated graph to a specified device (e.g.,
-        GPU, CPU).
-
-        Args:
-            device: The target device.
-        """
-        for node in self._graph.nodes:
-            node.to(device=device)
-
     def unfreeze(self):
         """Unfreezes the node, allowing modifications. (Currently a placeholder)."""
         # for zooming into the graph and modifying stuff
 
     def _build_graph_from_function(self, function, backend):
         with use_backend(backend):
-            graph, input_ports, output_ports = Graph.from_function(function)
+            graph, input_ports, output_ports = Graph.from_function(function, self._convert)
         outer_input_ports, outer_output_ports = Node._build_ports(function, self)
 
         # Outputs that are integers are automatically mapped to the
@@ -418,10 +422,8 @@ class GraphNode(Node[TensorType]):
 
     @property
     def memory_consumption(self) -> int:
-        total_bytes = 0
-        for node in self._graph.nodes:
-            total_bytes += node.memory_consumption
-        return total_bytes
+        """The bytes of its own data and of the nodes of its inner graph."""
+        return super().memory_consumption + sum(node.memory_consumption for node in self._graph.nodes)
 
 
 class FusedGraphNode(GraphNode):
@@ -480,6 +482,9 @@ class FromFunctionNode(GraphNode):
         backend (type[Backend[TensorType]], optional): The backend of this node
             and of every node created while `function` is traced. Defaults to
             the backend in use.
+        convert (bool, optional): Whether `function` may call nodes of other
+            backends, e.g. a solver in NumPy; values are then converted (see
+            :meth:`~qewton.graphs.graphs.Graph.connect`). Defaults to False.
     """
 
     def __init__(
@@ -487,13 +492,15 @@ class FromFunctionNode(GraphNode):
         function: Callable,
         name="FromFunctionNode",
         backend: type[Backend[TensorType]] | None = None,
+        convert: bool = False,
     ) -> None:
         backend = backend_or_in_use(backend)
+        self._convert = convert
         graph, input_ports_dict, output_ports_dict = self._build_graph_from_function(
             function, backend=backend
         )
         super().__init__(
-            graph, input_ports_dict, output_ports_dict, name=name, backend=backend
+            graph, input_ports_dict, output_ports_dict, name=name, backend=backend, convert=convert
         )
         self._graph.setup(plan=False)
 
@@ -508,11 +515,14 @@ class TrackedNode(FromFunctionNode):
         backend (type[Backend[TensorType]], optional): The backend of this node
             and of every node created while `forward` is traced. Defaults to
             the backend in use.
+        convert (bool, optional): Whether `forward` may call nodes of other
+            backends (see :class:`FromFunctionNode`). Defaults to False.
     """
 
-    def __init__(self, name="TrackedNode", backend: type[Backend[TensorType]] | None = None):
+    def __init__(self, name="TrackedNode", backend: type[Backend[TensorType]] | None = None,
+                 convert: bool = False):
         backend = backend_or_in_use(backend)
-        super().__init__(self.forward, name=name, backend=backend)
+        super().__init__(self.forward, name=name, backend=backend, convert=convert)
 
     def unfreeze(self):
         """
@@ -560,3 +570,15 @@ class CopiedNode(GraphNode):
         This prevents infinite recursion if `copy` is called on an already copied node.
         """
         return CopiedNode(self.copied_node)
+
+
+def nodes_inside(nodes) -> list[Node]:
+    """`nodes` and every node inside their GraphNodes, at any depth, a
+    GraphNode before the nodes inside it."""
+    found, todo = [], list(nodes)
+    while todo:
+        node = todo.pop()
+        found.append(node)
+        if isinstance(node, GraphNode):
+            todo.extend(node.inner_graph.nodes)
+    return found

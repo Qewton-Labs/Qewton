@@ -26,6 +26,26 @@ here.
   capability that other uses need as well, named for that capability.
   Major new parts of the framework may restructure the core concepts.
 
+## Simple extension points, complexity in the framework
+
+- What users extend stays simple: nodes, data nodes, geometries,
+  constraints, optimizers and schedules, plots. Each follows few, clear
+  rules (declare ports and axes, mark the data it holds, implement its
+  methods); none has to handle ranks, transfers between devices,
+  compilation or matching.
+- A backend implements small protocol parts, compiling and communicating
+  among them; when they are used is decided by the framework.
+- What users use but do not extend carries the complexity: the graph and
+  its plan (ordering, regions, compilation, placement, transfers,
+  divisions across ranks), config matching, the trainer and its step
+  functions, the parallel runs, and the moving and saving machinery. It
+  may be intricate where that buys performance or generality, as long as
+  its behaviour stays visible (e.g. transfers listed and measured, not
+  hidden).
+- A capability is therefore added to the framework, not demanded from
+  every extension; an extension that needs special handling declares a
+  property, and the framework acts on it.
+
 ## Knowledge in one place
 
 - Knowledge lives with the class it is about: what a geometry's points and
@@ -37,6 +57,9 @@ here.
 - Declarations are the single source: what a class declares (e.g. its
   channels) is read from the declaration, never repeated as a special case
   elsewhere.
+- What an object holds is declared once (e.g. `BackendData`, `Transient`);
+  every operation over it (move, save, check, count) reads the
+  declaration, none lists the attributes again.
 - A class that can be saved implements `Serializable` (`config/saving`)
   once; nothing re-derives its own save/load logic for the same data.
 

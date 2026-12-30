@@ -15,6 +15,7 @@ from qewton.config.devices import Device, cpu
 from qewton.config.saving.saving import Serializable, Transient
 from qewton.backends.base import ComputingBackend, TensorType
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData, moving
 def vertex_distance_for(
     max_vertex_distance: float | dict[Variable, float] | None, variable: Variable
 ) -> float | None:
@@ -83,6 +84,8 @@ class Geometry(Serializable, Generic[TensorType]):
         :meth:`apply_unified`.
     """
 
+    markers: BackendData[dict]
+    boundary_object: BackendData[Geometry | None]
     _device = Transient(cpu)
 
     def __init__(
@@ -115,37 +118,28 @@ class Geometry(Serializable, Generic[TensorType]):
         on the CPU."""
         return self._device
 
-    def to(self, device: Device | str) -> Geometry:
-        """Move this geometry's data to `device`.
+    def to(self, device: Device | str | None = None, backend: type[ComputingBackend] | None = None) -> Geometry:
+        """Move this geometry to `device` and `backend`; None keeps each.
 
-        Related geometries (its boundary, the domain of a boundary, the
-        factors of a product, the parts of a union, ...) are moved as well,
-        since they share data or are used together.
+        Its attributes marked with
+        :class:`~qewton.backends.moving.BackendData` move, related
+        geometries among them (its boundary, the domain of a boundary, the
+        factors of a product, the parts of a union, ...), since they share
+        data or are used together (see :meth:`~qewton.graphs.nodes.Node.to`).
+        Moved to another backend, it computes with `backend` from now on.
 
         Args:
-            device (Device | str): The target device.
+            device: The device to move to; None (default) keeps its data on
+                its device.
+            backend: The backend to move to; None (default) keeps it.
 
         Returns:
             Geometry: This geometry.
         """
-        self._to(device, set())
+        with moving(self, device, backend) as move:
+            if move is not None and move.device is not None:
+                self._device = move.device
         return self
-
-    def _to(self, device: Device | str, moved: set[int]) -> None:
-        if id(self) in moved:
-            return
-        moved.add(id(self))
-        self._move_data(device)
-        self._device = device
-        for geometry in self._related_geometries():
-            geometry._to(device, moved)
-
-    def _related_geometries(self) -> list[Geometry]:
-        """Geometries moved together with this one by :meth:`to`."""
-        return [self.boundary_object] if self.boundary_object is not None else []
-
-    def _move_data(self, device: Device | str) -> None:
-        """Move the tensors this geometry stores itself to `device`."""
 
     def _on(self, data, device: Device | str):
         """`data` of this geometry on `device`, as a local copy if needed.
@@ -626,6 +620,9 @@ class DiscreteGeometry(Geometry[TensorType]):
         :meth:`axis_coordinates` for :attr:`Structure.GRID`.
     """
 
+    discretization_points: BackendData[TensorType | None]
+    cell_volumes: BackendData[TensorType | None]
+
     is_discrete = True
 
     def __init__(
@@ -807,6 +804,8 @@ class BoundaryGeometry(Geometry[TensorType]):
         :meth:`sample_random_uniform`, including the `include_normals` option.
     """
 
+    geometry: BackendData[Geometry]
+
     def __init__(self, geometry):
         assert isinstance(geometry, Geometry)
         if geometry.dim is not None:
@@ -816,9 +815,6 @@ class BoundaryGeometry(Geometry[TensorType]):
         super().__init__(variable=geometry.variable, dim=dim, backend=geometry.backend)
         self.geometry = geometry
         self._device = geometry.device
-
-    def _related_geometries(self) -> list[Geometry]:
-        return [self.geometry, *super()._related_geometries()]
 
     def bounding_box(self):
         """Return the bounding box of the underlying geometry.

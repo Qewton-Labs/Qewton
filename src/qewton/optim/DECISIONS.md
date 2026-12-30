@@ -58,6 +58,34 @@ host-bound (7.6 ms native eager, 1.19 ms as one recorded step).
   warning naming the reason. `DataLoader(drop_last=True)` is the default, so training
   batches have one shape and compile once.
 
+## An optimizer follows its parameters
+`Adam()`, `LBFGS()`, the schedules and the other descriptions name no
+backend: a phase builds its optimizer with the backend of its parameters
+(`backend_of_parameters`), so a graph moved to another backend is trained
+there without moving the trainer. A backend given to the optimizer as well
+was a second record of the same fact, which a move left behind; parameters
+of several backends in one phase raise.
+
+## A phase goes on where it stopped
+An `OptimizationPhase` keeps its optimizer between runs: the next
+`Trainer.run` builds the optimizer for the current parameter values and
+loads the state of the previous one (`OptimBackend.state_of`/`load_state`)
+and the steps of its schedule. Building anew and loading every time serves
+the cases alike: parameters that are new tensors (moved to a device or
+another backend). What carries over is data of no backend
+(`OptimizationPhase.progress`), which also travels between processes: the
+ranks get it with their copy of the trainer, and rank 0 returns it. `reset` (`Trainer.reset_optimizers`) starts anew, as
+every run did before; the tuner resets the copy of the trainer each trial
+gets. A state that does not fit (sizes changed) raises instead of being
+dropped silently.
+
+## Without `device`, a trainer keeps the placements
+Where a node computes is said by the node. A trainer with a `device` of its
+own by default would overwrite that, and a solver placed on the CPU next to a
+model on a GPU could not be trained. `device` remains the short way to place
+everything, and the only way to have a trainer start ranks: nodes placed over
+ranks that do not run raise, as starting processes should be asked for.
+
 ## A training over several devices
 `GraphBasedTrainer(device=DataParallel([...]))` places its graphs over
 the devices (graphs RU9); the step averages the gradients (backends
@@ -66,10 +94,13 @@ DECISIONS).
 - Called in one process, `run` starts the ranks (`run_on_ranks`); each
   trains a copy of the trainer. Rank 0 returns its parameter and state
   values as data on the CPU, its train state (without the running phase,
-  which holds the optimizer built in that process) and the results of its
-  callbacks (`Callback.result`); the trainer sets up its graphs on the
+  which holds the optimizer built in that process), the progress of the
+  optimizers (equal on every rank, as the gradients are averaged) and the
+  results of its callbacks (`Callback.result`); the trainer sets up its graphs on the
   first device and takes them (`take_result`). Under a launcher the
-  trainer trains in its own process.
+  trainer trains in its own process. The nodes stay on that one device, not
+  on the placement over ranks: the ranks have ended, and a plot can read every
+  inner value without gathering it.
 - Every rank starts from the parameters of rank 0 (broadcast at the
   start), so the ranks stay equal step by step.
 - Callbacks run on every rank, in the same order at the same steps: what

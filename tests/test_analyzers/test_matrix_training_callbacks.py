@@ -67,7 +67,7 @@ def _trainer(backend, device, compile, optimizer, callbacks, tmp_path, enable_lo
         graph.connect(loader.output_ports[0], model.input_ports[0])
         graph.connect(model.output_ports[0], constraint.input_1)
         graph.connect(loader.output_ports[1], constraint.input_2)
-    phases = [OptimizationPhase(optimizer=OPTIMIZERS.get(optimizer, optimizer)(backend=backend), lr=lr, max_iterations=steps)
+    phases = [OptimizationPhase(optimizer=OPTIMIZERS.get(optimizer, optimizer)(), lr=lr, max_iterations=steps)
               for _ in range(PHASES)]
     return GraphBasedTrainer(phases, [graph], [constraint], callbacks=callbacks, device=device,
                              save_path=str(tmp_path), enable_logging=enable_logging, compile=compile), model
@@ -101,7 +101,7 @@ def test_training_callbacks(backend, device, compile, optimizer, tmp_path):
         assert info["Peak memory [MiB]"] == pytest.approx(peaks.peak_bytes.max() / 2**20)
     if device == cpu:
         assert info["Peak memory [MiB]"] is None
-    assert memory.report.environment.device == str(device)
+    assert memory.report.environment.device == repr(device)
 
 
 @pytest.mark.parametrize("backend", DL_BACKEND_PARAMS)

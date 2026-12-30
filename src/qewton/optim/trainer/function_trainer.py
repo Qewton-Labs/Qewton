@@ -1,5 +1,6 @@
 from typing import Any, Callable
 
+from qewton.config.devices import Device
 from qewton.optim.trainer.base_trainer import Trainer
 from qewton.optim.trainer.training_controllers import TrainerState
 from qewton.optim.trainer.callbacks.base_callback import Callback
@@ -34,7 +35,8 @@ class FunctionBasedTrainer(Trainer):
             callbacks that should be applied. Defaults to None.
         validation_interval (int, optional): The interval for validation.
             Defaults to 100.
-        device (str): Target device string for training, e.g. "cpu" or "cuda".
+        device (str | Device | None): The device the nodes are placed on to train,
+            e.g. "cpu" or "cuda"; None (default) keeps them where they are placed.
         save_path (str): Directory or file path where training results are stored.
         progress_bar (ProgressBarCallback | None, optional): Optional progress bar
             callback instance. If omitted, a default ProgressBarCallback is added.
@@ -51,7 +53,7 @@ class FunctionBasedTrainer(Trainer):
         validation_functions: list[Callable[[int, TrainerState], Any]] | None = None,
         validation_interval: int = 100,
         callbacks: Callback | list[Callback] | None = None,
-        device="cpu",
+        device: str | Device | None = None,
         save_path: str = "train_results",
         enable_logging=True,
         log_interval=100,
@@ -97,9 +99,9 @@ class FunctionBasedTrainer(Trainer):
     def on_training_start(self):
         # setup all graphs
         for node in self.model_nodes:
-            node.to(self.device)  #  fit DataProcessingNode on device
+            if self.device is not None:
+                node.to(self.device)  # placed first, so what the setup makes is made there
             node.setup()
-            node.to(self.device)
         # Now also collect all trainable parameters inside the graph
         parameters = None
         for node in self.model_nodes:

@@ -117,7 +117,6 @@ class HarmonicEmbedding(GraphNode[TensorType]):
         return DataConfiguration(
             self.ellipsis_axes,
             FeatureAxes(shape=(self.feature_dim,)),
-            dtype=self.backend.default_dtype,
         )
 
     def out_data_config(self):
@@ -128,7 +127,6 @@ class HarmonicEmbedding(GraphNode[TensorType]):
         return DataConfiguration(
             self.ellipsis_axes,
             FeatureAxes(shape=(output_dim,)),
-            dtype=self.backend.default_dtype,
         )
 
     def forward(

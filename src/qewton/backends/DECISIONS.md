@@ -68,10 +68,10 @@ any subset installed.
 
 ### Mixing backends is found by the dtypes (R6)
 
-No code: sources declare their tensor class as dtype, and merging dtypes
-rejects two backends. Within the deep learning part of a graph there is
-one backend. Other kinds of computation (NumPy, FEM) meet it only through
-explicit conversion nodes, which the dtypes then require.
+Sources declare their tensor class as dtype, and merging dtypes rejects two
+backends. An edge that converts (`convert=True`) keeps the dtype of each end,
+so other kinds of computation (NumPy, FEM) and backends meet only where it is
+said; a graph moved in part does not go unnoticed.
 
 ### Traced values are not kept
 
@@ -138,10 +138,12 @@ Two primitives, both transformations of a function:
   NumPy call it, torch outside `torch.compile`). Not differentiable by
   itself.
 
-Nodes use them by subclassing: `CustomDerivative` (the node implements
-`vjp`) and `NumPyNode` (implements `compute(*arrays)` and, to be
-differentiable, `vjp` on arrays; for higher orders its rule calls
-NumPyNodes with rules of their own, as the adjoint of a solve is a solve).
+Nodes use the first by subclassing `CustomDerivative`, whose `vjp` takes
+single values, all inputs, outputs and cotangents in turn: the form of a node,
+so a node can be the rule (graphs DECISIONS, "Nodes in NumPy are called from
+the backend around them"). Plans use both to run nodes of the NumPy backend;
+whether a compiled function can call the host is a capability of the backend
+(`compiles_host_calls`).
 
 ## Optimizers and compiled steps
 
@@ -159,11 +161,20 @@ values. Saving stays per backend.
 The optimizers are torch's algorithms: TF implements Adam/AMSGrad and SGD
 as torch does (Keras has no L-BFGS, and its Adam decouples the weight
 decay), JAX uses optax (only the learning rate is a hyperparameter of its
-state, set by the schedules). The optimizer's own state lives in variables
+state, set by the schedules), with an own transformation for AMSGrad:
+optax's `amsgrad` takes the maximum of the bias-corrected second moments,
+torch's of the moments themselves, which steps differently. The optimizer's own state lives in variables
 in TF, updated in place (measured with 34M parameters: the same step time
 as variables for everything, +10 % peak memory; moments as tensors too:
 +60 %). Complex parameters are optimized as real and imaginary part, as
 torch does.
+
+A parameter without gradient (the bias of a last layer under a loss of
+derivatives only) is the known deviation: torch skips it, JAX's gradient
+is zero and TF treats it so. Without weight decay the step is the same
+(zero moments, no update); with weight decay JAX and TF move the parameter
+towards zero, torch leaves it. JAX cannot tell a missing gradient from a
+zero one; `test_a_parameter_without_gradient_stays` records it.
 
 L-BFGS in TF and JAX is torch's algorithm once for all backends
 (`backends/lbfgs.py`, on the `math` protocol): two-loop recursion,
@@ -277,13 +288,25 @@ transposes (TF fno 7.70 → 6.45 ms).
 
 ### Placement of computations (R10)
 
-torch, JAX and NumPy compute where their inputs are; TensorFlow runs every
-operation without a `tf.device` context on its first GPU. Two backend
-methods give the context a computation needs, `placed(values)` and
-`on(device)`; both are empty except in TF. They are entered at the
-entries of computations only, not per op (a `tf.device` costs up to
-10 µs): `Node.__call__`, compiled regions and steps (on the device of the
-parameters), and the public methods of geometries.
+torch and NumPy compute where their inputs are. TensorFlow and JAX do too
+for operations on tensors, but place what has no tensor input (constants
+from Python values, draws, new variables and optimizer states) on their
+first GPU. Two backend methods give the context a computation needs,
+`placed(values)` and `on(device)`: `tf.device` in TF,
+`jax.default_device` in JAX, empty in torch and NumPy. They are entered at
+the entries of computations only, not per op (a `tf.device` costs up to
+10 µs): `Node.__call__` (on the device of the inputs; a node without
+inputs on its own device), the initial values of a `ParameterNode`,
+building an optimizer and loading its state, compiled regions and steps
+(on the device of the parameters), and the public methods of geometries.
+TF reads optimizer states to the host under the CPU (else it copies
+through its first GPU). TF draws on the target device from seeds made on
+the CPU; normal numbers drawn on a GPU differ from those drawn on the CPU
+in the last bits, so they depend on the device, not on whether a GPU is
+visible. Binomial and Poisson numbers have no GPU kernel and are copied
+there. `test_matrix_placement` (`--slow`, two GPUs) checks that nothing
+of a run or a continued training computes on another device: TF's
+placement log, JAX's transfer guard.
 `backend.available_devices()` lists the devices a backend computes on, as
 the library sees them; `nvidia-smi` fails when driver and NVML library
 differ although the libraries compute on the GPU.
@@ -411,6 +434,12 @@ library, not held by Qewton.
   unpickles its function and arguments (they may hold values of the
   backend). `cloudpickle`, when installed (extra `parallel`), carries
   functions defined in a notebook. Data sets reach the ranks pickled.
+  The ranks open their ports seconds after the caller chose them, once their
+  library is imported. A port the system names as free may be given away until
+  then, so the caller takes ports the system gives to nobody and keeps their
+  block reserved while the ranks run (`reserved_ports`), against other
+  trainings starting on the machine. Starting again after a failure would need
+  to tell a taken port from other errors in every library.
 - From a launcher, every process runs the script and calls
   `start(backend)`; rank and world come from the environment
   (`RANK`/`WORLD_SIZE`, `SLURM_PROCID`/`SLURM_NTASKS`, `OMPI_COMM_WORLD_*`,
@@ -511,26 +540,71 @@ library: torch with gloo at once, with NCCL after the timeout of `start`
 the process. A rank that lives but never reaches a collective is excluded
 by equal decisions on every rank; torch alone ends it by its timeout.
 
-### Later stages (R24)
+### Model parallel training and later stages (R24)
 
-| Stage | Divides | Enters at |
+Every strategy is said with the same four parts. A new one adds a kind of
+placement or of transfer, or an optimizer that uses several devices; it needs
+no trainer, graph class or node method of its own.
+
+| Part | Says | Where |
 |---|---|---|
-| ZeRO-1 | optimizer state | `step_function` only: each rank updates its part, then all-gather |
-| FSDP | dims of parameters | gathered before use as a redistribution; `step_function` reduce-scatters gradients |
-| Tensor parallelism | weight dims of single nodes | nodes declaring parallel versions |
-| Spatial parallelism, FEM coupling | geometry dims (grids, dofs of a partitioned geometry) | FEM nodes get their partition and the `parallel` part's communicator; explicit redistribution nodes where a sample split meets a domain split; a `POINTWISE` property for nodes that declare geometry axes but compute along them pointwise (graphs RU9); distributed FFT for an FNO over split grids |
-| Pipeline | steps of the plan on different ranks | deferred |
+| placement | where a node computes: devices, and what is divided over them | `Node.placement` (`config/devices.py`) |
+| placement of a value | which of its dims are divided; derived | `Splits`, `Placements` (`graphs`) |
+| transfer | how a value gets from one placement to another | `Transfer`, inserted by the plan |
+| update | which device updates which parameters | `OptimBackend`, `StepFunction` |
 
-A placement for these (a mesh of devices and which dims it divides over
-which of its axes) comes with the first stage beyond data parallelism;
-`DataParallel` is the placement of data parallelism.
+| Strategy | Placement | Transfer | Update | State |
+|---|---|---|---|---|
+| Samples divided | `DataParallel` | none; reductions combine | gradients averaged over the ranks | built |
+| Layers on several devices | a `Device` per node | copy | one optimizer per device | placement and transfers built, update missing (below) |
+| Layers on several devices, samples divided | several devices per rank | copy inside a rank | both of the above | open: a rank has one device |
+| Tensor parallelism | weight dims of a node divided | gather, divide | each rank its part | open |
+| FSDP | dims of parameters divided | gather before use | gradients reduce-scattered | open |
+| ZeRO-1 | as `DataParallel` | none | each rank updates its part, then all-gather | open; `step_function` only |
+| Spatial parallelism, FEM coupling | geometry dims divided (grids, dofs of a partitioned geometry) | exchange between neighbours; sample ↔ geometry division | as `DataParallel` | open; also a `POINTWISE` property for nodes that declare geometry axes but compute along them pointwise (graphs RU9), and a distributed FFT for an FNO |
+| Pipeline | layers on several devices | as there, several batches under way | as there | open; needs steps of the plan that run at the same time |
+
+**Layers on several devices: one optimizer per device.** The nodes are placed
+with `Node.to`, a trainer without `device` keeps them, and gradients pass the
+transfers. Only the optimizers expect all parameters on one device, so
+`GraphTrainingStep` refuses others. The gradient is taken once over all
+devices; then an optimizer of the library per device updates the parameters
+there. This belongs in `backends/optim.py`, for all backends: `state_of` gives
+one state in the order of the parameters, so it stays the state a training on
+one device continues from, and schedules act on every optimizer. L-BFGS works
+on all parameters as one vector, which lies on one device.
+
+Tried on two GPUs (two layers, 3 steps; difference to one GPU):
+
+| | parameters on two devices given to today's optimizer | one optimizer per device |
+|---|---|---|
+| torch | Adam, SGD equal, uncompiled only; compiled and L-BFGS raise | equal, uncompiled; its recorded update differed (2e-2, not explained: the update must run eagerly or be recorded per device) |
+| JAX | raises | equal, uncompiled and compiled |
+| TensorFlow | runs, but moves every parameter to the first GPU without a word | equal, uncompiled and compiled (6e-8) |
+
+A whole compiled step (`Compilation.STEP`) stays on one device in JAX; there
+the regions and each update are compiled.
+
+**Several devices per rank.** Two things assume one device per rank: a rank
+sees only its own GPU (`run_on_ranks` sets `CUDA_VISIBLE_DEVICES`), and
+`DataParallel.local_device` is one device. The proposed generalization is a
+mesh: devices in an array with named axes, and for each axis what is divided
+along it (samples, a geometry, parameters, or nothing: layers placed on its
+entries). `DataParallel` is the mesh with one axis dividing samples. A node
+then holds the mesh and its place in it. The mesh comes with the first
+strategy that needs it; it changes `config/devices.py`, `Splits` and
+`run_on_ranks`, not the nodes.
+
+Open until then: which rank runs a node placed on a single device in a run
+over several ranks (e.g. a solver on the CPU), and how the others get its
+values. Such a graph raises.
 
 ## Future features checked against this design
 
 | Feature | Fits by |
 |---|---|
 | Control flow on graph level (`Cond`, `Loop`, time stepping) | graphs DECISIONS: inner graphs as functions under `lax.cond`/`tf.cond`/`while_loop` |
-| FEM solves and hybrid FEM–NN training | own derivatives, NumPy nodes, conversion nodes |
+| FEM solves and hybrid FEM–NN training | own derivatives, nodes in NumPy, converting edges |
 | Adaptive sampling depending on the model | the sampler is a non-traceable step after a compiled region |
 | Varying point counts, meshes, refinement | recompiling per shape; padding with masks |
 | Adaptive loss weights, second-order and natural-gradient optimizers | losses by name from a run as function of the parameters |
@@ -539,3 +613,104 @@ which of its axes) comes with the first stage beyond data parallelism;
 | Recomputing activations to save memory | a `checkpoint(fn)` primitive, a flag of a GraphNode |
 | Mixed precision (R18) | the precision switch extended by a policy |
 | Export of a trained graph (ONNX, StableHLO, SavedModel) | a graph run is one function |
+
+## Moving between devices and backends
+
+### One `to` for device and backend (R4, R10)
+
+A device and a backend together say where data lives and what computes
+with it; moving to either goes over the same data. Separate methods per
+class (`to(device)`, `to_backend`) listed that data twice, by hand and by
+marks, and drifted apart. `to(device=None, backend=None)` of nodes,
+graphs, geometries, data sets and meshes runs one move (`moving` in
+`backends/moving.py`), which reads the marks; a class overrides
+`_moved_with` only for what a mark cannot say: a `ParameterNode` stays a
+parameter and is copied, a `DataLoader` moves its data sets only to the
+backend (the device is where its batches go) and drops what it prepared.
+A node records its placement in the base class (`Node.placement`, graphs
+DECISIONS "Devices"); a process holds one device, so the device derived from
+it is one also in a data-parallel training. Only a move to
+another backend counts for graphs (below): configurations do not depend on
+the device.
+
+### Marked attributes move, nothing else (R4)
+
+A move changes the node, graph or geometry itself, so the objects a
+user holds stay valid. What moves is declared by the classes:
+`BackendData[T]` (`backends/moving.py`) is `Annotated[T, mark]` on the
+attribute's declaration, inherited by subclasses and read once per class.
+Walking all attributes found the data too, but would also convert data a
+node keeps in another backend on purpose (NumPy arrays on the host) without
+anyone seeing it; names as strings or a registry like torch's buffers
+(`__setattr__` on every assignment) were the alternatives. A marked
+attribute may hold tensors, containers and objects that move themselves
+(nodes, graphs, geometries, data sets, meshes) and objects with marks of
+their own, whose `backend` is set too. The defaults
+of input ports move with their node (a fitted mean of a normalization). One
+move converts each object once and each tensor once, so shared data stays
+shared (a mesh's vertices and its geometry's points).
+
+The marks cannot be forgotten silently: after a move, a tensor of the old
+backend or on another device left in a moved object (through containers and Qewton's objects,
+not into nodes, graphs or marked objects, which a partial move may leave
+behind) raises, naming the attribute.
+
+### Tensors move with DLPack and share memory
+
+Where the target computes on the device of a tensor, the tensor moves with
+DLPack (`exchanged`, `from_exchanged` of each backend): it stays on its
+device and the moved tensor shares its memory. Measured on an A6000, torch
+to JAX: 2 GB in 0.17 ms shared, 6.9 ms with a copy on the GPU, 1.2 s
+through the host. Sharing needs no memory beyond what the data holds; a
+copy would double it while a move runs (a data set of 20 GB on a 48 GB
+GPU). After a move no Qewton object holds the old tensors, so sharing
+shows only through a tensor held outside, written in place. Only torch
+writes in place, and in Qewton only its optimizers write, the parameters:
+`ParameterNode` copies its values (`copy`), so a parameter is never shared.
+A tensor that is not dense in memory is made dense, as TensorFlow takes no
+other strides and JAX misreads them (a copy). Otherwise the data goes
+through the host (NumPy as the target of a tensor on a GPU).
+
+Each library has its own conditions, kept in its `exchanged`: torch exports
+a tensor on a GPU only while that GPU is current, which TensorFlow changes
+(it makes its last GPU current); TensorFlow exports only without a stream
+to wait on, so its computations are finished before, and keeps int32
+tensors in host memory also on a GPU, so their memory is reported as on the
+CPU and the move places the moved tensor on the device afterwards.
+
+### Graphs follow moves by a counter
+
+A node does not know the graphs it is part of. Every move counts
+(`moves()`); a graph matches again before its next plan, run, `config_of`
+or connection when moves happened since it matched last, and drops what it
+planned, compiled and computed. A comparison of two integers per run;
+after a move every graph matches once again, also those not involved.
+Back references from nodes to graphs would have to be kept through adding,
+removing, copying and loading.
+
+A graph with nodes of several backends needs `from_backend`: a part in
+NumPy next to a torch model is deliberate, and moving it along unnoticed is
+what the marks avoid.
+
+### Optimizer states in torch's terms (R2)
+
+All backends compute torch's algorithms, so their states mean the same:
+`OptimBackend.state_of` gives an optimizer's state as torch names it
+(Adam's moments, SGD's buffers, L-BFGS's history as lists), as NumPy
+arrays of the real views of the parameters, and `load_state` takes it,
+checking the kind of optimizer and the shapes. The kind is the type of the
+state (`AdamState`, `SGDState`, `LBFGSState`), which also names its fields
+and checks its shapes; the optimizer descriptions of `qewton.optim`
+(`Adam`, ...) are not used for it, since the backends do not depend on
+that package. TF and JAX keep L-BFGS's
+history at a fixed size, oldest first, unused entries zero: a taken entry
+has `ro > 0`, which tells the entries apart. torch keeps no Adam moments
+of a parameter that never got a gradient; its state gives them as zero,
+which they are in the other backends. Schedules carry their steps
+(`schedule_steps`); the learning rate follows from the phase and the
+schedule. Each backend translates only between its own state and this
+form, not between each pair.
+
+JAX's AMSGrad keeps optax's state type, but its `nu_max` is torch's
+`max_exp_avg_sq` (see "torch's optimizers in every backend"), so it
+carries over as it is.

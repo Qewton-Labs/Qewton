@@ -18,6 +18,7 @@ from qewton.config.devices import Device, cpu
 
 class NumPyBackend(ComputingBackend[np.ndarray]):
     default_dtype = np.ndarray
+    on_host = True
 
     math = NumpyMathBackend
     random = NumpyRandomBackend
@@ -74,6 +75,21 @@ class NumPyBackend(ComputingBackend[np.ndarray]):
     @classmethod
     def to_numpy(cls, data: np.ndarray) -> np.ndarray:
         return data
+
+    @classmethod
+    def exchanged(cls, data: np.ndarray) -> np.ndarray:
+        # other libraries take dense memory only (TensorFlow raises, JAX
+        # misreads other strides), which NumPy exports only if it may be written
+        data = np.ascontiguousarray(data)
+        return data if data.flags.writeable else data.copy()
+
+    @classmethod
+    def from_exchanged(cls, exchanged) -> np.ndarray:
+        return np.from_dlpack(exchanged)
+
+    @classmethod
+    def copy(cls, data: np.ndarray) -> np.ndarray:
+        return np.array(data, copy=True)
 
     @classmethod
     def save_data(cls, data, path: str | Path):

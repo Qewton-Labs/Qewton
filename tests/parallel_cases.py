@@ -6,13 +6,9 @@ import time."""
 
 def gpus() -> int:
     """The number of GPUs of this machine."""
-    from qewton.config.devices import cuda_available
+    from qewton.backends.torch.base import TorchBackend
 
-    if not cuda_available():
-        return 0
-    import torch
-
-    return torch.cuda.device_count()
+    return len(TorchBackend.available_devices()) - 1
 
 
 def _graphs(backend):
@@ -50,6 +46,20 @@ def _graphs(backend):
         model = qewton.FCN(in_neurons=X, hidden_neurons=8, out_neurons=U, n_hidden_layers=1)
         return supervised(model, loader(32, ([FeatureAxes(X)], [2]), ([FeatureAxes(U)], [1])))
 
+    def numpy_data():
+        # two nodes computing in NumPy between two models
+        from host_nodes import Cubic, Square
+
+        from qewton.backends.numpy.base import NumPyBackend
+        from qewton.graphs.control_nodes.graph_node import FromFunctionNode
+
+        H = qewton.Variable("h", 2)
+        first = qewton.FCN(in_neurons=X, hidden_neurons=8, out_neurons=H, n_hidden_layers=1, name="first")
+        last = qewton.FCN(in_neurons=H, hidden_neurons=8, out_neurons=U, n_hidden_layers=1, name="last")
+        cubic, square = Cubic(NumPyBackend), Square(NumPyBackend)
+        model = FromFunctionNode(lambda x: last(square(cubic(first(x)))), name="model", convert=True)
+        return supervised(model, loader(32, ([FeatureAxes(X)], [2]), ([FeatureAxes(U)], [1])))
+
     def cnn_data():
         axes = lambda: [FeatureAxes(shape=(2,)), GeometryAxes(shape=(4, 4))]  # noqa: E731
         model = qewton.CNN(in_channels=2, hidden_channels=4, out_channels=2, n_hidden_layers=1, kernel_size=(3, 3))
@@ -76,6 +86,7 @@ def _graphs(backend):
 
     return {
         "fcn-data": fcn_data,
+        "numpy-data": numpy_data,
         "cnn-data": cnn_data,
         "fno-data": fno_data,
         "pinn": pinn,
@@ -132,7 +143,7 @@ def whole_values(backend, devices: list) -> dict:
 
 
 #: The graphs every rank runs.
-NAMES = ("fcn-data", "cnn-data", "fno-data", "pinn")
+NAMES = ("fcn-data", "numpy-data", "cnn-data", "fno-data", "pinn")
 
 
 def all_losses(backend, devices: list) -> dict:
@@ -185,7 +196,7 @@ def trained(backend, name: str, optimizer: str, devices: list, save_path: str, c
     with use_backend(backend):
         graph, loss = _graphs(backend)[name]()
         graph.seed(0)
-        made = {"adam": Adam, "lbfgs": LBFGS}[optimizer](backend=backend)
+        made = {"adam": Adam, "lbfgs": LBFGS}[optimizer]()
         phase = OptimizationPhase(optimizer=made, lr=0.01, max_iterations=3)
         placement = devices[0] if len(devices) == 1 else DataParallel(devices)
         trainer = GraphBasedTrainer(
@@ -219,6 +230,38 @@ def all_trained(backend, devices: list, save_path: str) -> dict:
     }
 
 
+def continued(backend, placements: list, save_path: str, reset: bool = False) -> tuple[list, int]:
+    """The parameter values of fcn-data after a training on each of
+    `placements` (lists of devices) in turn with one trainer, and its number
+    of steps. It has a phase per kind of optimizer state: Adam (AMSGrad)
+    with a schedule, SGD with momentum, L-BFGS; with `reset`, their
+    optimizers start anew each time."""
+    import numpy as np
+
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.optim import LBFGS, SGD, Adam, GraphBasedTrainer, OptimizationPhase
+    from qewton.optim.trainer.optimizers.schedulers import StepLR
+
+    backend.random.set_seed(0)
+    with use_backend(backend):
+        graph, loss = _graphs(backend)["fcn-data"]()
+        graph.seed(0)
+        phases = [
+            OptimizationPhase(Adam(), 0.01, 3, {"amsgrad": True}, StepLR(step_size=2, gamma=0.5)),
+            OptimizationPhase(SGD(), 0.01, 3, {"momentum": 0.9}),
+            OptimizationPhase(LBFGS(), 0.1, 2, {"max_iter": 3, "history_size": 3}),
+        ]
+        trainer = GraphBasedTrainer(phases, [graph], [loss.node], save_path=save_path, enable_logging=False, compile=False)
+        for devices in placements:
+            trainer.set_device(devices[0] if len(devices) == 1 else DataParallel(devices))
+            if reset:
+                trainer.reset_optimizers()
+            trainer.run(show_progress=False)
+        values = [np.asarray(backend.to_numpy(value)) for value in trainer.trainable_parameters.values()]
+        return values, trainer.train_state.iteration
+
+
 def warnings_of_training(backend, devices: list, save_path: str) -> list[str]:
     """The messages of the runtime warnings of a training of fcn-data with
     Adam, compiled as whole steps, placed on `devices`."""
@@ -245,7 +288,7 @@ def failing_training(backend, devices: list, save_path: str, failure_name: str) 
     with use_backend(backend):
         graph, loss = _graphs(backend)["fcn-data"]()
         trainer = GraphBasedTrainer(
-            [OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=8)], [graph], [loss.node],
+            [OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=8)], [graph], [loss.node],
             callbacks=[FailsOnRank(Failure[failure_name])], device=DataParallel(devices), save_path=save_path,
             enable_logging=False,
         )
@@ -279,7 +322,7 @@ def logged(backend, devices: list, save_path: str) -> dict:
     with use_backend(backend):
         graph, loss = _graphs(backend)["fcn-data"]()
         graph.seed(0)
-        phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=3)
+        phase = OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=3)
         placement = devices[0] if len(devices) == 1 else DataParallel(devices)
         trainer = GraphBasedTrainer(
             [phase], [graph], [loss.node], callbacks=[CSVLogger()], device=placement,
@@ -310,7 +353,7 @@ def measured(backend, devices: list, save_path: str) -> tuple[dict, dict]:
         graph.seed(0)
         callbacks = [TrainingTimeCallback(window=3), MemoryCallback(), TraceCallback(units=2, skip=1), MemorySplitCallback()]
         trainer = GraphBasedTrainer(
-            [OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=8)], [graph], [loss.node],
+            [OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=8)], [graph], [loss.node],
             callbacks=list(callbacks), device=devices[0] if len(devices) == 1 else DataParallel(devices),
             save_path=save_path, enable_logging=False, compile=False,
         )
@@ -321,3 +364,32 @@ def measured(backend, devices: list, save_path: str) -> tuple[dict, dict]:
             for name, rows in callback.report.tables.items()
         }
         return dict(trainer.train_state.callback_info), ranks
+
+
+def node_placements(backend, name: str, devices: list, one_by_one: bool) -> tuple:
+    """Graph `name` placed over `devices`, as a whole or node by node: the
+    placement and the device of every node, inside GraphNodes too, the part
+    of its samples each source provides, and the training loss of a run."""
+    import numpy as np
+
+    from qewton.backends import use_backend
+    from qewton.config.devices import DataParallel
+    from qewton.data.dataloaders.base import DataNode
+    from qewton.optim.base import EvaluationPhase
+    from qewton.graphs.control_nodes.graph_node import nodes_inside
+
+    placement = DataParallel(devices)
+    with use_backend(backend):
+        graph, loss = _graphs(backend)[name]()
+        graph.seed(0)
+        graph.setup()
+        if one_by_one:
+            for node in graph.nodes:
+                node.to(placement)
+        else:
+            graph.to(placement)
+        nodes = nodes_inside(graph.nodes)
+        placements = [(node.name, node.placement, node.device) for node in nodes]
+        parts = [node._part for node in nodes if isinstance(node, DataNode)]
+        graph.run(EvaluationPhase.TRAIN)
+        return placements, parts, float(np.asarray(backend.to_numpy(graph.value_of(loss))))

@@ -71,7 +71,6 @@ class GridEmbeddingND(Node[TensorType]):
             self.batch_axes,
             FeatureAxes(shape=(self.in_channels,)),
             self.geo_axes,
-            dtype=self.backend.default_dtype,
         )
 
     def out_data_config(self) -> DC:
@@ -79,7 +78,6 @@ class GridEmbeddingND(Node[TensorType]):
             self.batch_axes,
             FeatureAxes(shape=(self.out_channels,)),
             self.geo_axes,
-            dtype=self.backend.default_dtype,
         )
 
     def forward(

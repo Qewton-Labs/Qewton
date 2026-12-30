@@ -11,13 +11,14 @@ import numpy as np
 
 from qewton.backends import resolve_backend
 from qewton.backends.base import ComputingBackend
-from qewton.config.devices import cpu
+from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Int64
 from qewton.config.axes import EllipsisAxes, EllipsisDim
 from qewton.config import DataConfiguration
 
 from qewton.config.saving.loading import Deserializer
 from qewton.data.datasets.base import DataSet
+from qewton.backends.moving import BackendData, moving
 
 
 class ArrayLikeDataSet(DataSet):
@@ -48,6 +49,8 @@ class ArrayLikeDataSet(DataSet):
         ValueError: If no backend is given and none can be inferred from the
             data, or if a variable name appears in several data configs.
     """
+
+    _data: BackendData[list]
 
     def __init__(
         self,
@@ -170,11 +173,15 @@ class ArrayLikeDataSet(DataSet):
         formats override this."""
         return [self.backend.load_data(p) for p in self.data_paths]  # type: ignore
 
-    def to(self, device):
-        """Moves the data to the given device, e.g. "cpu" or "cuda"."""
-        self._data = [
-            None if item is None else self.backend.to(item, device) for item in self._data
-        ]
+    def to(self, device: Device | str | None = None, backend: type[ComputingBackend] | None = None):
+        """Move the data to `device` and `backend`, e.g. to the GPU; None
+        keeps each (see :meth:`~qewton.graphs.nodes.Node.to`).
+
+        Returns:
+            ArrayLikeDataSet: This data set.
+        """
+        with moving(self, device, backend):
+            pass
         return self
 
     def __len__(self) -> int:

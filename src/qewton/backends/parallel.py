@@ -9,20 +9,22 @@ import multiprocessing.connection
 import os
 import pickle
 import queue
+import random
 import socket
 import threading
 import time
 import traceback
 from abc import abstractmethod
+from contextlib import contextmanager
 from enum import Enum
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
 from qewton.backends.base import Backend, TensorType
 from qewton.backends.profile import Component, Scope
-from qewton.config.devices import CPU, Device
+from qewton.config.devices import CPU, DataParallel, Device
 
 if TYPE_CHECKING:
     from qewton.backends.base import ComputingBackend
@@ -145,6 +147,16 @@ def gathered(backend: type[ComputingBackend], value: Any) -> list[Any]:
     padded[: data.size] = data
     every = backend.to_numpy(backend.parallel.all_gather(backend.build_tensor(padded, qd.Int32))).reshape(world, -1)
     return [pickle.loads(row[:size].astype(np.uint8).tobytes()) for row, size in zip(every, sizes)]
+
+
+def check_ranks(backend: type[ComputingBackend], placement: Device | DataParallel) -> None:
+    """Raise a `ValueError` unless as many ranks run as `placement` has
+    devices."""
+    if backend.parallel.world() != placement.world:
+        raise ValueError(
+            f"The computation is placed over {placement.world} devices but runs on "
+            f"{backend.parallel.world()} ranks; run it on ranks (`run_on_ranks` or a launcher)."
+        )
 
 
 def agreed(backend: type[ComputingBackend], value: int) -> int:
@@ -286,21 +298,50 @@ def _end_with(controller) -> None:
     os._exit(1)
 
 
-def _free_ports(count: int) -> int:
-    """The first of `count` consecutive ports free on this machine."""
-    while True:
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            first = probe.getsockname()[1]
-        if first + count > 65536:
-            continue
-        try:
-            for port in range(first, first + count):
-                with socket.socket() as probe:
-                    probe.bind(("127.0.0.1", port))
-        except OSError:
-            continue
-        return first
+#: The ports ranks listen on, below those systems give to programs that ask
+#: for any port (from 32768 on Linux), in blocks of `_BLOCK`.
+_PORTS = range(20000, 32000)
+_BLOCK = 120
+
+
+@contextmanager
+def reserved_ports(count: int) -> Iterator[int]:
+    """The first of `count` consecutive free ports of this machine, which no
+    other call gets, in any process, until the context ends.
+
+    The ports themselves are left closed, for the ranks to open. Reserved is
+    their block, by holding its first port open; the system closes it if the
+    process ends.
+
+    Raises:
+        ValueError: If a block has fewer than `count` ports.
+        RuntimeError: If no block is free.
+    """
+    if count >= _BLOCK:
+        raise ValueError(f"At most {_BLOCK - 1} ports can be reserved at once, not {count}.")
+    blocks = list(_PORTS[::_BLOCK])
+    random.SystemRandom().shuffle(blocks)  # leaves the seeds of the caller alone
+    for block in blocks:
+        with socket.socket() as guard:
+            if _opens(guard, block) and all(_is_free(port) for port in range(block + 1, block + 1 + count)):
+                yield block + 1
+                return
+    raise RuntimeError(f"No {count} consecutive ports are free between {_PORTS.start} and {_PORTS.stop}.")
+
+
+def _opens(opened: socket.socket, port: int) -> bool:
+    """Opens `port` on all addresses of the machine, as ranks do; whether it
+    was free."""
+    try:
+        opened.bind(("", port))
+    except OSError:
+        return False
+    return True
+
+
+def _is_free(port: int) -> bool:
+    with socket.socket() as probe:
+        return _opens(probe, port)
 
 
 def run_on_ranks(
@@ -341,45 +382,46 @@ def run_on_ranks(
     world = len(devices)
     gpus = ["" if isinstance(device, CPU) else str(device.index) for device in devices]
     payload = _dumps((function, args))
-    coordinator = f"127.0.0.1:{_free_ports(len(devices))}"
-    context = mp.get_context("spawn")
-    results = context.Queue()
-    # the payload goes through a pipe of its own, not with the process: a
-    # rank that ends before reading it then breaks the pipe, where the
-    # start of a process would wait for it forever
-    receivers, senders = zip(*(context.Pipe(duplex=False) for _ in range(world)))
-    ranks = [
-        context.Process(
-            target=_rank, args=(backend, receivers[rank], rank, world, coordinator, gpus[rank], results), daemon=True
-        )
-        for rank in range(world)
-    ]
-    for process, receiver, sender in zip(ranks, receivers, senders):
-        process.start()
-        receiver.close()
-        threading.Thread(target=_send, args=(sender, payload), daemon=True).start()
-    deadline = None if timeout is None else time.monotonic() + timeout
-    values: dict[int, Any] = {}
-    try:
-        while len(values) < world:
-            try:
-                rank, error, value = results.get(timeout=0.2)
-            except queue.Empty:
-                crash = _crash(ranks, values, (None,)) if results.empty() else None
-                if crash is not None:
-                    raise crash
-                if deadline is not None and time.monotonic() > deadline:
-                    raise TimeoutError(f"The ranks took longer than {timeout} s.")
-                continue
-            if error is not None:
-                raised, text = error
-                cause = _RemoteTraceback(f"\n\nRank {rank}:\n{text}")
-                # a rank that lost a crashed rank raises too: the crash is the cause
-                crash = _crash(ranks, values, (None, 0))  # a rank that reported an error ends with 0
-                raise (raised if crash is None else crash) from cause
-            values[rank] = pickle.loads(value)
-    finally:
-        _end(ranks, grace=10.0 if len(values) == world else 0.0)
+    with reserved_ports(world) as port:
+        coordinator = f"127.0.0.1:{port}"
+        context = mp.get_context("spawn")
+        results = context.Queue()
+        # the payload goes through a pipe of its own, not with the process: a
+        # rank that ends before reading it then breaks the pipe, where the
+        # start of a process would wait for it forever
+        receivers, senders = zip(*(context.Pipe(duplex=False) for _ in range(world)))
+        ranks = [
+            context.Process(
+                target=_rank, args=(backend, receivers[rank], rank, world, coordinator, gpus[rank], results), daemon=True
+            )
+            for rank in range(world)
+        ]
+        for process, receiver, sender in zip(ranks, receivers, senders):
+            process.start()
+            receiver.close()
+            threading.Thread(target=_send, args=(sender, payload), daemon=True).start()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        values: dict[int, Any] = {}
+        try:
+            while len(values) < world:
+                try:
+                    rank, error, value = results.get(timeout=0.2)
+                except queue.Empty:
+                    crash = _crash(ranks, values, (None,)) if results.empty() else None
+                    if crash is not None:
+                        raise crash
+                    if deadline is not None and time.monotonic() > deadline:
+                        raise TimeoutError(f"The ranks took longer than {timeout} s.")
+                    continue
+                if error is not None:
+                    raised, text = error
+                    cause = _RemoteTraceback(f"\n\nRank {rank}:\n{text}")
+                    # a rank that lost a crashed rank raises too: the crash is the cause
+                    crash = _crash(ranks, values, (None, 0))  # a rank that reported an error ends with 0
+                    raise (raised if crash is None else crash) from cause
+                values[rank] = pickle.loads(value)
+        finally:
+            _end(ranks, grace=10.0 if len(values) == world else 0.0)
     return [values[rank] for rank in range(world)]
 
 

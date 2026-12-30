@@ -35,6 +35,11 @@ is done they are folded into the package's documents and deleted.
   code only after it is agreed. Decided points are not reopened.
 - Where a quick mechanism seems enough, look for the concept and its
   place instead.
+- Larger designs are checked before code against
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
+  [docs/USE_CASES.md](docs/USE_CASES.md); say what they do not cover.
+  What is postponed still gets its place and name. A design is ready when
+  no open question would change a concept.
 - Commits only when asked.
 - Tests: `python -m pytest -q -p no:cacheprovider -n 8 --dist worksteal`
   while working; add `--slow` (examples, tests in processes of their own,

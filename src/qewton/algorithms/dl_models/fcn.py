@@ -195,12 +195,10 @@ class FFN(GraphNode, Generic[TensorType]):
             return DataConfiguration(
                 self.ellipsis_axes,
                 FeatureAxes(variable=self.input_var),
-                dtype=self.backend.default_dtype,
             )
         return DataConfiguration(
             self.ellipsis_axes,
             FeatureAxes(shape=(AxesDim(self.in_neurons),)),
-            dtype=self.backend.default_dtype,
         )
 
     def out_data_config(self):
@@ -211,17 +209,14 @@ class FFN(GraphNode, Generic[TensorType]):
                 axis, given by the output variable or the number of output
                 neurons.
         """
-        b_end = self.backend.default_dtype
         if self.output_var is not None:
             return DataConfiguration(
                 self.ellipsis_axes,
                 FeatureAxes(variable=self.output_var),
-                dtype=b_end,
             )
         return DataConfiguration(
             self.ellipsis_axes,
             FeatureAxes(shape=(AxesDim(self.out_neurons),)),
-            dtype=b_end,
         )
 
     def forward(

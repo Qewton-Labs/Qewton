@@ -1,46 +1,32 @@
 from typing import Any
 
 from qewton.backends.base import DeepLearningBackend
-from qewton.backends.selection import backend_or_in_use
 
 
 class Optimizer:
     """
     Base class for all optimizers.
 
-    This class provides a common interface for building optimizer instances
-    for different deep learning backends (e.g., PyTorch, TensorFlow).
+    An optimizer describes how parameters are optimized, in every deep
+    learning backend; it is built for the backend of the parameters when
+    its optimization phase starts (see
+    :class:`~qewton.optim.trainer.training_controllers.OptimizationPhase`).
     """
 
-    def __init__(self, backend: DeepLearningBackend | None = None) -> None:
+    def build_optimizer(self, backend: type[DeepLearningBackend]):
         """
-        Initializes the Optimizer with a specified backend.
-        Args:
-            backend (Backend, optional): The deep learning backend to use.
-                                         Defaults to the backend in use.
-        """
-        self.backend = backend_or_in_use(backend)
-
-    def build_optimizer(self):
-        """
-        Abstract method to build and return an optimizer instance specific to the backend.
+        The optimizer of `backend` this optimizer describes.
         Raises:
             NotImplementedError: This method must be implemented by subclasses.
         """
         raise NotImplementedError("Optimizers are implemented via subclasses.")
 
-    def __call__(self, *args: Any, **kwds: Any) -> Any:
+    def __call__(self, backend: type[DeepLearningBackend], *args: Any, **kwds: Any) -> Any:
         """
-        Allows the optimizer instance to be called directly, building and returning
-        the backend-specific optimizer with the provided arguments.
+        The optimizer object of `backend` for the arguments, e.g. the
+        parameters and the learning rate.
         """
-        optimizer_obj = self.build_optimizer()
-        return optimizer_obj(*args, **kwds)
-
-
-##################################################################################
-# TODO: Add more optimizers and their respective implementations here.
-# Also add some documentation.
+        return self.build_optimizer(backend)(*args, **kwds)
 
 
 class Adam(Optimizer):
@@ -48,15 +34,11 @@ class Adam(Optimizer):
     Adam optimizer implementation for various backends.
     """
 
-    def build_optimizer(self):
+    def build_optimizer(self, backend: type[DeepLearningBackend]):
         """
-        Builds and returns the Adam optimizer from the specified backend library.
-        Returns:
-            Any: The backend-specific Adam optimizer class or function.
-        Raises:
-            NotImplementedError: If Adam is not implemented for the current backend.
+        The Adam optimizer of `backend`.
         """
-        return self.backend.optim.adam
+        return backend.optim.adam
 
 
 class SGD(Optimizer):
@@ -64,15 +46,11 @@ class SGD(Optimizer):
     Stochastic Gradient Descent (SGD) optimizer implementation for various backends.
     """
 
-    def build_optimizer(self):
+    def build_optimizer(self, backend: type[DeepLearningBackend]):
         """
-        Builds and returns the SGD optimizer from the specified backend library.
-        Returns:
-            Any: The backend-specific SGD optimizer class or function.
-        Raises:
-            NotImplementedError: If SGD is not implemented for the current backend.
+        The SGD optimizer of `backend`.
         """
-        return self.backend.optim.sgd
+        return backend.optim.sgd
 
 
 class LBFGS(Optimizer):
@@ -80,13 +58,8 @@ class LBFGS(Optimizer):
     L-BFGS optimizer implementation.
     """
 
-    def build_optimizer(self):
+    def build_optimizer(self, backend: type[DeepLearningBackend]):
         """
-        Builds and returns the L-BFGS optimizer from the specified backend library.
-        Returns:
-            Any: The backend-specific L-BFGS optimizer class or function.
-        Raises:
-            NotImplementedError: If L-BFGS is not implemented for the current backend.
+        The L-BFGS optimizer of `backend`.
         """
-        return self.backend.optim.lbfgs
-
+        return backend.optim.lbfgs

@@ -12,13 +12,11 @@ except ImportError:
 from qewton.algorithms.dl_models.convolutions.cnn import CNN
 from qewton.algorithms.building_blocks.activation_functions import ReLU, Tanh
 from qewton.backends.base import DeepLearningBackend
-from qewton.config.devices import cpu, cuda, cuda_available
-from backend_registry import DL_BACKENDS
+from backend_registry import DEVICES, DL_BACKENDS
 
 
 
-
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 class TestCNNInitialization:

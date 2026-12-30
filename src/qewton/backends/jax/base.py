@@ -8,13 +8,15 @@ from pathlib import Path
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
 import jax  # noqa: E402
+import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 
 # Float64 (the dtypes of the library include it) needs x64 in JAX.
 jax.config.update("jax_enable_x64", True)
 
+from jax._src.core import trace_state_clean  # noqa: E402  no public API tells whether JAX traces
 from qewton.backends.base import DeepLearningBackend, checked_outputs, load_array, save_array  # noqa: E402
-from qewton.backends.jax.device import get_jax_device, qewton_device  # noqa: E402
+from qewton.backends.jax.device import computing_on, get_jax_device, on_device_of, qewton_device  # noqa: E402
 from qewton.backends.jax.dtypes import DTYPES  # noqa: E402
 from qewton.backends.jax.grad import JaxGradBackend  # noqa: E402
 from qewton.backends.jax.linalg import JaxLinAlgBackend  # noqa: E402
@@ -53,6 +55,7 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
     parallel = JaxParallelBackend
 
     default_dtype = jax.Array
+    compiles_host_calls = True
 
     dtypes = DTYPES
 
@@ -76,14 +79,34 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
         while isinstance(data, jax.core.Tracer):
             # JVP tracers keep their primal, batching tracers their value
             data = getattr(data, "primal", getattr(data, "val", None))
-        if data is None:
+        if not isinstance(data, jax.Array):  # e.g. a jaxpr variable under `jit`
             return qewton_device(jax.local_devices()[0])
         (device,) = data.devices()
         return qewton_device(device)
 
     @classmethod
+    def placed(cls, values: tuple | list):
+        return on_device_of(values)
+
+    @classmethod
+    def on(cls, device: Device | str):
+        return computing_on(device)
+
+    @classmethod
     def to(cls, data: jax.Array, device) -> jax.Array:
         return jax.device_put(data, get_jax_device(device))
+
+    @classmethod
+    def exchanged(cls, data: jax.Array) -> jax.Array:
+        return data.block_until_ready()
+
+    @classmethod
+    def from_exchanged(cls, exchanged) -> jax.Array:
+        return jax.dlpack.from_dlpack(exchanged)
+
+    @classmethod
+    def copy(cls, data: jax.Array) -> jax.Array:
+        return jnp.array(data, copy=True)
 
     @classmethod
     def move_to_same_device(cls, data, reference) -> jax.Array:
@@ -142,8 +165,15 @@ class JaxBackend(DeepLearningBackend[jax.Array]):
 
     @classmethod
     def _numpy_call(cls, f, args, results) -> tuple:
-        """`jax.pure_callback`: runs in jitted and differentiated code
+        """`jax.pure_callback` in jitted and differentiated code
         (sequentially under `vmap`)."""
+        if trace_state_clean() and not any(cls.is_traced(arg) for arg in args):
+            return super()._numpy_call(f, args, results)
+        if any(shape is None or None in shape for shape, _ in results):
+            raise ValueError(
+                "JAX compiles a call of a NumPy function only with the shapes of its outputs, but a size is not "
+                "known. Declare it in the data configuration of the output, or run without compilation."
+            )
         shapes = tuple(jax.ShapeDtypeStruct(tuple(shape), DTYPES.native(dtype)) for shape, dtype in results)
 
         def on_host(*arrays):

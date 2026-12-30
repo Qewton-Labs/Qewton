@@ -418,7 +418,7 @@ class NumpyMathBackend(MathBackend[np.ndarray]):
     @staticmethod
     def trapezoid(y: Any, x: Any = None, dx: float = 1.0, axis: int = -1) -> np.ndarray:
         # np.trapezoid was added in 1.25.0, older versions use np.trapz
-        func = getattr(np, "trapezoid", getattr(np, "trapz"))
+        func = np.trapezoid if hasattr(np, "trapezoid") else np.trapz  # NumPy 2 removed trapz
         return func(y, x=x, dx=dx, axis=axis)
 
     @staticmethod

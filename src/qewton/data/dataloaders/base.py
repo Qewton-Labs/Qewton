@@ -2,15 +2,16 @@
 Base classes for data loading and node-based data sampling in the graph.
 """
 
-from abc import abstractmethod
 from typing import TYPE_CHECKING
 
 from qewton.graphs.nodes import NodeState
 from qewton.graphs.node_properties import NodeProperty
 from qewton.backends import Backend, TensorType
+from qewton.backends.moving import Move
+from qewton.backends.parallel import check_ranks
 from qewton.backends.profile import Component
 from qewton.config.axes import Axes
-from qewton.config.devices import Device, cpu
+from qewton.config.devices import cpu
 from qewton.config.saving.saving import Transient
 
 from qewton.optim.base import EvaluationPhase
@@ -65,10 +66,29 @@ class PhaseBatchSize(HyperParameter):
 
 
 class DataNode(Node[TensorType]):
-    """
-    Creates a DataNode which task is to generate/load data for evaluation
-    in the graph. This is a base class and should be subclassed for
-    specific data loading implementations.
+    """A source of the graph: a node without inputs that gives samples.
+
+    Data that exists is a :class:`~qewton.data.datasets.DataSet` for a
+    :class:`~qewton.data.dataloaders.data_loader.DataLoader`. A subclass of
+    DataNode makes its samples itself: it declares its output ports and
+    :attr:`sample_axes`, and :meth:`samples` makes `n` samples on
+    :attr:`device`. The part of a rank is taken here::
+
+        class Noise(DataNode):
+            properties = DataNode.properties | {NodeProperty.RANDOM}
+
+            def __init__(self, n):
+                super().__init__(batch_size=n)
+                self.axes = BatchAxes(AxesDim(self._phase_batch_size))
+                config = DataConfiguration(self.axes, FeatureAxes(Z))
+                self._output_ports = [OutputPort(config, self, name="z")]
+
+            @property
+            def sample_axes(self):
+                return self.axes
+
+            def samples(self, n):
+                return self.backend.random.normal((n, Z.dim), device=self.device)
 
     A data node is only `STATEFUL`: every run gives the next batch or new
     samples, drawn with its own random numbers outside the backend's
@@ -93,8 +113,8 @@ class DataNode(Node[TensorType]):
 
     properties = frozenset({NodeProperty.STATEFUL})
     component = Component.DATA
-    #: The device it provides data on; a loaded node provides it on the CPU.
-    _device = Transient(cpu)
+    #: Where it provides data; a node never placed provides it on the CPU.
+    _placement = Transient(cpu)
     #: (rank, world): the part of its samples it provides (`provide_part`).
     _part = Transient((0, 1))
     #: Whether the parts of the samples it provided last are of the same
@@ -162,20 +182,71 @@ class DataNode(Node[TensorType]):
             return self.test_batch_size
         return self.batch_size
 
-    @abstractmethod
     def __len__(self) -> int:
-        pass
+        """The number of batches until the samples repeat; 1 for a source
+        without an end."""
+        return 1
 
     @property
     def training_batches(self) -> int:
+        """The number of batches of an epoch of training."""
         return len(self)
+
+    def samples(self, n: int) -> TensorType | tuple[TensorType, ...]:
+        """`n` samples for the current step (:attr:`step`) and phase
+        (:attr:`mode`), on :attr:`device`: the first axis of every value
+        counts them.
+
+        A node with `NodeProperty.RANDOM` draws them with
+        ``self.backend.random``, from the key of the run; `n` is then the
+        rank's part. Any other gives the samples of all ranks, the same on
+        each.
+
+        Returns:
+            The value of the output port, or a tuple of one value per port.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not make samples.")
+
+    @property
+    def draws_its_part(self) -> bool:
+        """Whether a rank draws its part of the samples on its own; else it
+        takes the part from the samples of all ranks."""
+        return NodeProperty.RANDOM in self.properties
+
+    def forward(self) -> TensorType | tuple[TensorType, ...]:
+        """The samples of one batch; in a run placed over several ranks the
+        rank's part of them."""
+        n = self.current_batch_size
+        if self._part == (0, 1) or self.sample_axes is None:
+            return self.samples(n)
+        if self.draws_its_part:
+            part = self._part_of(n)
+            return self.samples(part.stop - part.start)
+        values = self.samples(n)
+        if not isinstance(values, tuple):
+            return values[self._part_of(self.backend.math.shape(values)[0])]
+        part = self._part_of(self.backend.math.shape(values[0])[0])
+        return tuple(value[part] for value in values)
 
     def provide_part(self, rank: int, world: int) -> None:
         """Provide only the part of rank `rank` of `world` ranks of the
         samples of every batch: an equal, contiguous part along
-        `sample_axes` (rank 0 the first). Set by a graph placed over
-        several ranks (`Graph.to`); `provide_part(0, 1)` provides all."""
+        `sample_axes` (rank 0 the first). Follows from the placement of the
+        node (:meth:`to`); `provide_part(0, 1)` provides all."""
         self._part = (rank, world)
+
+    def _moved_with(self, move: Move) -> None:
+        """As :meth:`Node._moved_with`; placed over several ranks, the node
+        provides the part of this rank from now on, else all samples."""
+        world = 1 if move.placement is None else move.placement.world
+        if world > 1:
+            check_ranks(self.backend, move.placement)
+        super()._moved_with(move)
+        if move.placement is None:
+            return
+        part = (self.backend.parallel.rank(), world) if world > 1 else (0, 1)
+        if part != self._part:
+            self.provide_part(*part)
 
     def _part_of(self, n: int) -> slice:
         """The positions of this node's part among `n` samples: consecutive
@@ -231,19 +302,10 @@ class DataNode(Node[TensorType]):
                 data provision capability.
 
         Returns:
-            bool: If True, the node can provide data in the specified phase,
-                otherwise, False.
+            bool: If True (the default), the node can provide data in the
+                specified phase, otherwise, False.
         """
-        return False
-
-    def to(self, device: str | Device):
-        """Move the data node to the specified device.
-
-        Args:
-            device (str, Device): The device to move the data node to
-                (e.g., 'cpu', 'cuda').
-        """
-        self._device = device
+        return True
 
     def visualize(
         self,

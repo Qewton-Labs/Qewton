@@ -7,6 +7,7 @@ from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Int32, Float32
 from qewton.config.saving.saving import Serializable
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData, moving
 
 
 class Mesh(Serializable, Generic[TensorType]):
@@ -32,6 +33,18 @@ class Mesh(Serializable, Generic[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional):
             Defaults to the backend in use.
     """
+
+    vertices: BackendData[TensorType]
+    cells: BackendData[TensorType]
+    cell_markers: BackendData[TensorType | None]
+    faces: BackendData[TensorType | None]
+    face_markers: BackendData[TensorType | None]
+    cell_volumes: BackendData[TensorType | None]
+    cell_probability_weights: BackendData[TensorType | None]
+    boundary_normals: BackendData[TensorType]
+    boundary_normals_at_vertex: BackendData[TensorType]
+    boundary_faces: BackendData[TensorType | None]
+    parent_cell_mapping: BackendData[TensorType | None]
 
     def __init__(
         self,
@@ -414,39 +427,15 @@ class Mesh(Serializable, Generic[TensorType]):
         )
         return self.backend.to(self.vertices, device=device)[idx], idx
 
-    def to(self, device: Device | str = cpu) -> Mesh:
-        """Move all data of this mesh to `device`.
-
-        Args:
-            device (Device | str, optional): The target device. Defaults to cpu.
+    def to(self, device: Device | str | None = None, backend: type[ComputingBackend] | None = None) -> Mesh:
+        """Move this mesh's data to `device` and `backend`; None keeps each
+        (see :meth:`~qewton.geometries.base.Geometry.to`).
 
         Returns:
             Mesh: This mesh.
         """
-        self.vertices = self.backend.to(self.vertices, device=device)
-        self.cells = self.backend.to(self.cells, device=device)
-        if self.cell_markers is not None:
-            self.cell_markers = self.backend.to(self.cell_markers, device=device)
-        if self.faces is not None:
-            self.faces = self.backend.to(self.faces, device=device)
-        if self.face_markers is not None:
-            self.face_markers = self.backend.to(self.face_markers, device=device)
-        if self.cell_volumes is not None:
-            self.cell_volumes = self.backend.to(self.cell_volumes, device=device)
-        if self.cell_probability_weights is not None:
-            self.cell_probability_weights = self.backend.to(
-                self.cell_probability_weights, device=device
-            )
-        self.boundary_normals = self.backend.to(self.boundary_normals, device=device)
-        self.boundary_normals_at_vertex = self.backend.to(
-            self.boundary_normals_at_vertex, device=device
-        )
-        if getattr(self, "boundary_faces", None) is not None:
-            self.boundary_faces = self.backend.to(self.boundary_faces, device=device)
-        if self.parent_cell_mapping is not None:
-            self.parent_cell_mapping = self.backend.to(
-                self.parent_cell_mapping, device=device
-            )
+        with moving(self, device, backend):
+            pass
         return self
 
     def sample_grid_from_vertices(

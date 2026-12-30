@@ -1,9 +1,12 @@
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from enum import Enum
 from math import prod
 from typing import Any, NamedTuple
+
+import numpy as np
 
 from qewton.backends.base import Backend, TensorType
 from qewton.backends.profile import Component, Scope
@@ -134,6 +137,128 @@ class Schedule:
         self.optimizer.learning_rate = self.rate(self.optimizer.base_lr, self.steps)
 
 
+_RESET = "reset the optimization phase (`reset`) to start it anew."
+
+
+@dataclass
+class OptimizerState:
+    """The state of an optimizer in torch's terms, as NumPy arrays, the
+    same in every backend (`OptimBackend.state_of`): an optimizer of
+    another backend for the same parameters loads it and goes on as the
+    first would, as all backends compute torch's algorithms. Arrays of a
+    parameter are those of its real view (`view_as_real` for a complex
+    one). The learning rate is not part of it: it comes from the
+    optimization phase and its schedule."""
+
+    def check(self, shapes: list[tuple[int, ...]]) -> None:
+        """Raise unless this is a state for parameters whose real views
+        have `shapes`."""
+
+    @staticmethod
+    def _check_per_parameter(name: str, arrays: list | None, shapes: list[tuple[int, ...]]) -> None:
+        if arrays is None:
+            return
+        found = [None if a is None else tuple(np.shape(a)) for a in arrays]
+        if len(found) != len(shapes) or any(f is not None and f != s for f, s in zip(found, shapes)):
+            raise ValueError(f"The optimizer state holds {name} of shapes {found}, the parameters "
+                             f"have {shapes}; {_RESET}")
+
+
+@dataclass
+class AdamState(OptimizerState):
+    """The state of Adam (and AMSGrad), one array per parameter; the
+    moments are None before the first step."""
+
+    #: The steps taken.
+    step: int = 0
+    exp_avg: list[np.ndarray] | None = None
+    exp_avg_sq: list[np.ndarray] | None = None
+    #: The maximum of `exp_avg_sq` so far; with `amsgrad` only.
+    max_exp_avg_sq: list[np.ndarray] | None = None
+
+    def check(self, shapes: list[tuple[int, ...]]) -> None:
+        self._check_per_parameter("exp_avg", self.exp_avg, shapes)
+        self._check_per_parameter("exp_avg_sq", self.exp_avg_sq, shapes)
+        self._check_per_parameter("max_exp_avg_sq", self.max_exp_avg_sq, shapes)
+
+
+@dataclass
+class SGDState(OptimizerState):
+    """The state of SGD: a momentum buffer per parameter; None before the
+    first step or without momentum."""
+
+    momentum_buffer: list[np.ndarray | None] | None = None
+
+    def check(self, shapes: list[tuple[int, ...]]) -> None:
+        self._check_per_parameter("momentum_buffer", self.momentum_buffer, shapes)
+
+
+@dataclass
+class LBFGSState(OptimizerState):
+    """The state of L-BFGS, as in `torch.optim.LBFGS`: vectors of the flat
+    parameters (the real views, one after another). Everything but the
+    counts is None before the first step."""
+
+    func_evals: int = 0
+    n_iter: int = 0
+    #: The last direction and step size.
+    d: np.ndarray | None = None
+    t: float | None = None
+    #: The history of changes of the gradient and of the parameters,
+    #: oldest first, and their inverse products.
+    old_dirs: list[np.ndarray] = field(default_factory=list)
+    old_stps: list[np.ndarray] = field(default_factory=list)
+    ro: list[float] = field(default_factory=list)
+    H_diag: float | None = None
+    prev_flat_grad: np.ndarray | None = None
+    prev_loss: float | None = None
+
+    @property
+    def started(self) -> bool:
+        """Whether a step was taken."""
+        return self.d is not None
+
+    def check(self, shapes: list[tuple[int, ...]]) -> None:
+        size = sum(int(np.prod(s)) for s in shapes)
+        if self.prev_flat_grad is not None and np.size(self.prev_flat_grad) != size:
+            raise ValueError(f"The L-BFGS state is of {np.size(self.prev_flat_grad)} parameters, the "
+                             f"optimizer has {size}; {_RESET}")
+
+
+def check_state(state: OptimizerState, expected: type[OptimizerState],
+                shapes: list[tuple[int, ...]]) -> None:
+    """Raise unless `state` is a state of `expected` for parameters whose
+    real views have `shapes`, e.g. before an optimizer loads it."""
+    if not isinstance(state, expected):
+        raise ValueError(f"The optimizer state is a {type(state).__name__}, the optimizer needs "
+                         f"a {expected.__name__}; {_RESET}")
+    state.check(shapes)
+
+
+def lbfgs_history_to_lists(old_dirs: np.ndarray, old_stps: np.ndarray, ro: np.ndarray) -> tuple:
+    """The history of :class:`~qewton.backends.lbfgs.LBFGS` (fixed size,
+    oldest first, unused entries zero) as torch's lists of the entries
+    taken; a taken entry has `ro` > 0."""
+    taken = int(np.count_nonzero(ro))
+    start = len(ro) - taken
+    return list(old_dirs[start:]), list(old_stps[start:]), [float(r) for r in ro[start:]]
+
+
+def lbfgs_history_to_arrays(old_dirs: list, old_stps: list, ro: list, size: int, n: int,
+                            dtype: Any) -> tuple:
+    """torch's lists of history entries as the fixed history of
+    :class:`~qewton.backends.lbfgs.LBFGS` with `size` entries of `n`
+    values, the newest last; the oldest are dropped beyond `size`."""
+    dirs, stps = np.zeros((size, n), dtype), np.zeros((size, n), dtype)
+    ros = np.zeros((size,), dtype)
+    taken = min(len(ro), size)
+    if taken:
+        dirs[size - taken:] = np.stack(old_dirs[-taken:])
+        stps[size - taken:] = np.stack(old_stps[-taken:])
+        ros[size - taken:] = ro[-taken:]
+    return dirs, stps, ros
+
+
 def without_implementation(options: dict[str, Any]) -> dict[str, Any]:
     """`options` without torch's choices of implementation (`fused`,
     `foreach`), which do not apply to other backends."""
@@ -149,6 +274,10 @@ class OptimBackend(Backend[TensorType], protocol=True):
     of the parameter values, the states and the run inputs (`losses_of`),
     so that every backend can differentiate and compile it in its own way.
     """
+
+    #: Whether a step compiled as a whole (`Compilation.STEP`) may compute
+    #: on several devices.
+    steps_over_devices: bool = True
 
     @staticmethod
     @abstractmethod
@@ -220,6 +349,40 @@ class OptimBackend(Backend[TensorType], protocol=True):
     def scheduler_step(scheduler: Any) -> None:
         """Advance a learning rate schedule by one step."""
         scheduler.step()
+
+    @staticmethod
+    @abstractmethod
+    def state_of(optimizer: Any) -> OptimizerState:
+        """The state of `optimizer` (an :class:`AdamState`,
+        :class:`SGDState` or :class:`LBFGSState`), the same in every
+        backend: an optimizer of another backend for the same parameters
+        loads it (:meth:`load_state`)."""
+
+    @staticmethod
+    @abstractmethod
+    def load_state(optimizer: Any, state: OptimizerState, values: list) -> None:
+        """Make :meth:`state_of` of another optimizer for the same
+        parameters, maybe of another backend, the state of `optimizer`,
+        on the device of the parameter `values` (those `optimizer`
+        optimizes).
+
+        Raises:
+            ValueError: If `state` is of another kind of optimizer or of
+                parameters of other shapes (`check_state`).
+        """
+
+    @staticmethod
+    def schedule_steps(scheduler: Any) -> int:
+        """The steps a learning rate schedule has taken."""
+        return scheduler.steps
+
+    @staticmethod
+    def set_schedule_steps(scheduler: Any, steps: int) -> None:
+        """Let a learning rate schedule go on after `steps` steps (e.g. of a
+        schedule of another backend), its optimizer's learning rate set to
+        the one after them."""
+        scheduler.steps = steps
+        scheduler.optimizer.learning_rate = scheduler.rate(scheduler.optimizer.base_lr, steps)
 
     @staticmethod
     @abstractmethod

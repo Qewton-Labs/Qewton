@@ -8,12 +8,16 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 
+from qewton.backends.jax.device import on_device_of
 from qewton.backends.jax.math import JaxMathBackend
 from qewton.backends.lbfgs import LBFGS
 from qewton.backends.jax.profile import JaxProfileBackend, JaxProgram
-from qewton.backends.optim import Compilation, OptimBackend, RunInputs, StepFunction, without_implementation
+from qewton.backends.optim import (
+    AdamState, Compilation, LBFGSState, OptimBackend, OptimizerState, RunInputs, SGDState, StepFunction,
+    check_state, without_implementation)
 from qewton.backends.profile import Component, Scope
 
 
@@ -28,6 +32,9 @@ class JaxOptimizer:
 
     def __init__(self, make: Callable[..., optax.GradientTransformation], values: list,
                  lr: float, **options: Any):
+        #: The kind of its state (`OptimBackend.state_of`), and the options.
+        self.state_type: type[OptimizerState] = AdamState if make is _adam else SGDState
+        self.options = options
         # only the learning rate is a hyperparameter of the state
         static = tuple(name for name in inspect.signature(make).parameters if name != "learning_rate")
         self.transformation = optax.inject_hyperparams(make, static_args=static)(learning_rate=lr, **options)
@@ -72,13 +79,6 @@ def _jax() -> type:
     from qewton.backends.jax.base import JaxBackend
 
     return JaxBackend
-
-
-def _on_device_of(values: list):
-    """The context an eager step runs in: on the device of the parameter
-    `values`. Eagerly, JAX makes the seed of a gradient on its default
-    device, a GPU, and copies to and fro for a step on the CPU."""
-    return jax.default_device(next(iter(values[0].devices())))
 
 
 def _over_ranks(inputs: RunInputs) -> RunInputs | None:
@@ -129,7 +129,7 @@ class JaxStep(StepFunction):
         if compiled is not None:
             losses, values, optimizer.state, states = self._step(values, optimizer.state, states, compiled)
         else:
-            with _on_device_of(values):
+            with on_device_of(values):
                 losses, values, optimizer.state, states = self._parts(
                     values, optimizer.state, states, inputs, optimizer.update)
         return losses, values, states
@@ -150,7 +150,7 @@ class JaxLBFGSStep(StepFunction):
         self._compiled = JaxProgram(self.traced(self._run), "evaluation", over_ranks=True) if compiled else None
 
     def _eager(self, flat: jax.Array, values: list, states: list, inputs):
-        with _on_device_of(values):
+        with on_device_of(values):
             return self._run(flat, values, states, inputs)
 
     def _run(self, flat: jax.Array, values: list, states: list, inputs):
@@ -175,10 +175,38 @@ class JaxLBFGSStep(StepFunction):
         return last["losses"], [_like(r, v) for r, v in zip(reals, values)], last["states"]
 
 
+def _scale_by_amsgrad(b1: float, b2: float, eps: float) -> optax.GradientTransformation:
+    """torch's AMSGrad: the maximum is taken of the second moments themselves and
+    bias-corrected afterwards. optax's `amsgrad` takes it of the bias-corrected
+    moments, which steps differently. The state keeps optax's type, with `nu_max`
+    holding torch's `max_exp_avg_sq`."""
+
+    def init(params):
+        zeros = lambda: jax.tree.map(jnp.zeros_like, params)  # noqa: E731
+        return optax.ScaleByAmsgradState(count=jnp.zeros([], jnp.int32), mu=zeros(), nu=zeros(), nu_max=zeros())
+
+    def update(updates, state, params=None):
+        del params
+        count = state.count + 1
+        mu = jax.tree.map(lambda g, m: b1 * m + (1 - b1) * g, updates, state.mu)
+        nu = jax.tree.map(lambda g, v: b2 * v + (1 - b2) * jnp.square(g), updates, state.nu)
+        nu_max = jax.tree.map(jnp.maximum, state.nu_max, nu)
+
+        def step(m, v):
+            correction_1 = 1 - b1 ** count.astype(m.dtype)
+            correction_2 = 1 - b2 ** count.astype(m.dtype)
+            return (m / correction_1) / (jnp.sqrt(v) / jnp.sqrt(correction_2) + eps)
+
+        return jax.tree.map(step, mu, nu_max), optax.ScaleByAmsgradState(count, mu, nu, nu_max)
+
+    return optax.GradientTransformation(init, update)
+
+
 def _adam(learning_rate, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.0, amsgrad=False):
     # torch adds the weight decay to the gradient (L2), before the moments
-    adam = optax.amsgrad if amsgrad else optax.adam
-    return optax.chain(optax.add_decayed_weights(weight_decay), adam(learning_rate, *betas, eps))
+    adam = (optax.chain(_scale_by_amsgrad(*betas, eps), optax.scale_by_learning_rate(learning_rate)) if amsgrad
+            else optax.adam(learning_rate, *betas, eps))
+    return optax.chain(optax.add_decayed_weights(weight_decay), adam)
 
 
 def _sgd(learning_rate, momentum=0.0, nesterov=False, weight_decay=0.0, dampening=0.0):
@@ -196,13 +224,17 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
     (`jax.value_and_grad`) and returns the updated values. Options take
     torch's names (`betas`, `weight_decay`, `momentum`, `max_iter`, ...)."""
 
+    steps_over_devices = False  # XLA compiles a function for one device
+
     @staticmethod
     def adam(parameters: list, lr: float, **options: Any) -> JaxOptimizer:
-        return JaxOptimizer(_adam, parameters, lr, **without_implementation(options))
+        with on_device_of(parameters):  # its state where the steps run
+            return JaxOptimizer(_adam, parameters, lr, **without_implementation(options))
 
     @staticmethod
     def sgd(parameters: list, lr: float, **options: Any) -> JaxOptimizer:
-        return JaxOptimizer(_sgd, parameters, lr, **without_implementation(options))
+        with on_device_of(parameters):  # its state where the steps run
+            return JaxOptimizer(_sgd, parameters, lr, **without_implementation(options))
 
     @staticmethod
     def lbfgs(parameters: list, lr: float, **options: Any) -> LBFGS:
@@ -223,9 +255,87 @@ class JaxOptimBackend(OptimBackend[jax.Array]):
                    if isinstance(leaf, jax.Array))
 
     @staticmethod
+    def state_of(optimizer: JaxOptimizer | LBFGS) -> OptimizerState:
+        if isinstance(optimizer, LBFGS):
+            return optimizer.exported_state(lambda value: np.asarray(value).copy())
+        arrays = lambda leaves: [np.asarray(leaf).copy() for leaf in leaves]  # noqa: E731
+        if optimizer.state_type is AdamState:
+            moments = _found(optimizer.state, (optax.ScaleByAdamState, optax.ScaleByAmsgradState))
+            step = int(moments.count)
+            if step == 0:
+                return AdamState()
+            maximum = arrays(moments.nu_max) if isinstance(moments, optax.ScaleByAmsgradState) else None
+            return AdamState(step=step, exp_avg=arrays(moments.mu), exp_avg_sq=arrays(moments.nu),
+                             max_exp_avg_sq=maximum)
+        trace = _found(optimizer.state, (optax.TraceState,))
+        started = int(optimizer.state.count) > 0
+        return SGDState(arrays(trace.trace) if trace is not None and started else None)
+
+    @staticmethod
+    def load_state(optimizer: JaxOptimizer | LBFGS, state: OptimizerState, values: list) -> None:
+        expected = LBFGSState if isinstance(optimizer, LBFGS) else optimizer.state_type
+        check_state(state, expected, [tuple(_as_real(v).shape) for v in values])
+        with on_device_of(values):  # what it makes, where the steps run
+            device = next(iter(values[0].devices()))
+            # from the host to the device, not through JAX's default device
+            put = lambda array: jax.device_put(array, device)  # noqa: E731
+            if isinstance(state, LBFGSState):
+                optimizer.load_exported_state(state, put)
+                return
+            reals = [_as_real(v) for v in values]
+            if isinstance(state, AdamState):
+                step = state.step if state.exp_avg is not None else 0
+                old = _found(optimizer.state, (optax.ScaleByAdamState, optax.ScaleByAmsgradState))
+                moment = lambda arrays: (  # noqa: E731
+                    [jnp.zeros_like(r) for r in reals] if arrays is None
+                    else [put(a).astype(r.dtype) for a, r in zip(arrays, reals)])
+                fields = {"count": jnp.asarray(step, old.count.dtype), "mu": moment(state.exp_avg),
+                          "nu": moment(state.exp_avg_sq)}
+                if isinstance(old, optax.ScaleByAmsgradState):
+                    maximum = state.max_exp_avg_sq
+                    if maximum is None:
+                        maximum = state.exp_avg_sq
+                    fields["nu_max"] = moment(maximum)
+                new = old._replace(**fields)
+            else:
+                old = _found(optimizer.state, (optax.TraceState,))
+                buffers = state.momentum_buffer
+                step = 1 if buffers is not None else 0
+                new = None
+                if old is not None:
+                    new = old._replace(trace=[
+                        jnp.zeros_like(r) if buffers is None or b is None else put(b).astype(r.dtype)
+                        for b, r in zip(buffers if buffers is not None else [None] * len(reals), reals)])
+            state_tree = optimizer.state._replace(count=jnp.asarray(step, optimizer.state.count.dtype))
+            optimizer.state = _replaced(state_tree, old, new) if new is not None else state_tree
+
+    @staticmethod
     def cleanup() -> None:
         gc.collect()
         jax.clear_caches()
+
+
+def _found(tree: Any, kinds: tuple) -> Any:
+    """The first state of one of `kinds` in an optax state `tree` (states
+    of chains and `inject_hyperparams` are tuples), None if there is none."""
+    if isinstance(tree, kinds):
+        return tree
+    if isinstance(tree, tuple):
+        for item in tree:
+            found = _found(item, kinds)
+            if found is not None:
+                return found
+    return None
+
+
+def _replaced(tree: Any, old: Any, new: Any) -> Any:
+    """`tree` with the state `old` (found by `_found`) replaced by `new`."""
+    if tree is old:
+        return new
+    if isinstance(tree, tuple):
+        items = [_replaced(item, old, new) for item in tree]
+        return type(tree)(*items) if hasattr(tree, "_fields") else type(tree)(items)
+    return tree
 
 
 def _as_real(value: jax.Array) -> jax.Array:

@@ -6,13 +6,17 @@ class SavingKeys:
 
     KEY_VERSION = "version"
     #: Format of the files written now. Older ones are still loaded, see
-    #: `Serializable.upgrade`: version 1 (before structured dtypes) and 2
-    #: (before StateNodes, graphs DECISIONS "States are explicit").
-    VERSION = 3
+    #: `Serializable.upgrade`: version 1 (before structured dtypes), 2
+    #: (before StateNodes, graphs DECISIONS "States are explicit"), 3
+    #: (before graphs kept their nodes in a `NodeSet`) and 4 (before the
+    #: batches of a `DataLoader` followed from their number).
+    VERSION = 5
 
     KEY_TYPE = "type"
     KEY_VALUES = "values"
     KEY_COMPRESSED = "compressed"
+    KEY_PLACEMENTS = "placements"
+    KEY_PLACEMENT = "placement"
 
     KEY_LIST = "list"
     KEY_TUPLE = "tuple"

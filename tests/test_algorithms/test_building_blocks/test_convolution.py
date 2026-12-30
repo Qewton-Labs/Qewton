@@ -1,7 +1,6 @@
 import pytest
 import numpy as np
 
-from qewton.config.devices import cpu, cuda, cuda_available
 from qewton.algorithms.building_blocks.conv import (
     Conv1D,
     Conv2D,
@@ -18,12 +17,11 @@ from qewton.algorithms.building_blocks.conv import (
     BatchNorm2D,
     BatchNorm3D,
 )
-from backend_registry import DL_BACKENDS
+from backend_registry import DEVICES, DL_BACKENDS
 
 
 
-
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 # ============================================================================

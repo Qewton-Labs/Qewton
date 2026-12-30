@@ -29,10 +29,11 @@ about it.
 A geometry can keep its data (e.g. mesh vertices, a center or corners) on a
 GPU, so that `contains` or sampling many points runs there without
 transfers. `geometry.device` tells where the data is, and only an explicit
-`to(device)` changes it, never another method. `to()` also moves related
-geometries: a boundary and its domain, the factors of a product, the parts of
-a union, cut or intersection. Nodes owning a geometry move it in their own
-`to()` (a `PointSampler`, a `MeshInterpolationNode`). Copying meshes per
+`to(device, backend)` changes it, never another method. `to()` also moves
+related geometries: a boundary and its domain, the factors of a product, the
+parts of a union, cut or intersection, as they are marked `BackendData`
+(backends DECISIONS). Nodes owning a geometry move it through their marks
+(a `PointSampler`, a `MeshInterpolationNode`). Copying meshes per
 device instead would duplicate data and break identity checks, e.g. of a
 `MeshGeometry` in a data configuration.
 

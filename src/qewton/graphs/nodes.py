@@ -38,6 +38,8 @@ from qewton.config.saving.saving import Serializable, Serializer, Transient
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.schema_keys import SavingKeys
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import Move, count_placing, memory_of, moving
+from qewton.config.devices import DataParallel, Device, cpu, loaded_placement, saved_placement
 
 # region: Ports
 
@@ -343,6 +345,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
     component: Component = Component.FORWARD
     mode = Transient(EvaluationPhase.ALWAYS)
     step = Transient(None)
+    _placement = Transient(None)
 
     def __init__(
         self,
@@ -599,8 +602,16 @@ class Node(ABC, Serializable, Generic[TensorType]):
         """
         if self._tracking_phase:
             return self._track(*args, **kwargs)
-        with self.backend.placed(args):
+        with self._computing(args):
             return self.forward(*args, **kwargs)
+
+    def _computing(self, args: tuple):
+        """The context a call on `args` runs in: on the device of the
+        inputs, or on the node's own device for a node without inputs
+        (e.g. a data source), so that what it makes lies there."""
+        if not args and self.device is not None:
+            return self.backend.on(self.device)
+        return self.backend.placed(args)
 
     def forward(self, *args, **kwargs):
         """Compute the outputs of this node from its inputs.
@@ -631,7 +642,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
             if isinstance(tracking_object, TrackingObject):
                 if tracking_object.last_output_port is not None:
                     tracking_object.current_graph_tracked.connect(  # type: ignore
-                        tracking_object.last_output_port, self.input_ports[i]
+                        tracking_object.last_output_port, self.input_ports[i],
+                        convert=tracking_object.converting,
                     )
                 else:
                     tracking_object.add_to_port(self.input_ports[i])
@@ -641,7 +653,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
             if isinstance(tracking_object, TrackingObject):
                 if tracking_object.last_output_port is not None:
                     tracking_object.current_graph_tracked.connect(  # type: ignore
-                        tracking_object.last_output_port, self.get_input_port(key)
+                        tracking_object.last_output_port, self.get_input_port(key),
+                        convert=tracking_object.converting,
                     )
                 else:
                     tracking_object.add_to_port(self.get_input_port(key))
@@ -676,7 +689,7 @@ class Node(ABC, Serializable, Generic[TensorType]):
 
     @property
     def memory_consumption(self) -> int:
-        return 0
+        return memory_of(self)
 
     @property
     def state_nodes(self) -> list:
@@ -694,14 +707,86 @@ class Node(ABC, Serializable, Generic[TensorType]):
             else TrainableParameters.create_empty(self)
         )
 
-    def to(self, device):
-        """Move the data stored in this node to `device`.
+    @property
+    def placement(self) -> Device | DataParallel | None:
+        """Where the node computes and holds its data, as last given to
+        :meth:`to`: a device, or several with one rank each
+        (:class:`~qewton.config.devices.DataParallel`). None if it was never
+        placed, then it computes on the device of its inputs. A placement is
+        not saved."""
+        return self._placement
 
-        Does nothing by default.
+    @property
+    def device(self) -> Device | None:
+        """The device of `placement` in this process, the CPU for a node of
+        a backend computing on the host only (NumPy); None if not placed."""
+        if self._placement is None:
+            return None
+        return cpu if self.backend.on_host else self._placement.local_device
+
+    def to(
+        self,
+        placement: Device | DataParallel | str | None = None,
+        backend: type[Backend] | None = None,
+    ) -> None:
+        """Move this node to `placement` and `backend`; None keeps each.
+
+        The node stays the same object. Its attributes marked with
+        :class:`~qewton.backends.moving.BackendData` move (tensors, and
+        nodes, graphs or other objects that move themselves, e.g. the inner
+        graph of a GraphNode or a geometry), each once per move; so do the
+        defaults of its input ports. Moved to another backend, it computes
+        with `backend` from now on, and its tensors stay on their devices
+        unless `placement` is given. A node with the abstract
+        :class:`~qewton.backends.Backend` (e.g. a GraphNode) keeps it and
+        moves what it holds.
+
+        Moved to another backend, every graph the node is part of matches
+        again before its next run: a neighbor still in the old backend
+        raises a `DataConfigMismatchError` there, unless the edge between
+        them converts (`convert=True`, see
+        :meth:`~qewton.graphs.graphs.Graph.connect`). A node of a backend that
+        computes on the host only (NumPy) stays on the CPU wherever it is
+        placed. An optimizer takes the backend of its
+        parameters when its trainer runs next.
+
+        Subclasses mark their attributes holding data; one that holds data
+        where a mark does not reach extends :meth:`_moved_with`. A tensor
+        left behind in an attribute not marked (of the old backend, or not
+        on its device) raises.
 
         Args:
-            device (Device or str): The target device, e.g. a CPU or GPU.
+            placement: The device to move to, or a placement over several
+                ranks (its data then lies on the device of this rank); None
+                (default) keeps each tensor on its device.
+            backend: The backend to move to; None (default) keeps it.
+
+        Raises:
+            ValueError: If `backend` cannot compute on the device, or a
+                tensor is left behind in the node.
         """
+        with moving(self, placement, backend) as move:
+            if move is not None:
+                self._moved_with(move)
+
+    def _moved_with(self, move: Move) -> None:
+        """Move what this node holds beyond its marked attributes, while
+        :attr:`backend` is still the old one: the defaults of its input
+        ports, and its placement. Subclasses holding more extend it."""
+        for port in self.input_ports:
+            if port.node is self:  # defaults are data of the node, e.g. a fitted mean
+                port.default = move.value(port.default, move.source_of(self))
+        if move.placement is not None and move.placement != self._placement:
+            self._placement = move.placement
+            count_placing()
+
+    def place_back(self, placement: Device | DataParallel | None) -> None:
+        """Move this node to a `placement` it had before; None: never
+        placed, its data then lies on the CPU."""
+        self.to(cpu if placement is None else placement)
+        if placement is None:
+            self._placement = None
+            count_placing()
 
     def properties_in(self, mode: EvaluationPhase) -> frozenset[NodeProperty]:
         """What the node declares about itself when it runs in `mode`;
@@ -880,6 +965,16 @@ class Node(ABC, Serializable, Generic[TensorType]):
             if annotated and port.node is self:
                 port.update_static_data_configuration(config)
 
+    def save(self, serializer: Serializer) -> None:
+        """Save the node, with its placement if `serializer` writes them.
+
+        Args:
+            serializer: The serializer managing the saving process.
+        """
+        super().save(serializer)
+        if serializer.placements and self._placement is not None:
+            serializer.id_dictionary[id(self)][SavingKeys.KEY_PLACEMENT] = saved_placement(self._placement)
+
     def load(self, serializer: Deserializer, data_config: dict) -> None:
         """Load the node state and give it a node ID unique in this session.
 
@@ -892,6 +987,8 @@ class Node(ABC, Serializable, Generic[TensorType]):
         # created in this session.
         self.node_id += Node._node_id_counter
         serializer.update_reference_node(self)
+        if SavingKeys.KEY_PLACEMENT in data_config:
+            serializer.placements[self] = loaded_placement(data_config[SavingKeys.KEY_PLACEMENT])
 
 
 # endregion

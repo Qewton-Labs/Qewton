@@ -13,6 +13,16 @@ value of every port per place and a `Matching` (see `config`) with the
 configuration of every port per place; ports and nodes hold neither. A node occurs twice in one graph through `node.copy()`,
 which shares its weights.
 
+### Ports hold the tensor of their node's backend, not a library's class
+
+A port declares `TensorType` (or no dtype) for a tensor; the graph resolves
+it by the node's backend when it matches (`Node.get_dtype`). No port
+stores `torch.Tensor` because its node computes with torch, so a node
+moved to another backend (`Node.to`) declares the new one without
+touching its ports. A port declaring a library's class explicitly keeps
+it, and a part moved alone fails to match its neighbors unless the edges
+between them convert.
+
 ### Removing matches again from the declarations (SU1)
 
 Merging cannot be undone. Removing or replacing a node or an edge matches
@@ -53,6 +63,21 @@ required and checked by `Graph.validate()`.
 Edges created by `connect_from_outside_of_graph` carry data that already
 exists when the graph starts (e.g. inside a `GraphNode`). They are ignored
 when sorting, so the receiving node can run first.
+
+### Nodes are in the order they were created
+
+`Graph.nodes` is a `NodeSet`, which iterates in the order of `node_id`, not
+a `set`, which iterates in the order of the nodes' addresses and so
+differently from run to run. What follows from the order is then the same
+in every run, in every process of a training over ranks and after loading:
+the trainable parameters (an optimizer that sums over all of them, such as
+L-BFGS with its dot products, rounds differently in another order: two
+equal trainings differed by 1e-5 to 5e-4), the states, the order of
+initializing. The order is that of creating, not of `connect`: the same
+nodes give the same order however the graph is put together, and every
+loop over the nodes has it without sorting on its own. The trainer keeps
+its nodes and constraints in `NodeSet`s too. A loaded node keeps its place,
+as loading shifts every `node_id` by the same amount.
 
 ## GraphNodes
 
@@ -278,16 +303,98 @@ needed for the comparison.
 
 ## Devices
 
-### Nodes record their device
-`Node.to(device)` records the device, so a node and a graph can report where
-they live (`device`, None for a node without own data that follows its
-inputs). A `ParameterNode` reports the device of its tensor once it is
-initialized; a `GraphNode` and a `Graph` aggregate the devices of their
-nodes. `Graph.visualize` then runs on the graph's device without moving
-anything; with an explicit `device` it moves the nodes and moves them back
-afterwards. A recorded device also lets `setup()` create parameters on the
-right device when `to()` was called before it.
+### Nodes record their placement
+`Node.to` records where the node computes (`Node.placement`, saved only when
+asked, config DECISIONS V3; None
+for a node never placed, which follows its inputs): a device, or a
+`DataParallel` placement over several ranks. All else follows from it and is
+not stored again: the device in this process (`Node.device`), the part of the
+samples a source provides, and whether a run of a graph divides anything
+(`Graph.splits_in`). So a graph placed node by node runs like one placed as a
+whole. A node without inputs computes on its device (a data loader, a
+sampler), and `setup()` creates parameters on it when `to()` was called
+before. A GraphNode places the nodes of a graph it sets up like itself. The
+inner graph of a GraphNode that runs as part of its node divides nothing
+itself: it gets the rank's part as input.
 
-Status: planned. Today only a `DataNode` records its device, and
-`Graph.visualize` without `device` creates mesh points on each sampler's
-device.
+A graph has no device of its own: its nodes may lie on several (e.g. a solver
+on the CPU next to a model on a GPU). `Graph.visualize` without `device` runs
+every node where it is; with an explicit `device` it moves the nodes and
+afterwards moves them back, so a plot never changes where the next training
+runs.
+
+### The plan copies values between devices
+Where the two ends of an edge compute on different devices, planning inserts
+a `Transfer` (`graphs/transfers.py`), a step without a node, listed in
+`Plan.transfers`. Nodes know nothing of it. Transfers as nodes, put in by
+hand, would burden every plot of a trained model with a new sampler; copies
+made inside the backends (as TensorFlow does silently) would hide a cost
+paid in every step.
+
+- One copy per value and device, shared by all that read it there. A
+  derivative is taken with respect to the copy if all of u depends on x
+  through it, so it is computed where the model computes; else with respect to
+  x itself, through the transfer, so no part of it is lost.
+- What cannot be decided is an error, not a guess, and an error of the run,
+  not of planning: `setup` plans a graph before a trainer places it.
+- Where a value lies is its devices and the dims divided over them, so equal
+  devices are not enough to need no transfer. The plan derives it; it is stored
+  on no node and in no declared configuration, which would tie a saved graph to
+  a machine and match anew at every move.
+- A new value of a state goes back to the device of its StateNode, whose
+  placement says where the value lies.
+- A compiled region computes on one device and ends at transfers. In a
+  training step, data and points on another device are copied ahead of the
+  step on the host, so the step itself stays on one device. A whole
+  compiled step over several devices is an error in JAX, as XLA compiles for
+  one device (`OptimBackend.steps_over_devices`).
+- A transfer names both ends, the port of the value and the ports that read the
+  copy, so it can be drawn at its edges. Sizes and times are not computed
+  for the list; a profiler measures them.
+- The trainer logs the transfers of its step as a warning, since Python
+  shows no lower level by default and a copy in every step should not go
+  unnoticed.
+- When nodes are placed elsewhere, only the plan is made anew
+  (`moving.placings`); the matching holds no devices and stays.
+
+### A change of backend is a transfer the edge allows
+
+Where the backends of the two ends differ, the same `Transfer` converts the value,
+in one step with a copy between devices. It is not automatic as a change of
+device is: the dtype is part of what is matched, so a graph moved only in part
+stays an error, and a conversion (a synchronization with the host for NumPy)
+is a cost to choose. So the edge says it (`Edge.convert`). A node that converts
+would be a second mechanism for the same thing.
+
+No gradient passes between two deep learning backends: rarely sensible, and
+not worth the machinery. A training that needs one is refused before it
+starts (`Plan.undifferentiable`).
+
+### Nodes in NumPy are called from the backend around them
+
+A node of the NumPy backend is a node like any other; all that is special is
+in the plan. It is on the CPU whatever the placement of the graph.
+
+- **One function per group.** Consecutive such steps are put together
+  (`HostSteps`) and run as one function of the deep learning backend their inputs
+  come from, with one derivative rule: the rules of the nodes in reverse
+  (`HostProgram`). Values between them stay arrays, also in the backward pass.
+  A step that reads nothing of a deep learning backend, draws random numbers
+  or updates states runs on its own, and no gradient passes it.
+- **Inside compiled functions** where the backend declares that it compiles
+  calls of the host (`compiles_host_calls`: JAX, TensorFlow), so a training
+  step stays one program; elsewhere the compiled region ends there. The plan
+  names no backend.
+- **One name for the rule**, `vjp`, a method or a node. Backends cannot
+  differentiate NumPy code, so a method gives first derivatives; a node has a
+  rule itself. Both are called alike, with single values, since a port describes
+  one value.
+- **The last runs are kept** (`HostProgram.KEPT_RUNS`), so the backward pass
+  does not solve again what the forward pass did; inputs are compared by
+  value, as a backend may call from another thread or repeat a call.
+- Sizes of a run (a smaller last batch) come from its inputs, not from the
+  matching.
+- The call may come from another thread (torch in the backward pass on a GPU,
+  TensorFlow in compiled functions). A library bound to one thread would need
+  `HostProgram` to run it in a thread of its own; not built, as no such library
+  was tried yet.

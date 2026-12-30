@@ -27,7 +27,7 @@ from qewton.data.dataloaders.data_loader import DataLoader
 from qewton.data.datasets.array_data.base import ArrayLikeDataSet
 from qewton.optim.base import EvaluationPhase
 
-TRAIN, VALIDATION = EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION
+TRAIN, VALIDATION, ALWAYS = EvaluationPhase.TRAIN, EvaluationPhase.VALIDATION, EvaluationPhase.ALWAYS
 
 N = 20
 SPLITS = (0.5, 0.25, 0.25)  # train: 10 samples, validation: 5
@@ -68,15 +68,15 @@ def _take(loader, phase=TRAIN) -> list[int]:
     loader.set_mode(phase)
     x, u = loader.forward()
     backend = loader.backend
-    if loader._device is not None:
-        assert backend.device_of(x) == loader._device
+    if loader.device is not None:
+        assert backend.device_of(x) == loader.device
     x, u = backend.to_numpy(x)[:, 0], backend.to_numpy(u)[:, 0]
     np.testing.assert_array_equal(u, -x)
     return [int(i) for i in x]
 
 
 def _split(loader, phase) -> set[int]:
-    return {int(i) for i in loader._permutation_splits[phase]}
+    return {int(i) for i in loader.samples_in(phase)}
 
 
 def check_epochs_take_each_sample_once(loader):
@@ -128,10 +128,32 @@ def check_each_phase_keeps_its_position(loader):
 
 
 def check_a_batch_size_change_takes_effect_at_once(loader):
-    first = _take(loader)
+    _take(loader)
     next(h for h in loader.hyperparameters if h.name == "batch_size").set_value(3)
-    second = _take(loader)
-    assert len(second) == 3 and not set(first) & set(second)
+    assert len(_take(loader)) == 3  # batch 1 of the epochs of batches of 3
+    epoch = [i for _ in range(2) for i in _take(loader)]
+    assert len(set(epoch)) == 4 and set(epoch) <= _split(loader, TRAIN)
+
+
+def check_a_step_gives_its_batch_again(loader):
+    """Batch n is the one of step n, in any order of the steps, for a new
+    loader too, and whatever other phases ran."""
+    fresh = copy.deepcopy(loader)
+    in_order = [_take(loader) for _ in range(7)]  # over two epochs
+    for step in (5, 0, 3, 3, 6, 1):
+        _take(fresh, VALIDATION)
+        fresh.set_step(step)
+        assert _take(fresh) == in_order[step]
+        fresh.set_step(None)
+
+
+def check_no_phase_moves_samples_between_splits(loader):
+    splits = {phase: _split(loader, phase) for phase in (TRAIN, VALIDATION)}
+    for _ in range(12):  # past the end of the data in every phase
+        for phase in (ALWAYS, TRAIN, VALIDATION):
+            taken = _take(loader, phase)
+            assert phase is ALWAYS or set(taken) <= splits[phase]
+    assert {phase: _split(loader, phase) for phase in splits} == splits
 
 
 def check_a_copy_takes_the_batches_of_the_original(loader):
@@ -146,7 +168,7 @@ def check_a_device_change_moves_the_next_batch(loader):
     unmoved = copy.deepcopy(loader)
     first = _take(loader)
     gpu = torch.cuda.is_available() and loader.backend.__name__ != "NumPyBackend"
-    loader.to(cpu if loader._device != cpu or not gpu else cuda(0))
+    loader.to(cpu if loader.device != cpu or not gpu else cuda(0))
     assert [first] + [_take(loader) for _ in range(3)] == [_take(unmoved) for _ in range(4)]
 
 
@@ -204,7 +226,22 @@ def test_each_batch_is_started_once_while_the_phase_stays(backend):
     for _ in range(7):
         _take(loader)
     assert data_set.started == 8  # one ahead
-    # 3 batches per epoch, 8 batches started: the first order and two reshuffled ones
+    # 3 batches per epoch, 8 batches started: three epochs
     assert data_set.placed == 3
     _take(loader, VALIDATION)
     assert data_set.started == 10  # the one ahead belonged to training
+
+
+@pytest.mark.parametrize("backend", BACKEND_PARAMS)
+def test_a_loader_of_format_version_4_keeps_its_splits(backend):
+    """Files of version 4 hold the order as the splits left it, and
+    positions and generators the loader no longer has."""
+    loader = _loader(backend, (cpu, None))
+    splits = {phase: _split(loader, phase) for phase in (TRAIN, VALIDATION)}
+    del loader._next_batch
+    loader.permutation = loader.permutation.tolist()
+    loader.__dict__.update(_rng="{}", _phase_rngs="[]", _progress={TRAIN: 8}, _phase_data_sets={})
+    loader.upgrade(4)
+    assert {phase: _split(loader, phase) for phase in splits} == splits
+    assert not {"_rng", "_phase_rngs", "_progress", "_phase_data_sets"} & set(vars(loader))
+    assert len(_take(loader)) == 4

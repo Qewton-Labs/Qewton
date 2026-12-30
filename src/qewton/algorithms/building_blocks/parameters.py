@@ -4,11 +4,11 @@ from contextlib import contextmanager
 from typing import Any, Annotated
 
 from qewton.backends.base import DeepLearningBackend, TensorType
+from qewton.backends.moving import BackendData, Move, memory_of
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.optim.parameters.trainable_parameters import TrainableParameters
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.axes import AxesDim, EllipsisAxes, FeatureAxes
-from qewton.config.saving.saving import Transient
 from qewton.graphs.nodes import Node, NodeState
 from qewton.backends.selection import backend_or_in_use
 from qewton.config import dtypes as qd
@@ -46,8 +46,9 @@ class ParameterNode(Node[TensorType]):
     #: they differ from the keys of runs (`Graph.run_key`).
     INITIAL_VALUES = 0x494E4954
 
-    #: The device it was moved to; a loaded node holds its values on the CPU.
-    _device = Transient(None)
+    initial_value: BackendData[TensorType | None]
+    #: The parameter, moved by `_moved_with` as it stays a parameter.
+    _trainable_parameter: TensorType | None
 
     def __init__(
         self,
@@ -63,7 +64,7 @@ class ParameterNode(Node[TensorType]):
         self.shape = tuple(
             HyperParameter.from_value(s, f"shape_{i}") for i, s in enumerate(shape)
         )
-        self._trainable_parameter: Any | None = None
+        self._trainable_parameter = None
         self.init = init
         self.fans = fans
         self.dtype = dtype
@@ -119,14 +120,15 @@ class ParameterNode(Node[TensorType]):
         key: further draws independent of these and of each other, e.g. one
         per member of a `Vectorized` node."""
         random = self.backend.random
-        seed, number = self._initial_key or (random.seed(), 0)
-        key = random.fold_in(random.fold_in(random.key(seed), self.INITIAL_VALUES), number)
-        if variant is not None:
-            key = random.fold_in(key, variant)
-        with random.keyed(key):
-            values = self.init.values(self.backend, tuple(hp.value for hp in self.shape), self.dtype, self.fans)
-        if self._device is not None:
-            values = self.backend.param.to(values, self._device)
+        with self._computing(()):
+            seed, number = self._initial_key or (random.seed(), 0)
+            key = random.fold_in(random.fold_in(random.key(seed), self.INITIAL_VALUES), number)
+            if variant is not None:
+                key = random.fold_in(key, variant)
+            with random.keyed(key):
+                values = self.init.values(self.backend, tuple(hp.value for hp in self.shape), self.dtype, self.fans)
+        if self.device is not None:  # a library drawing on the host (torch)
+            values = self.backend.param.to(values, self.device)
         return values
 
     def _parameter(self) -> Any:
@@ -148,7 +150,6 @@ class ParameterNode(Node[TensorType]):
         return DataConfiguration(
             EllipsisAxes(),
             FeatureAxes(shape=tuple(AxesDim(hp) for hp in self.shape)),
-            dtype=self.backend.default_dtype,  # type: ignore
         )
 
     def run(self) -> None:
@@ -191,17 +192,50 @@ class ParameterNode(Node[TensorType]):
 
     @property
     def memory_consumption(self) -> int:
+        """The bytes of the parameter and of its initial value, once if it
+        is its initial value (drawn first if due)."""
         parameter = self._parameter()
-        if parameter is None:
-            return 0
-        return self.backend.memory_consumption(parameter)
+        own = 0 if parameter is None or parameter is self.initial_value else self.backend.memory_consumption(parameter)
+        return memory_of(self) + own
 
     def _parameters_to_save(self):
         return TrainableParameters(self, self._parameter())
 
-    def to(self, device):
-        self._device = device
-        if self._trainable_parameter is not None:
-            self._trainable_parameter = self.backend.param.to(
-                self._trainable_parameter, device=device
+    def _moved_with(self, move: Move) -> None:
+        """Move the parameter as well (see :meth:`Node.to`): to another
+        device as a parameter; to another backend as a parameter of it
+        (fixed if the node is FIXED), values not drawn yet then drawn by it
+        from the same key. Moved to another backend, the parameter and its
+        initial value are copies, in memory of their own: an optimizer
+        writes the parameter in place, which must not change the tensor of
+        the old backend.
+
+        Raises:
+            ValueError: If the move is to a backend that is no deep learning
+                backend.
+        """
+        target = move.target
+        if target is not None and not issubclass(target, DeepLearningBackend):
+            raise ValueError(
+                f"{self.name} cannot move to {target.__name__}: parameters need a deep "
+                "learning backend."
             )
+        source = self.backend
+        super()._moved_with(move)
+        parameter = self._trainable_parameter
+        if parameter is None:
+            return
+        # the parameter may be its initial value (torch), moved with it already
+        as_initial = move.moved_as(parameter)
+        if move.changes_backend(source):
+            if self.initial_value is not None:
+                self.initial_value = target.copy(self.initial_value)
+            value = self.initial_value if as_initial is not None else target.copy(move.tensor(parameter))
+            parameter = target.param.initialize(value)
+            if self.state == NodeState.FIXED:
+                parameter = target.param.requires_grad(parameter, False)
+        elif move.device is not None:
+            parameter = source.param.to(parameter, device=move.device)
+            if as_initial is not None:
+                self.initial_value = parameter
+        self._trainable_parameter = parameter

@@ -142,7 +142,9 @@ class TestVisualizeDevice:
     ):
         graph, sampler, model = connected_graph
         graph.visualize(model.output_ports[0], device="cpu")
-        assert sampler._device == "cpu"
+        from qewton.config.devices import cpu
+
+        assert sampler.device is cpu
 
     def test_device_is_forwarded_into_mesh_mode_sampling(self, connected_graph):
         """Geometry.create_mesh()'s own device otherwise defaults to cpu
@@ -162,9 +164,9 @@ class TestVisualizeDevice:
 
     def test_omitting_device_leaves_nodes_untouched(self, connected_graph):
         graph, sampler, model = connected_graph
-        original_device = sampler._device
+        original_device = sampler.device
         graph.visualize(model.output_ports[0])
-        assert sampler._device == original_device
+        assert sampler.device == original_device
 
 
 @pytest.fixture

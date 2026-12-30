@@ -177,7 +177,6 @@ class SplitVariables(Node[TensorType]):
                 DataConfiguration(
                     ellipsis_axes,
                     FeatureAxes(shape=(AxesDim(sum(self.split_sections)),)),
-                    dtype=backend.default_dtype,
                 ),
                 node=self,
                 name="inp",
@@ -186,7 +185,7 @@ class SplitVariables(Node[TensorType]):
         self._output_ports = [
             OutputPort(
                 DataConfiguration(
-                    ellipsis_axes, FeatureAxes(variable=var), dtype=backend.default_dtype
+                    ellipsis_axes, FeatureAxes(variable=var)
                 ),
                 node=self,
                 name=var.name,
@@ -230,7 +229,6 @@ class ConcatVariables(Node[TensorType]):
                     DataConfiguration(
                         ellipsis_axes,
                         FeatureAxes(variable=var),
-                        dtype=self.backend.default_dtype,
                     ),
                     node=self,
                     name=var.name,
@@ -247,7 +245,6 @@ class ConcatVariables(Node[TensorType]):
                 DataConfiguration(
                     ellipsis_axes,
                     FeatureAxes(variable=out_var),
-                    dtype=self.backend.default_dtype,
                 ),
                 node=self,
                 name=out_var.name,
@@ -300,7 +297,6 @@ class AsVariable(Node[TensorType]):
                 DataConfiguration(
                     ellipsis_axes,
                     FeatureAxes(shape=variable.shape),
-                    dtype=backend.default_dtype,
                 ),
                 node=self,
                 name="inp",
@@ -311,7 +307,6 @@ class AsVariable(Node[TensorType]):
                 DataConfiguration(
                     ellipsis_axes,
                     FeatureAxes(variable=variable),
-                    dtype=backend.default_dtype,
                 ),
                 node=self,
                 name=variable.name,

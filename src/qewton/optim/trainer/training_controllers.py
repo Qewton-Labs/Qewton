@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from qewton.backends import resolve_backend
+from qewton.backends.optim import OptimizerState
 from qewton.backends.parallel import agreed
 from qewton.backends.profile import Component, Scope
 from qewton.constraints.base import ConstraintObjective
@@ -89,7 +90,10 @@ class TrainerState:
         return _as_float(sum(losses)) if losses else 0.0
 
     def start_training_timer(self):
-        """Start the training duration timer."""
+        """Start the training duration timer; that an earlier training
+        ended or was stopped does not stop this one."""
+        self._stop_training = self.stop_stage = False
+        self.termination_reason = ""
         self.start_time = time.time()
 
     def stop_training_timer(self, reason: str = ""):
@@ -198,6 +202,21 @@ class TrainerState:
         )
 
 
+@dataclass
+class PhaseProgress:
+    """How far an optimization phase has come, as data of no backend and no
+    device: its next run goes on from it, in this process or another one.
+
+    Attributes:
+        state (OptimizerState): The state of the optimizer.
+        schedule_steps (int | None): The steps its learning rate schedule
+            has taken; None without a schedule.
+    """
+
+    state: OptimizerState
+    schedule_steps: int | None
+
+
 class OptimizationPhase:
     """Encapsulates one phase of optimization, including optimizer and
     learning rate scheduling.
@@ -205,8 +224,18 @@ class OptimizationPhase:
     OptimizationPhase manages optimizer setup, per-step execution, cleanup, and
     hyperparameter extraction for a single training stage.
 
+    The optimizer and its schedule are built for the backend of the
+    parameters when the phase starts (:attr:`backend`). The optimizer goes
+    on where it stopped when the phase runs again (a second `Trainer.run`):
+    its state (moments, L-BFGS history) and the steps of its schedule carry
+    over (:attr:`progress`), also to an optimizer of another backend after
+    the parameters moved there (see :meth:`~qewton.graphs.graphs.Graph.to`),
+    and between a training on one device and one over several ranks. A copy
+    of the phase, e.g. in another process, goes on from there too.
+    :meth:`reset` starts it anew.
+
     Args:
-        optimizer (Optimizer): Optimizer wrapper defining the backend and params.
+        optimizer (Optimizer): The optimizer, for every backend.
         lr (float | HyperParameter): Learning rate value or hyperparameter.
         max_iterations (int | HyperParameter): Iteration count or hyperparameter.
         optimizer_args (dict | None, optional): Additional optimizer kwargs.
@@ -216,8 +245,6 @@ class OptimizationPhase:
         lr_scheduler_args (dict | None, optional): Arguments for the scheduler.
             Defaults to None.
 
-    Raises:
-        ValueError: If the optimizer backend is unsupported.
     """
 
     def __init__(
@@ -237,6 +264,48 @@ class OptimizationPhase:
         #: The parameters it optimizes, set when the phase starts.
         self.parameters: _TrainableParameterBase | None = None
         self.state_nodes: list = []
+        self.optimizer_obj = None
+        self.lr_scheduler_obj = None
+        #: The backend of the parameters, which made `optimizer_obj` and its
+        #: schedule; None before the phase starts.
+        self.backend = None
+        self._reached: PhaseProgress | None = None  # while no optimizer is built
+
+    @property
+    def progress(self) -> PhaseProgress | None:
+        """How far it has come, from which the next run goes on; None if
+        that starts the optimizer anew."""
+        if self.optimizer_obj is None:
+            return self._reached
+        optim = self.backend.optim
+        steps = None if self.lr_scheduler_obj is None else optim.schedule_steps(self.lr_scheduler_obj)
+        return PhaseProgress(optim.state_of(self.optimizer_obj), steps)
+
+    def go_on_from(self, progress: PhaseProgress | None) -> None:
+        """Let the next run go on from `progress`, e.g. that of a copy of
+        the phase trained in another process; None starts the optimizer
+        anew."""
+        self._reached = progress
+        self.optimizer_obj = None
+        self.lr_scheduler_obj = None
+        self.backend = None
+
+    def reset(self) -> None:
+        """Start the optimizer anew when the phase runs next: without its
+        state (moments, L-BFGS history) and with its schedule at the start,
+        as in the first run."""
+        self.go_on_from(None)
+
+    def __getstate__(self):
+        # The optimizer and its step are objects of a library in this
+        # process; a copy takes along how far they have come.
+        state = self.__dict__.copy()
+        state.pop("step_function", None)
+        state |= {
+            "_reached": self.progress, "optimizer_obj": None, "lr_scheduler_obj": None, "backend": None,
+            "parameters": None, "state_nodes": [],
+        }
+        return state
 
     def get_hyperparameter(self) -> set[HyperParameter]:
         """Return the set of HyperParameter instances referenced by this phase.
@@ -270,23 +339,38 @@ class OptimizationPhase:
         function of the backend from it and the trainer's training step
         (see :meth:`~qewton.backends.optim.OptimBackend.step_function`).
 
+        The optimizer goes on from the state of the previous run, unless
+        the phase was reset (see the class).
+
         Args:
             trainer (Trainer): Trainer instance used to configure the optimizer.
+
+        Raises:
+            ValueError: If the parameters are tensors of several backends, or
+                the state of the previous run does not fit the parameters
+                (e.g. their sizes changed; `reset` the phase).
         """
         self.parameters = trainer.trainable_parameters
         self.state_nodes = trainer.state_nodes
-        self.optimizer_obj = self.optimizer(
-            self.parameters.values(), self.lr.value, **self.optimizer_args
-        )
+        values = self.parameters.values()
+        backend = backend_of_parameters(values)
+        previous = self.progress
+        self.optimizer_obj = self.optimizer(backend, values, self.lr.value, **self.optimizer_args)
+        self.lr_scheduler_obj = None
         if self.lr_scheduler is not None:
-            self.lr_scheduler_obj = self.lr_scheduler.build_scheduler(self.optimizer_obj)
+            self.lr_scheduler_obj = self.lr_scheduler.build_scheduler(backend, self.optimizer_obj)
+        if previous is not None:
+            backend.optim.load_state(self.optimizer_obj, previous.state, values)
+            if previous.schedule_steps is not None and self.lr_scheduler_obj is not None:
+                backend.optim.set_schedule_steps(self.lr_scheduler_obj, previous.schedule_steps)
+        self.backend = backend
         self._earlier_compilations = 0
         self._make_step_function(trainer.training_step)
 
     def _make_step_function(self, training_step: TrainingStep) -> None:
         """The backend's step function of `training_step` (compiled at its
         first call), for its current layout."""
-        self.step_function = self.optimizer.backend.optim.step_function(
+        self.step_function = self.backend.optim.step_function(
             self.optimizer_obj, training_step.losses, training_step.compilation
         )
         self._layout = training_step.layout
@@ -313,7 +397,7 @@ class OptimizationPhase:
             step_idx (int): Index of the current step in this phase.
             train_state (TrainerState): Shared training state.
         """
-        scope = self.optimizer.backend.profile.scope
+        scope = self.backend.profile.scope
         with scope(Scope(Component.RUN_INPUTS)):
             inputs = training_step.inputs(train_state.iteration, step_idx, train_state)
         if training_step.layout != self._layout:  # e.g. a sampler serves a cache now
@@ -332,12 +416,12 @@ class OptimizationPhase:
             train_state.losses[EvaluationPhase.TRAIN].update(losses)
         if self.lr_scheduler is not None:
             with scope(Scope(Component.SCHEDULER)):
-                self.optimizer.backend.optim.scheduler_step(self.lr_scheduler_obj)
+                self.backend.optim.scheduler_step(self.lr_scheduler_obj)
 
     def cleanup_function(self) -> Callable[[], None]:
         """The function releasing the memory the backend keeps after this
         phase."""
-        return self.optimizer.backend.optim.cleanup
+        return self.backend.optim.cleanup
 
 
 def _as_float(loss):
@@ -345,3 +429,20 @@ def _as_float(loss):
     if loss is None or isinstance(loss, (int, float)):
         return loss
     return float(resolve_backend(loss).to_numpy(loss))
+
+
+def backend_of_parameters(values) -> type:
+    """The backend whose tensors the parameter `values` are, which optimizes
+    them.
+
+    Raises:
+        ValueError: If they are tensors of several backends.
+    """
+    backends = {resolve_backend(value) for value in values}
+    if len(backends) != 1:
+        names = ", ".join(sorted(backend.__name__ for backend in backends))
+        raise ValueError(
+            f"The parameters are tensors of {names}; one optimizer optimizes parameters "
+            "of one backend (move them there, `Graph.to(backend=...)`)."
+        )
+    return backends.pop()

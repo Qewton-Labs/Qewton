@@ -42,6 +42,8 @@ class TimelinePart(Enum):
     WAIT = "wait"
     #: Communication between the ranks of a run over several devices.
     COMMUNICATION = "communication"
+    #: Copies of values between nodes placed on different devices.
+    TRANSFER = "transfer"
     OTHER = "other"
     #: The work of the neighbouring units.
     OTHER_UNIT = "other unit"
@@ -62,13 +64,15 @@ _PART_OF = {Component.DATA: TimelinePart.DATA, Component.FORWARD: TimelinePart.F
             Component.DERIVATIVE: TimelinePart.FORWARD, Component.CONSTRAINT: TimelinePart.CONSTRAINT,
             Component.GRADIENT: TimelinePart.BACKWARD, Component.OPTIMIZER: TimelinePart.OPTIMIZER,
             Component.SCHEDULER: TimelinePart.OPTIMIZER, Component.STEP: TimelinePart.STEP,
-            Component.WAIT: TimelinePart.WAIT, Component.COMMUNICATION: TimelinePart.COMMUNICATION}
+            Component.WAIT: TimelinePart.WAIT, Component.COMMUNICATION: TimelinePart.COMMUNICATION,
+            Component.TRANSFER: TimelinePart.TRANSFER}
 _PART_COLORS = {TimelinePart.DATA: QEWTON_FAMILIES["blue"]["C"], TimelinePart.FORWARD: QEWTON_FAMILIES["green"]["C"],
                 TimelinePart.CONSTRAINT: QEWTON_FAMILIES["yellow"]["C"],
                 TimelinePart.BACKWARD: QEWTON_FAMILIES["violet"]["C"],
                 TimelinePart.OPTIMIZER: QEWTON_FAMILIES["brown"]["C"], TimelinePart.STEP: QEWTON_FAMILIES["orange"]["C"],
                 TimelinePart.WAIT: QEWTON_FAMILIES["red"]["D"],
-                TimelinePart.COMMUNICATION: QEWTON_FAMILIES["blue"]["A"], TimelinePart.OTHER: "#bdbdbd",
+                TimelinePart.COMMUNICATION: QEWTON_FAMILIES["blue"]["A"], TimelinePart.TRANSFER: QEWTON_FAMILIES["red"]["B"],
+                TimelinePart.OTHER: "#bdbdbd",
                 TimelinePart.OTHER_UNIT: "#e4e4e4"}
 
 #: The component of time outside every scope of a unit (host) or of

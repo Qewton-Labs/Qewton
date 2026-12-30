@@ -123,7 +123,7 @@ def _weights_after_training(backend, case, compile, tmp_path):
     backend.random.set_seed(0)
     with use_backend(backend):
         model, graph, constraint = CASES[case](backend)
-    phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=4)
+    phase = OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=4)
     trainer = GraphBasedTrainer([phase], [graph], [constraint], device=DEVICE, save_path=str(tmp_path),
                                 enable_logging=False, compile=compile)
     trainer.run(show_progress=False)
@@ -159,7 +159,7 @@ def _weights_with_sampler(backend, graph_seed, tmp_path):
         constraint = PINNConstraint(residual, name="PINN")
         pipeline = PINNPipeline(RandomUniformSampler(Interval(X, 0.0, 1.0), n_points=16), [model], constraint)
     pipeline.seed(graph_seed)
-    phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=4)
+    phase = OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=4)
     GraphBasedTrainer([phase], [pipeline], [constraint], device=DEVICE, save_path=str(tmp_path),
                       enable_logging=False, compile=True).run(show_progress=False)
     return np.concatenate([np.asarray(backend.to_numpy(n.trainable_parameters.parameters)).ravel()
@@ -192,7 +192,7 @@ def _weights_with_halving(backend, compile, tmp_path, at: int | None = 2):
     backend.random.set_seed(0)
     with use_backend(backend):
         model, graph, constraint = fcn_data(backend)
-    phase = OptimizationPhase(optimizer=Adam(backend=backend), lr=0.01, max_iterations=4)
+    phase = OptimizationPhase(optimizer=Adam(), lr=0.01, max_iterations=4)
     GraphBasedTrainer([phase], [graph], [constraint], device=DEVICE, save_path=str(tmp_path), enable_logging=False,
                       compile=compile, callbacks=[_HalveParameters(at)]).run(show_progress=False)
     return [np.asarray(backend.to_numpy(n.trainable_parameters.parameters)) for n in parameter_nodes(model)]

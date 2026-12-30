@@ -10,6 +10,7 @@ from qewton.geometries.continuous.domain_operations.sampler_helper import (
 )
 from qewton.backends.base import TensorType
 from qewton.config.devices import Device, cpu
+from qewton.backends.moving import BackendData
 
 
 class IntersectionGeometry(ContinuousGeometry[TensorType]):
@@ -23,6 +24,9 @@ class IntersectionGeometry(ContinuousGeometry[TensorType]):
         geometry_b (ContinuousGeometry): The second geometry.
     """
 
+    geometry_a: BackendData["Geometry"]
+    geometry_b: BackendData["Geometry"]
+
     def __init__(
         self,
         geometry_a: ContinuousGeometry,
@@ -33,9 +37,6 @@ class IntersectionGeometry(ContinuousGeometry[TensorType]):
         self.geometry_a = geometry_a
         self.geometry_b = geometry_b
         super().__init__(variable=geometry_a.variable, backend=geometry_a.backend)
-
-    def _related_geometries(self) -> list:
-        return [self.geometry_a, self.geometry_b, *super()._related_geometries()]
 
     def _contains(self, points):
         in_a = self.geometry_a.contains(points)

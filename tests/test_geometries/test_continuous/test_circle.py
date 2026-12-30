@@ -4,14 +4,13 @@ import pytest
 from qewton.backends.base import DeepLearningBackend
 from qewton.geometries.continuous.domains_2d.circle import Circle
 from qewton.config.variables import Variable
-from qewton.config.devices import cpu, cuda, cuda_available
-from backend_registry import BACKENDS
-
+from qewton.config.devices import cpu
+from backend_registry import BACKENDS, DEVICES
 
 
 
 X = Variable("x", 2)
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

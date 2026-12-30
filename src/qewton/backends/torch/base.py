@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import os
 import sys
@@ -38,6 +39,29 @@ from qewton.backends.torch.profile import TorchProfileBackend
 from qewton.backends.torch.parallel import TorchParallelBackend
 
 
+class TorchExchange:
+    """A tensor of torch handed to another library with DLPack.
+
+    The memory is dense (TensorFlow takes no other strides) and its
+    computations are finished, for libraries that pass no stream to wait
+    on (TensorFlow). torch exports a tensor on a GPU only while that GPU is
+    its current device, which another library may have changed (TensorFlow
+    makes its last GPU current).
+    """
+
+    def __init__(self, data: torch.Tensor):
+        self.data = data.detach().contiguous()
+        if self.data.is_cuda:
+            torch.cuda.current_stream(self.data.device).synchronize()
+
+    def __dlpack__(self, stream=None, **kwargs):
+        with torch.cuda.device(self.data.device) if self.data.is_cuda else contextlib.nullcontext():
+            return self.data.__dlpack__(stream=stream, **kwargs)
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        return self.data.__dlpack_device__()
+
+
 class TorchBackend(DeepLearningBackend[torch.Tensor]):
     """
     The Backend that implements all functionalities in PyTorch.
@@ -61,6 +85,18 @@ class TorchBackend(DeepLearningBackend[torch.Tensor]):
     @classmethod
     def to(cls, data: torch.Tensor, device):
         return data.to(cls.get_device(device))
+
+    @classmethod
+    def exchanged(cls, data: torch.Tensor) -> "TorchExchange":
+        return TorchExchange(data)
+
+    @classmethod
+    def from_exchanged(cls, exchanged) -> torch.Tensor:
+        return torch.from_dlpack(exchanged)
+
+    @classmethod
+    def copy(cls, data: torch.Tensor) -> torch.Tensor:
+        return data.detach().clone()
 
     @classmethod
     def move_to_same_device(cls, data, reference) -> torch.Tensor:

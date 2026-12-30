@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from qewton.algorithms.building_blocks.activation_functions import Tanh
+from qewton.algorithms.building_blocks.parameters import ParameterNode
 from qewton.algorithms.dl_models.fcn import FCN
 from qewton.config.axes import FeatureAxes, GeometryAxes
 from qewton.config.data_configurations import DataConfiguration
@@ -19,6 +20,7 @@ from qewton.geometries.continuous.domains_2d.rectangle import Rectangle
 from qewton.geometries.continuous.domains_3d.box import Box
 from qewton.geometries.discrete.mesh import Mesh
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry
+from qewton.graphs.control_nodes.graph_node import nodes_inside
 from qewton.graphs.graphs import Graph
 from qewton.optim.base import EvaluationPhase
 from qewton.visualization.figure import Figure
@@ -123,15 +125,32 @@ def test_every_plot_works_on_every_device(case, model_device, visualize_device):
 
 
 @needs_gpu
-@pytest.mark.xfail(
-    reason="Without `device`, visualize() meshes on the sampler's device, which "
-    "differs from the model's here. Needs a device property on nodes.",
-    strict=True,
-)
-def test_model_on_gpu_and_sampler_on_cpu_without_device():
-    graph, model, kwargs = _field_2d()
+@pytest.mark.parametrize("before", ["on the GPU", "model on the GPU", "never placed"])
+@pytest.mark.parametrize("case", list(CASES))
+def test_every_node_is_back_after_a_plot_on_another_device(case, before):
+    graph, model, kwargs = CASES[case]()
+    if before != "never placed":
+        (graph if before == "on the GPU" else model).to(cuda(0))
+    placements = [(node, node.placement) for node in nodes_inside(graph.nodes)]
+    parameters = [(node, node.backend.device_of(node.trainable_parameters.values()[0]))
+                  for node in nodes_inside([model]) if isinstance(node, ParameterNode)]
+    graph.visualize(model.output_ports[0], device=cpu if before == "on the GPU" else cuda(0), **kwargs)
+    assert [(node, node.placement) for node, _ in placements] == placements
+    for node, device in parameters:
+        assert node.backend.device_of(node.trainable_parameters.values()[0]) == device
+    graph.run()
+
+
+@needs_gpu
+@pytest.mark.parametrize("case", list(CASES))
+def test_a_model_on_the_gpu_is_drawn_with_a_new_sampler(case):
+    """As after a training on the GPU, in a graph of its own."""
+    graph, model, kwargs = CASES[case]()
     model.to(cuda(0))
-    graph.visualize(model.output_ports[0], **kwargs)
+    layout = graph.visualize(model.output_ports[0], **kwargs)
+    for plot in layout.plots:
+        assert np.all(np.isfinite(np.asarray(plot.data)))
+    assert model.device == cuda(0) and graph.plan.transfers
 
 
 @pytest.mark.parametrize("model_device", MODEL_DEVICES)

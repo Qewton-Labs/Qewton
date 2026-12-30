@@ -60,7 +60,7 @@ class TestLazyDiscretizationPoints:
         assert "int" in str(geo.discretization_points.dtype)
 
     def test_setter_overrides_the_lazy_value(self):
-        """DiscreteGeometry.__init__ and _move_data both assign through this
+        """DiscreteGeometry.__init__ assigns through this
         setter - it must land in the lazy slot, not shadow the property."""
         geo = IndexGridGeometry(Variable("g", 2), (3, 4))
         geo.discretization_points = "sentinel"
@@ -71,7 +71,7 @@ class TestLazyDiscretizationPoints:
 class TestDeviceMove:
     def test_moving_before_materialization_stays_lazy(self):
         geo = IndexGridGeometry(Variable("g", 2), (3, 4))
-        geo._move_data("cpu")
+        geo.to("cpu")
         assert geo.is_materialized is False
         points = geo.discretization_points
         assert tuple(points.shape) == (3, 4, 2)
@@ -79,7 +79,7 @@ class TestDeviceMove:
     def test_moving_after_materialization_moves_the_existing_points(self):
         geo = IndexGridGeometry(Variable("g", 2), (3, 4))
         points_before = geo.discretization_points
-        geo._move_data("cpu")
+        geo.to("cpu")
         assert tuple(geo.discretization_points.shape) == tuple(points_before.shape)
 
 

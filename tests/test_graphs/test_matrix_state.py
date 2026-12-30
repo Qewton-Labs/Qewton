@@ -169,7 +169,7 @@ def _train(backend, optimizer, learning_rate, steps, tmp_path):
         w = scale()
         return backend.math.mean((norm(x * w) + w - 2.0) ** 2)
 
-    phase = OptimizationPhase(optimizer(backend=backend), learning_rate, steps)
+    phase = OptimizationPhase(optimizer(), learning_rate, steps)
     trainer = FunctionBasedTrainer(phase, [loss], [scale, norm], enable_logging=False, save_path=str(tmp_path))
     trainer.run(show_progress=False)
     return scale, norm

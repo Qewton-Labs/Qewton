@@ -19,7 +19,7 @@ from qewton.optim.trainer.training_controllers import OptimizationPhase, Trainer
 from qewton.optim.trainer.training_step import TrainingStep
 from qewton.optim.parameters.trainable_parameters import _TrainableParameterBase
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
-from qewton.config.devices import Device, cpu, device_named
+from qewton.config.devices import Device, device_named
 
 
 ###############################
@@ -44,7 +44,8 @@ class Trainer:
             used to receive training events.
         hyperparameters (set[HyperParameter]): A set of global hyperparameters
             used during training.
-        device (str): Target device string for training, e.g. "cpu" or "cuda".
+        device (str | Device | None): The device the nodes are placed on to train,
+            e.g. "cpu" or "cuda"; None (default) keeps them where they are placed.
         save_path (str): Directory or file path where training results are stored.
         progress_bar (ProgressBarCallback | None, optional): Optional progress bar
             callback instance. If omitted, a default ProgressBarCallback is added.
@@ -57,7 +58,7 @@ class Trainer:
         optimization_phases: OptimizationPhase | list[OptimizationPhase],
         callbacks: Callback | list[Callback],
         hyperparameters: set[HyperParameter],
-        device: str | Device = cpu,
+        device: str | Device | None = None,
         save_path: str = "train_results",
         progress_bar: ProgressBarCallback | None = None,
         enable_logging=True,
@@ -84,12 +85,16 @@ class Trainer:
             self.hyperparameters |= stage.get_hyperparameter()
 
         self.set_device(device)
-        self.train_state = TrainerState(
-            save_path, enable_logging=enable_logging, log_interval=log_interval,
-            backend=self.optimization_phases[0].optimizer.backend,
-        )
+        self.train_state = TrainerState(save_path, enable_logging=enable_logging, log_interval=log_interval)
         for cb in self.callbacks:
             cb.add_callback_info_to_state(self.train_state)
+
+    def __getstate__(self):
+        # The training step is made of functions of this process; every
+        # training makes its own.
+        state = self.__dict__.copy()
+        state.pop("training_step", None)
+        return state
 
     def set_trainable_parameters(self, parameters: _TrainableParameterBase):
         """Attach the trainable parameter container used by optimization phases.
@@ -123,7 +128,9 @@ class Trainer:
 
         Each optimization phase is initialized, stepped through for its
         configured number of iterations, and cleaned up. Registered callbacks
-        are invoked at lifecycle events.
+        are invoked at lifecycle events. Called again, the training goes on:
+        every phase runs its iterations once more, its optimizer from where
+        it stopped (:class:`OptimizationPhase`).
 
         Args:
             show_progress (bool): If False, remove progress bar callbacks before
@@ -203,7 +210,7 @@ class Trainer:
         """The scope a callback runs in during a training step, labeled by
         its class and its place `index` among the callbacks
         (``TraceCallback#0``), which tells callbacks of one class apart."""
-        backend = self.train_state.current_optimization_phase.optimizer.backend
+        backend = self.train_state.current_optimization_phase.backend
         label = f"{type(callback).__name__}#{index}"
         return backend.profile.host_scope(Scope(Component.CALLBACK, label))
 
@@ -233,8 +240,15 @@ class Trainer:
 
     def set_device(self, device):
         """Set the target device for training: a device, its name (see
-        :func:`~qewton.config.devices.device_named`) or a placement."""
+        :func:`~qewton.config.devices.device_named`), a placement, or None
+        to train where the nodes are placed."""
         self.device = device_named(device) if isinstance(device, str) else device
+
+    def reset_optimizers(self) -> None:
+        """Start the optimizers of all phases anew at the next run (see
+        :meth:`OptimizationPhase.reset`), as in the first run."""
+        for phase in self.optimization_phases:
+            phase.reset()
 
     def check_tuning_constraints_exist(self, constraints):
         """Stub for checking tuning constraints compatibility."""

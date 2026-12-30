@@ -233,7 +233,6 @@ class FCNDeepONet(DeepONet[TensorType]):
             self.batch_axes,
             self.branch_points,
             feature_axes(self.branch_input),
-            dtype=self.backend.default_dtype,
         )
 
     def trunk_data_config(self):
@@ -247,7 +246,6 @@ class FCNDeepONet(DeepONet[TensorType]):
             self.batch_axes,
             self.trunk_points,
             feature_axes(self.trunk_input),
-            dtype=self.backend.default_dtype,
         )
 
     def output_data_config(self):
@@ -261,7 +259,6 @@ class FCNDeepONet(DeepONet[TensorType]):
             self.batch_axes,
             self.trunk_points,
             feature_axes(self.output_variable or self.output_dim),
-            dtype=self.backend.default_dtype,
         )
 
     def forward(

@@ -12,6 +12,7 @@ from qewton.config.dtypes import Float32
 from qewton.geometries.continuous.domains_2d.circle import Circle
 from qewton.geometries.discrete.mesh_geometry import MeshGeometry, Mesh
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class Cylinder(ContinuousGeometry[TensorType]):
@@ -29,6 +30,10 @@ class Cylinder(ContinuousGeometry[TensorType]):
             should use for computations, etc. Defaults to the backend in use.
     """
 
+    center: BackendData[TensorType]
+    radius: BackendData[TensorType]
+    height: BackendData[TensorType]
+
     def __init__(
         self,
         variable: Variable,
@@ -43,11 +48,6 @@ class Cylinder(ContinuousGeometry[TensorType]):
         self.center: TensorType = self.backend.build_tensor(center, dtype=Float32)
         self.radius = self.backend.build_tensor(radius, dtype=Float32)
         self.height = self.backend.build_tensor(height, dtype=Float32)
-
-    def _move_data(self, device: Device | str) -> None:
-        self.center = self.backend.to(self.center, device=device)
-        self.radius = self.backend.to(self.radius, device=device)
-        self.height = self.backend.to(self.height, device=device)
 
     def _contains(self, points):
         center = self._on(self.center, self._device_of(points))

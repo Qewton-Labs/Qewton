@@ -1,13 +1,11 @@
 import pytest
 
-from qewton.config.devices import cpu, cuda, cuda_available
 from qewton.algorithms.dl_models.convolutions.cnn import UNet
-from backend_registry import DL_BACKENDS
+from backend_registry import DEVICES, DL_BACKENDS
 
 
 
-
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 @pytest.mark.parametrize("backend", DL_BACKENDS)
@@ -49,7 +47,7 @@ def test_unet_initialization_3d(backend):
 def test_unet_1d_eval(backend, device):
     unet = UNet(1, (8, 16, 32), 2, conv_kernel_size=(3,), backend=backend)
     points = backend.math.zeros((10, 1, 64), device=device)
-    unet.to(device=device)
+    unet.to(device)
     output = unet(points)
     assert output.shape == (10, 2, 64)
 
@@ -59,7 +57,7 @@ def test_unet_1d_eval(backend, device):
 def test_unet_2d_eval(backend, device):
     unet = UNet(1, (16, 32), 3, conv_kernel_size=(3, 3), backend=backend)
     points = backend.math.zeros((4, 1, 64, 64), device=device)
-    unet.to(device=device)
+    unet.to(device)
     output = unet(points)
     assert output.shape == (4, 3, 64, 64)
 
@@ -69,6 +67,6 @@ def test_unet_2d_eval(backend, device):
 def test_unet_3d_eval(backend, device):
     unet = UNet(2, (8, 16, 32), 4, conv_kernel_size=(3, 3, 3), backend=backend)
     points = backend.math.zeros((2, 2, 32, 32, 32), device=device)
-    unet.to(device=device)
+    unet.to(device)
     output = unet(points)
     assert output.shape == (2, 4, 32, 32, 32)

@@ -189,7 +189,6 @@ class DefaultMerger(GraphNode[TensorType]):
         return DC(
             self.batch_axes,
             FeatureAxes(shape=(AxesDim(self.branch_out),)),
-            dtype=self.backend.default_dtype,
         )
 
     def trunk_config(self) -> DC:
@@ -197,7 +196,6 @@ class DefaultMerger(GraphNode[TensorType]):
             self.batch_axes,
             self.points,
             FeatureAxes(shape=(AxesDim(self.trunk_out),)),
-            dtype=self.backend.default_dtype,
         )
 
     def output_config(self) -> DC:
@@ -205,7 +203,6 @@ class DefaultMerger(GraphNode[TensorType]):
             self.batch_axes,
             self.points,
             FeatureAxes(shape=(AxesDim(self.output_dim),)),
-            dtype=self.backend.default_dtype,
         )
 
     def forward(

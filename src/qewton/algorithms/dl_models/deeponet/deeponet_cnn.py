@@ -9,11 +9,11 @@ from qewton.backends import DeepLearningBackend, TensorType
 from qewton.graphs.nodes import Node, NodeState
 from qewton.graphs.graphs import Graph
 from qewton.config.variables import Variable
-from qewton.config.devices import Device, cpu
 from qewton.config.data_configurations import DataConfiguration as DC
 from qewton.config.axes import EllipsisAxes, BatchAxes, AxesDim, GeometryAxes
 from qewton.optim.parameters.hyperparameter_base import HyperParameter
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class CNNDeepONet(DeepONet[TensorType]):
@@ -37,6 +37,9 @@ class CNNDeepONet(DeepONet[TensorType]):
             shape of a branch sample (`discretization_shape_branch`); None
             to infer it from the connected data.
     """
+
+    trunk_net: BackendData[Node]
+    branch_net: BackendData[Node]
 
     def __init__(
         self,
@@ -78,7 +81,6 @@ class CNNDeepONet(DeepONet[TensorType]):
         trunk_out, branch_out = DefaultMerger.output_sizes(
             self.intermediate_neurons, self.output_dim, output_strategy
         )
-        self.current_device: Device = cpu  # Default device; can be changed later
 
         self.trunk_net = FCN(
             in_neurons=trunk_input,
@@ -116,12 +118,6 @@ class CNNDeepONet(DeepONet[TensorType]):
         self.branch_port = self.input_ports[0]
         self.trunk_port = self.input_ports[1]
 
-    def to(self, device):
-        self.current_device = device
-        self.trunk_net.to(device)
-        self.branch_net.to(device)
-        return super().to(device)
-
     def _build_merge(self, backend):
         return DefaultMerger(
             output_dim=self.output_dim,
@@ -149,8 +145,6 @@ class CNNDeepONet(DeepONet[TensorType]):
             input_ports=self.branch_net.input_ports + self.trunk_net.input_ports,
             output_ports=self.merge_node.output_ports,
         )
-        if self.current_device != cpu:
-            self.to(self.current_device)
 
     def _branch_config(self):
         space = GeometryAxes(shape=tuple(AxesDim(s) for s in self.branch_net.input_shape))
@@ -158,7 +152,6 @@ class CNNDeepONet(DeepONet[TensorType]):
             self.batch_axes,
             self.feature_axes_branch,
             space,
-            dtype=self.backend.default_dtype,
         )
 
     def _trunk_config(self):
@@ -166,7 +159,6 @@ class CNNDeepONet(DeepONet[TensorType]):
             self.batch_axes,
             self.trunk_ellipsis_axes,
             self.feature_axes_trunk,
-            dtype=self.backend.default_dtype,
         )
 
     def _output_config(self):
@@ -174,7 +166,6 @@ class CNNDeepONet(DeepONet[TensorType]):
             self.batch_axes,
             self.trunk_ellipsis_axes,
             self.output_axes,
-            dtype=self.backend.default_dtype,
         )
 
     def forward(

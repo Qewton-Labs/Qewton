@@ -62,7 +62,7 @@ def test_logger_writes_the_losses(logger, backend, tmp_path):
         return backend.math.sum(node() ** 2)
 
     trainer = FunctionBasedTrainer(
-        OptimizationPhase(Adam(backend=backend), 0.1, STEPS), [loss], [node],
+        OptimizationPhase(Adam(), 0.1, STEPS), [loss], [node],
         callbacks=[make_logger()], save_path=str(tmp_path / "run"), log_interval=INTERVAL,
     )
     trainer.run()

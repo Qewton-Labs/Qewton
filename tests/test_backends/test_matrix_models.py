@@ -175,7 +175,7 @@ def _run(backend, name, check, tmp_path):
     def loss(step, state):
         return backend.math.mean(model(*tensors) ** 2)
 
-    trainer = FunctionBasedTrainer(OptimizationPhase(model_spec.optimizer(backend=backend), 0.01, 3), [loss], [model],
+    trainer = FunctionBasedTrainer(OptimizationPhase(model_spec.optimizer(), 0.01, 3), [loss], [model],
                                    enable_logging=False, save_path=str(tmp_path))
     trainer.run()
     trained = [np.asarray(backend.to_numpy(n.trainable_parameters.parameters)) for n in parameter_nodes(model)]

@@ -297,7 +297,7 @@ def check_native(backend, device, case: str, tmp_path) -> None:
     with use_backend(backend):
         graph, constraint = _qewton_case(case, sizes, backend, device)
     trace, timing = TraceCallback(units=2), TrainingTimeCallback(window=1)
-    phase = OptimizationPhase(Adam(backend=backend), 1e-3, 6)
+    phase = OptimizationPhase(Adam(), 1e-3, 6)
     GraphBasedTrainer([phase], [graph], [constraint], callbacks=[trace, timing], device=device,
                       enable_logging=False, save_path=str(tmp_path)).run(show_progress=False)
     qewton = ResourceReport.joined([trace.report, timing.report], "qewton")

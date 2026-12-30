@@ -201,21 +201,26 @@ class Matching:
         """
         return _for_kind(_MERGE, first)(self, first, second)
 
-    def merge_configurations(self, first, second) -> None:
+    def merge_configurations(self, first, second, convert: bool = False) -> None:
         """Make two configurations describe the same data: their dtypes and
         their sequences of axes. Only configurations of this matching are
-        written to; a declaration is read only.
+        written to; a declaration is read only. With `convert`, the data is
+        converted between them: each keeps its dtype (the kind of tensor),
+        their element dtypes and axes are merged.
 
         Raises:
             DataConfigMismatchError: If they contradict.
         """
         from qewton.config.dtypes import merge_dtypes, merge_element_dtypes
 
-        dtype = merge_dtypes(first.dtype, second.dtype)
+        if not convert:
+            dtype = merge_dtypes(first.dtype, second.dtype)
         element_dtype = merge_element_dtypes(first.element_dtype, second.element_dtype)
         for config in (first, second):
             if config.belongs_to(self):
-                config.dtype, config.element_dtype = dtype, element_dtype
+                config.element_dtype = element_dtype
+                if not convert:
+                    config.dtype = dtype
         self.merge_sequences(first.axes, second.axes)
 
     def compatible(self, first, second) -> bool:

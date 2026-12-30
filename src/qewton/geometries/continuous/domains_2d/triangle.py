@@ -10,6 +10,7 @@ from qewton.backends.base import TensorType, ComputingBackend
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32, Int32
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class Triangle(ContinuousGeometry[TensorType]):
@@ -28,6 +29,10 @@ class Triangle(ContinuousGeometry[TensorType]):
             should use for computations, etc. Defaults to the backend in use.
     """
 
+    origin: BackendData[TensorType]
+    corner_1: BackendData[TensorType]
+    corner_2: BackendData[TensorType]
+
     def __init__(
         self,
         variable: Variable,
@@ -42,11 +47,6 @@ class Triangle(ContinuousGeometry[TensorType]):
         self.origin = self._to_vector(origin)
         self.corner_1 = self._to_vector(corner_1)
         self.corner_2 = self._to_vector(corner_2)
-
-    def _move_data(self, device: Device | str) -> None:
-        self.origin = self.backend.to(self.origin, device=device)
-        self.corner_1 = self.backend.to(self.corner_1, device=device)
-        self.corner_2 = self.backend.to(self.corner_2, device=device)
 
     def _create_mesh(self, max_vertex_distance: float | None = None, device: Device = cpu):
         origin = self._on(self.origin, device)

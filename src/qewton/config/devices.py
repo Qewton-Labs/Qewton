@@ -1,29 +1,11 @@
 from __future__ import annotations
 
-import shutil
-import subprocess
-
 from dataclasses import dataclass
 from functools import cache
 
 from qewton.config.saving.loading import Deserializer
 from qewton.config.saving.saving import Serializable, Serializer
 from qewton.config.saving.schema_keys import SavingKeys
-
-
-def cuda_available():
-    if shutil.which("nvidia-smi") is None:
-        return False
-    try:
-        subprocess.run(
-            ["nvidia-smi"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
-        return True
-    except Exception:
-        return False
 
 
 @dataclass(frozen=True)
@@ -41,6 +23,12 @@ class Device(Serializable):
     def local_device(self) -> Device:
         """The device of the rank: the device itself."""
         return self
+
+    def __str__(self) -> str:
+        """The name of the device, as :func:`device_named` reads it."""
+        index = getattr(self, "index", None)
+        kind = type(self).__name__.lower()
+        return kind if index is None else f"{kind}:{index}"
 
     def save(self, serializer: Serializer) -> None:
         serializer.set_serialization_data(
@@ -93,13 +81,29 @@ def device_named(name: str) -> Device:
     raise ValueError(f"No device is named {name!r}; devices are 'cpu', 'cuda' and 'cuda:i'.")
 
 
+def saved_placement(placement: Device | DataParallel) -> str | list[str]:
+    """`placement` as it is written to a file: the name of a device, or the
+    names of several with one rank each (:func:`loaded_placement`)."""
+    if isinstance(placement, DataParallel):
+        return [str(device) for device in placement.devices]
+    return str(placement)
+
+
+def loaded_placement(saved: str | list[str]) -> Device | DataParallel:
+    """The placement written as `saved` (:func:`saved_placement`)."""
+    if isinstance(saved, list):
+        return DataParallel(map(device_named, saved))
+    return device_named(saved)
+
+
 class DataParallel:
     """A placement of a run over several devices, one rank (a process) per
     device: the sample dims of its sources (`DataNode.sample_axes`) are
     divided across the ranks, every rank holds all parameters, and
     reductions over the divided dims combine across the ranks.
 
-    A placement belongs to the environment of a run and is not saved.
+    A placement belongs to the environment of a run and is saved only when
+    asked (:func:`~qewton.config.saving.callables.save`).
 
     Args:
         devices: The devices, all CPUs or all GPUs; one rank runs on each.

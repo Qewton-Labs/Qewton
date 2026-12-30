@@ -227,14 +227,12 @@ class PCANet(GraphNode[TensorType], DataProcessingNode[TensorType]):
         return DataConfiguration(
             EllipsisAxes(),
             FeatureAxes(variable=self.input_variable),
-            dtype=self.backend.default_dtype,
         )
 
     def out_data_config(self):
         return DataConfiguration(
             self.ellipsis_axes,
             FeatureAxes(variable=self.output_variable),
-            dtype=self.backend.default_dtype,
         )
 
     def forward(

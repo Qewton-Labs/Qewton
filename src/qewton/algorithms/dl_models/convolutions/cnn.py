@@ -35,7 +35,6 @@ def _image_config(
     channels: HyperParameter,
     variable: Variable | None,
     space: GeometryAxes,
-    backend: type[DeepLearningBackend],
 ) -> DataConfiguration:
     """The configuration of images: the batch, the channels (of the
     variable, or bound to `channels`) and the spatial dims."""
@@ -44,7 +43,7 @@ def _image_config(
         if variable is not None
         else FeatureAxes(shape=(AxesDim(channels),))
     )
-    return DataConfiguration(batch, channel_axes, space, dtype=backend.default_dtype)
+    return DataConfiguration(batch, channel_axes, space)
 
 
 class CNN(GraphNode, Generic[TensorType]):
@@ -204,12 +203,12 @@ class CNN(GraphNode, Generic[TensorType]):
 
     def x_data_config(self) -> DataConfiguration:
         return _image_config(
-            self.batch_axes, self.in_channels, self.input_var, self.space, self.backend
+            self.batch_axes, self.in_channels, self.input_var, self.space
         )
 
     def out_data_config(self) -> DataConfiguration:
         return _image_config(
-            self.batch_axes, self.out_channels, self.output_var, self.space, self.backend
+            self.batch_axes, self.out_channels, self.output_var, self.space
         )
 
     def upgrade(self, version: int) -> None:
@@ -498,12 +497,12 @@ class UNet(GraphNode, Generic[TensorType]):
 
     def x_data_config(self) -> DataConfiguration:
         return _image_config(
-            self.batch_axes, self.in_channels, self.input_var, self.space, self.backend
+            self.batch_axes, self.in_channels, self.input_var, self.space
         )
 
     def out_data_config(self) -> DataConfiguration:
         return _image_config(
-            self.batch_axes, self.out_channels, self.output_var, self.space, self.backend
+            self.batch_axes, self.out_channels, self.output_var, self.space
         )
 
     def upgrade(self, version: int) -> None:

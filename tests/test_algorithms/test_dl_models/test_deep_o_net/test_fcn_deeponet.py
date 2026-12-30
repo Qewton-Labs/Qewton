@@ -2,17 +2,16 @@ import pytest
 
 from qewton.backends import resolve_backend
 from qewton.algorithms.dl_models.deeponet.deeponet_fcn import FCNDeepONet
-from qewton.config.devices import cpu, cuda, cuda_available
+from qewton.config.devices import cpu
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.variables import Variable
 from qewton.graphs.graphs import Graph
 from qewton.graphs.nodes import Node, OutputPort
-from backend_registry import DL_BACKENDS
+from backend_registry import DEVICES, DL_BACKENDS
 
 
 
-
-devices = [cpu, cuda(0)] if cuda_available() else [cpu]
+devices = DEVICES
 
 
 class Values(Node):
@@ -42,7 +41,7 @@ def connected(model, *values) -> Graph:
 def evaluated(model, device, *values):
     """The output of `model` for `values` on `device`, run in a graph."""
     graph = connected(model, *values)
-    model.to(device=device)
+    model.to(device)
     graph.run()
     return graph.value_of(model.output_ports[0])
 
@@ -171,7 +170,7 @@ def test_fcn_deeponet_setup_rebuilds_a_reset_model(backend, device):
     assert model.merge_node is not original_merge_node
     assert model.intermediate_neurons.current_value == 4
 
-    model.to(device=device)
+    model.to(device)
     graph.run()
     assert graph.value_of(model.output_ports[0]).shape == (4, 3, 3)
 

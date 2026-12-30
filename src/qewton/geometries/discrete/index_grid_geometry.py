@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from qewton.backends.base import ComputingBackend, TensorType
-from qewton.config.devices import Device
 from qewton.config.dtypes import Bool, Float32, Int32
 from qewton.config.variables import Variable
 from qewton.geometries.base import DiscreteGeometry
 from qewton.geometries.discrete.grid_geometry import GridGeometry
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class IndexGridGeometry(GridGeometry[TensorType]):
@@ -26,6 +26,8 @@ class IndexGridGeometry(GridGeometry[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional): What
             backend the geometry should use for computations. Defaults to the backend in use.
     """
+
+    _points: BackendData[TensorType | None]
 
     def __init__(
         self,
@@ -119,18 +121,6 @@ class IndexGridGeometry(GridGeometry[TensorType]):
         return self.backend.to(grid, device=self._device)
 
     # -- overrides that avoid materializing ---------------------------------
-
-    def _move_data(self, device: Device | str) -> None:
-        """Moves this geometry's data to the given device.
-
-        Args:
-            device (Device | str): The target device.
-        """
-        if self._points is not None:
-            self._points = self.backend.to(self._points, device=device)
-        self.point_filter = self.backend.to(self.point_filter, device=device)
-        if self.cell_volumes is not None:
-            self.cell_volumes = self.backend.to(self.cell_volumes, device=device)
 
     def bounding_box(self):
         """Computes the bounds of the grid in index space.

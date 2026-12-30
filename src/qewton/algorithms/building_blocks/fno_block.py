@@ -333,7 +333,6 @@ class FNOBlock(GraphNode, Generic[TensorType]):
             self.batch_axes,
             FeatureAxes(shape=(self.channel_dim_in,)),
             self.geo_axes,
-            dtype=self.backend.default_dtype,
         )
 
     def out_data_config(self) -> DC:
@@ -341,7 +340,6 @@ class FNOBlock(GraphNode, Generic[TensorType]):
             self.batch_axes,
             FeatureAxes(shape=(self.channel_dim_out,)),
             self.geo_axes,
-            dtype=self.backend.default_dtype,
         )
 
     def forward(

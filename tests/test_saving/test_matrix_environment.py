@@ -21,6 +21,8 @@ import torch
 
 from qewton.algorithms.building_blocks.conv import FunctionalBatchNorm
 from qewton.algorithms.building_blocks.parameters import ParameterNode
+from qewton.algorithms.building_blocks import ReLU
+from qewton.graphs.node_set import NodeSet
 from qewton.algorithms.dl_models.fcn import FCN
 from qewton.config.axes import AxesDim, BatchAxes, FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
@@ -85,6 +87,12 @@ def _batch_norm_in_training():
 
 
 #: name: the object after it has run or moved.
+def _node_set_iterated():
+    nodes = NodeSet([ReLU(), ReLU()])
+    list(nodes)  # orders them
+    return nodes
+
+
 OBJECTS: dict[str, Callable] = {
     "sampler": _sampler_after_a_run,
     "data-loader": _loader_after_a_run,
@@ -92,6 +100,7 @@ OBJECTS: dict[str, Callable] = {
     "model": _model_moved_and_run,
     "parameters": _parameters_moved,
     "batch-norm": _batch_norm_in_training,
+    "node-set": _node_set_iterated,
 }
 
 
@@ -146,10 +155,10 @@ def test_environment_is_not_saved(name, check, tmp_path):
 
 def test_a_copied_data_loader_starts_without_its_device_state():
     loader = _loader_after_a_run()
-    assert loader._on_device.next_batches
+    assert loader._on_device.phases
     copied = pickle.loads(pickle.dumps(loader))
-    assert not copied._on_device.next_batches and not copied._on_device.positions
-    assert copied._progress == loader._progress
+    assert not copied._on_device.phases and not copied._on_device.positions
+    assert copied._next_batch == loader._next_batch
 
 
 def test_every_transient_declaration_has_a_case():

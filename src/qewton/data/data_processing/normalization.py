@@ -11,6 +11,7 @@ from qewton.graphs.graphs import Graph
 from qewton.config.axes import EllipsisAxes, BatchAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]):
@@ -27,6 +28,9 @@ class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]
         backend (type[ComputingBackend[TensorType]], optional):
             Defaults to the backend in use.
     """
+
+    mean: BackendData[TensorType]
+    std: BackendData[TensorType]
 
     data_axes = EllipsisAxes()
     batch_axes = BatchAxes(None)
@@ -91,21 +95,6 @@ class StdNormalizationNode(GraphNode[TensorType], DataProcessingNode[TensorType]
         self.sub_node.input_ports[1].default = mean
         self.divide_node.input_ports[1].default = std
 
-    def to(self, device):
-        if self.state != NodeState.UNINITIALIZED:
-            self.mean = self.backend.to(self.mean, device=device)
-            self.std = self.backend.to(self.std, device=device)
-            self._set_port_values(self.mean, self.std)
-        return super().to(device)
-
-    @property
-    def memory_consumption(self) -> int:
-        total_bytes = 0
-        if self.state != NodeState.UNINITIALIZED:
-            total_bytes += self.backend.memory_consumption(self.mean)
-            total_bytes += self.backend.memory_consumption(self.std)
-        return total_bytes
-
     def forward(
         self, x: Annotated[TensorType, DataConfiguration(batch_axes, data_axes)]
     ) -> Annotated[TensorType, DataConfiguration(batch_axes, data_axes)]:
@@ -120,6 +109,8 @@ class InverseStdNormalizationNode(GraphNode[TensorType], DataProcessingNode[Tens
             the initial normalization we want to invert.
         name (str, optional): Defaults to "Inverse Std. Norm. Node".
     """
+
+    data_source_node: BackendData[StdNormalizationNode]
 
     data_axes = EllipsisAxes()
     batch_axes = BatchAxes(None)
@@ -157,12 +148,6 @@ class InverseStdNormalizationNode(GraphNode[TensorType], DataProcessingNode[Tens
     def _set_port_values(self, mean, std):
         self.add_node.input_ports[1].default = mean
         self.multiply_node.input_ports[1].default = std
-
-    def to(self, device):
-        if self.data_source_node.state != NodeState.UNINITIALIZED:
-            self.data_source_node.to(device)
-            self._set_port_values(self.data_source_node.mean, self.data_source_node.std)
-        return super().to(device)
 
     def forward(
         self, x: Annotated[TensorType, DataConfiguration(batch_axes, data_axes)]

@@ -56,11 +56,6 @@ class PointCloud(DiscreteGeometry[TensorType]):
     def cells(self) -> None:
         return None
 
-    def _move_data(self, device: Device | str) -> None:
-        self.discretization_points = self.backend.to(
-            self.discretization_points, device=device
-        )
-
     def _get_volume(self):
         bounding_box = self.bounding_box()
         side_dist = bounding_box[1::2] - bounding_box[::2]

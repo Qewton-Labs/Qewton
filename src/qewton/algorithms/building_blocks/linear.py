@@ -142,14 +142,12 @@ class Linear(GraphNode, Generic[TensorType]):
         return DC(
             self.ellipsis_axes,
             FeatureAxes(shape=(AxesDim(self.weight.shape[0]),)),
-            dtype=self.weight.backend.default_dtype,
         )
 
     def out_data_config(self):
         return DC(
             self.ellipsis_axes,
             FeatureAxes(shape=(AxesDim(self.weight.shape[1]),)),
-            dtype=self.weight.backend.default_dtype,
         )
 
     def forward(

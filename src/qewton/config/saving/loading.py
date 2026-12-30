@@ -44,6 +44,8 @@ class Deserializer:
         self.ready_to_reference: dict[int, bool] = {}
         self.id_to_obj: dict[int, Any] = {}
         self.reference_node = None  # Placeholder for a reference node, if needed
+        #: Where the loaded nodes were placed, if the file holds it.
+        self.placements: dict[Any, Any] = {}
 
     def load(self):
         """Loads the serialized data from the specified path and

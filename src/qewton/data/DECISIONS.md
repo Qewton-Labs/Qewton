@@ -18,11 +18,9 @@ Datasets are held in memory, so a batch is one gather along the first
 axis; its cost is the copy to the device, not the gather. A `DataLoader`
 returns batch i, gathers batch i+1 and starts it on its way with
 `backend.transfer.start` (backends DECISIONS), before waiting for batch i
-itself. The started batch is used if the next run asks for the same data
-set and indices, else dropped; after the last batch of a split the split
-is reshuffled at once, so the next indices are known. The order of a split
-is placed where its data gather fastest (`DataSet.placed_indices`) once
-per order, so a batch is a slice of it and no indices are copied per
+itself. Both are kept, so a repeated step gathers nothing. The order of an
+epoch is placed where its data gather fastest (`DataSet.placed_indices`)
+once per epoch, so a batch is a slice of it and no indices are copied per
 batch. Indexing GPU data with NumPy indices synchronized host and device
 on every batch. No worker processes: they pay off only for per-sample work
 (files, decoding, augmentation), which Qewton's datasets do not do.
@@ -32,6 +30,42 @@ device was tried: in TF every fresh value on a GPU waits for the device's
 queue, so it gained nothing there and would change the order's semantics
 per backend.
 
+## A batch follows from its number
+Batch n of a phase is a function of seed, phase and n,
+and step n of a graph run takes batch n. A step asked for again gives the
+same batch, a new graph starting at step n continues the data there, and
+no phase or graph changes the batches of another. A position moving
+through an order shuffled in place gives none of this: it repeats only its
+last step, and the order of all samples shares its memory with the
+splits, so shuffling it moves samples from validation into training. The
+price: the number of batches of an epoch depends on the batch size, so
+changing it in the middle of a phase lands in other epochs.
+
+The splits themselves are stored, not drawn again on load: NumPy may
+change the numbers of a seed between versions, and a sample must not
+change its split.
+
+## New data is a data set, never a node
+What is special about data is its form: what it holds and how samples are
+taken. Order, splits, parts per rank and transfers are the same for all
+data and hard to get right, so they are written once, in the `DataLoader`.
+Samples that can not share a batch (each on one of several meshes) are the
+one thing about the order that the data knows; it says so by `groups`. A
+loader per kind of data would have to override order, batch ends, counts
+and moves together.
+
+Which samples come together can also be a choice of the training (balanced
+classes, a curriculum). That is one method of the loader, `epoch_batches`,
+not a class of its own: what it needs (labels, weights) is then state of a
+node, saved and copied with it, and there is no further concept to learn.
+The price is that two such ways are combined by writing a third. It works
+on indices only, so ranks, transfers and compiled steps need nothing from
+it.
+
+Batches at the end of a group are never dropped in training: a group
+smaller than a batch would silently never be trained on. A batch with
+fewer samples than ranks raises at the first batch of the phase.
+
 ## A smaller last batch is kept in validation
 A phase has at most two batch shapes, so a compiling backend compiles once
 more, once. Padding with a mask would reach every loss node. Training
@@ -39,7 +73,7 @@ drops the last batch by default (`drop_last=True`), so it compiles once.
 
 ## Each rank takes its part of a batch
 In a run over N ranks (backends DECISIONS) a source provides the part of
-its rank (`DataNode.provide_part`, set by the placement): of n samples,
+its rank (`DataNode.provide_part`, from its placement): of n samples,
 rank r gets `n//N + (r < n%N)` consecutive ones, rank 0 first. A batch
 that does not divide by N is still divided, not held whole by every rank:
 the parts exist so that a batch need not fit one device. Means over parts

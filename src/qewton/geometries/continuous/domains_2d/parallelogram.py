@@ -11,6 +11,7 @@ from qewton.backends.base import TensorType, ComputingBackend
 from qewton.config.devices import Device, cpu
 from qewton.config.dtypes import Float32
 from qewton.backends.selection import backend_or_in_use
+from qewton.backends.moving import BackendData
 
 
 class Parallelogram(ContinuousGeometry[TensorType]):
@@ -27,6 +28,10 @@ class Parallelogram(ContinuousGeometry[TensorType]):
         backend (type[ComputingBackend[TensorType]], optional): What backend the node
             should use for computations, etc. Defaults to the backend in use.
     """
+
+    origin: BackendData[TensorType]
+    corner_1: BackendData[TensorType]
+    corner_2: BackendData[TensorType]
 
     def __init__(
         self,
@@ -135,11 +140,6 @@ class Parallelogram(ContinuousGeometry[TensorType]):
             mesh=Mesh(vertices=vertices, cells=triangles, backend=self.backend, device=device),
             discretization_of=self,
         )
-
-    def _move_data(self, device: Device | str) -> None:
-        self.origin = self.backend.to(self.origin, device=device)
-        self.corner_1 = self.backend.to(self.corner_1, device=device)
-        self.corner_2 = self.backend.to(self.corner_2, device=device)
 
     def corners_on(self, device: Device | str):
         """``(origin, corner_1, corner_2)`` on `device`, without moving the

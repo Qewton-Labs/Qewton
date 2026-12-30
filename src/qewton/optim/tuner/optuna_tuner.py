@@ -79,6 +79,7 @@ def optuna_objective(
 
     # Run evaluation
     local_trainer: Trainer = deepcopy(trainer)
+    local_trainer.reset_optimizers()  # every trial starts its optimizers anew
     if isinstance(device, str):
         local_trainer.set_device(device)
     local_trainer.set_hyperparameter(config)

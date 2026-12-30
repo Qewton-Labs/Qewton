@@ -4,7 +4,8 @@ Everything Qewton creates without a backend takes the backend in use: the
 one of the innermost `use_backend` context, else of `set_backend`. A
 traced function (`FromFunctionNode`) uses its own backend for the nodes
 created while tracing. Objects with a natural source of their backend take
-it from there (a sampler from its geometry). The backend that differs from
+it from there (a sampler from its geometry; an optimizer from its
+parameters when it is built, so it has none of its own). The backend that differs from
 the default is a subclass of `TorchBackend`, defined here (tests take
 their backends from `backend_registry`, so no other test runs over it).
 """
@@ -26,8 +27,6 @@ from qewton.config.variables import Variable
 from qewton.data.dataloaders.sampler.random_sampler import RandomUniformSampler
 from qewton.geometries.continuous.domains_1d.interval import Interval
 from qewton.graphs.control_nodes.graph_node import FromFunctionNode
-from qewton.optim import Adam
-from qewton.optim.trainer.optimizers.schedulers import StepLR
 
 
 @pytest.fixture(scope="module")
@@ -53,8 +52,6 @@ CREATED: dict[str, Callable[[], list]] = {
     "traced_function": lambda: _nodes(FromFunctionNode(lambda x: Sin()(x) * 2.0)),
     "parameter": lambda: [ParameterNode((2,))],
     "geometry_and_sampler": lambda: (lambda g: [g, RandomUniformSampler(g, n_points=4)])(Interval(X, 0.0, 1.0)),
-    "optimizer": lambda: [Adam()],
-    "scheduler": lambda: [StepLR(step_size=2, gamma=0.5)],
 }
 
 

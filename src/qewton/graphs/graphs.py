@@ -4,7 +4,7 @@ them from plain Python functions."""
 from __future__ import annotations
 from collections import deque
 from contextlib import contextmanager, ExitStack, nullcontext
-from typing import Any, Callable, Iterable, TYPE_CHECKING
+from typing import Any, Callable, Iterable, Iterator, TYPE_CHECKING
 from warnings import warn
 import inspect
 import zlib
@@ -13,7 +13,7 @@ import numpy as np
 from qewton.config.axes import FeatureAxes
 from qewton.config.data_configurations import DataConfiguration
 from qewton.config.matching import Matching
-from qewton.config.devices import DataParallel, Device
+from qewton.config.devices import DataParallel, Device, device_named
 from qewton.config.errors import DataConfigMismatchError, StructureUnknown
 from qewton.config.variables import Variable
 from qewton.config.saving.saving import Serializable, Transient
@@ -28,10 +28,14 @@ from qewton.graphs.nodes import (
 from qewton.graphs.control_nodes.data_processing_node import DataProcessingNode
 from qewton.optim.parameters.trainable_parameters import TrainableParametersCollection
 from qewton.graphs.edges import Edge
-from qewton.backends.selection import backend_of
+from qewton.graphs.node_set import NodeSet
+from qewton.backends.selection import backend_of, registered_backends
+from qewton.backends.base import Backend
+from qewton.backends.moving import moves, moving, placings
 from qewton.graphs.plan import Plan, Step, plan_steps, run_key_place, value_at
+from qewton.graphs.transfers import Transfer
 from qewton.graphs.splits import Splits
-from qewton.backends.parallel import agreed, gathered
+from qewton.backends.parallel import agreed, check_ranks, gathered
 
 if TYPE_CHECKING:
     # qewton.visualization and qewton.data.dataloaders.sampler.point_sampler
@@ -80,7 +84,7 @@ class Graph(Serializable):
     """
 
     def __init__(self):
-        self.nodes: set[Node] = set[Node]()
+        self.nodes = NodeSet()
         self.sorted_nodes: list[Node] = []
         self.graph_was_sorted = False
         self.mode = EvaluationPhase.ALWAYS
@@ -114,6 +118,15 @@ class Graph(Serializable):
         # drawn; per phase, the step of its next run.
         self._seed: int | None = None
         self._runs: dict[EvaluationPhase, int] = {}
+        # The number of moves between backends when the matching was made
+        # (see `_follow_moves`).
+        self._moves = moves()
+        # The steps before planning, the placements of their nodes when
+        # planned, and the number of nodes placed until then (see
+        # `_follow_placings`).
+        self._steps: list[Step] = []
+        self._placements: tuple = ()
+        self._placings = placings()
 
     # What a run leaves behind, rebuilt from the structure when needed.
     mode = Transient(EvaluationPhase.ALWAYS)
@@ -127,15 +140,28 @@ class Graph(Serializable):
     _compiled = Transient(False)
     #: What the last run divided across the ranks (None on one rank).
     _run_splits = Transient(None)
-    # Where it runs (`to`): environment of a run.
-    _placement = Transient(None)
+    #: What a run in each phase divides across the ranks (`splits_in`).
     _splits = Transient(factory=dict)
+    #: The moves to another backend it has followed (`_follow_moves`).
+    _moves = Transient(factory=moves)
+    _steps = Transient(factory=list)
+    _placements = Transient(())
+    _placings = Transient(factory=placings)
 
     def load(self, serializer, data_config: dict) -> None:
         super().load(serializer, data_config)
         # files saved before keys of runs
         self.__dict__.setdefault("_seed", None)
         self.__dict__.setdefault("_runs", {})
+
+    def upgrade(self, version: int) -> None:
+        """Files of version 3 and before hold the nodes in a `set`.
+
+        Args:
+            version: The format version of the file.
+        """
+        if version < 4:
+            self.nodes = NodeSet(self.nodes)
 
     def seed(self, seed: int | None) -> None:
         """Make the random nodes of the following runs draw from keys of
@@ -209,6 +235,40 @@ class Graph(Serializable):
 
     def _invalidate(self) -> None:
         self._plan = None
+
+    def _follow_moves(self) -> None:
+        """Match again if nodes moved to another backend since the last
+        matching (`Node.to`, counted by `moves`): their ports
+        resolve to the new backend, and what was planned, compiled or
+        computed before belongs to the old one."""
+        if self._moves == moves():
+            return
+        self._plan, self._values, self._kept, self._compiled = None, {}, None, False
+        self._rematch()
+        self._moves = moves()
+
+    def _follow_placings(self) -> None:
+        """Plan the steps again if nodes of them were placed elsewhere since
+        (`Node.to`, counted by `placings`): the transfers between their
+        devices are part of the plan. The matching stays valid."""
+        if self._plan is None or self._placings == placings():
+            return
+        if self._placements != tuple(step.node.placement for step in self._steps):
+            self._plan_steps()
+        self._placings = placings()
+
+    def _backends_held(self) -> set:
+        """The concrete backends of the nodes of this graph, inside
+        GraphNodes too."""
+        from qewton.graphs.control_nodes.graph_node import GraphNode
+
+        held = set()
+        for node in self.nodes:
+            if node.backend is not Backend:
+                held.add(node.backend)
+            if isinstance(node, GraphNode):
+                held |= node.inner_graph._backends_held()
+        return held
 
     # region: Places
 
@@ -296,6 +356,7 @@ class Graph(Serializable):
             if "several places" in str(error):
                 raise
             return None
+        self._follow_moves()
         if not self._matching.has_place((path, port.node)):
             self._ensure_plan()
         return self._matched_config(path, port)
@@ -423,12 +484,22 @@ class Graph(Serializable):
     def _merge_edge(self, path: tuple, edge: Edge) -> None:
         """Merge the configurations of both ends of `edge` at `path`."""
         try:
-            self._config(path, edge.from_port).merge(self._config(path, edge.to_port))
+            self._config(path, edge.from_port).merge(self._config(path, edge.to_port), edge.convert)
         except DataConfigMismatchError as error:
             raise DataConfigMismatchError(
                 f"Connection of {edge.from_port.node.name} to "
-                f"{edge.to_port.node.name} failed: {error}"
+                f"{edge.to_port.node.name} failed: {error}{self._conversion_hint(path, edge)}"
             ) from error
+
+    def _conversion_hint(self, path: tuple, edge: Edge) -> str:
+        """How to connect the ends of `edge` if they are of two backends."""
+        dtypes = {self._config(path, port).dtype for port in (edge.from_port, edge.to_port)}
+        if edge.convert or len(dtypes & {backend.default_dtype for backend in registered_backends()}) < 2:
+            return ""
+        return (
+            " They compute in two backends: move one of them (`Node.to`), or let the value be converted in "
+            "every run with `connect(..., convert=True)` or `Graph.tracker(convert=True)`."
+        )
 
     def _relate(self, path: tuple, node: Node, refine: bool) -> bool:
         """Merge the outputs of `node` at `path` with what its `relate`
@@ -486,7 +557,7 @@ class Graph(Serializable):
         """Leave the nodes, edges and configurations as they were if the
         body raises a DataConfigMismatchError. Merging can not be undone, so
         the configurations are matched again from the declarations."""
-        nodes = set(self.nodes)
+        nodes = list(self.nodes)
         incoming = {node: list(edges) for node, edges in self.incoming_edges.items()}
         outgoing = {node: list(edges) for node, edges in self.outgoing_edges.items()}
         from_outside = list(self.edges_from_outside)
@@ -547,7 +618,7 @@ class Graph(Serializable):
 
     @classmethod
     def from_function(
-        cls, func: Callable
+        cls, func: Callable, convert: bool = False
     ) -> tuple[Graph, list[list[InputPort] | InputPort], list[OutputPort | int]]:
         """Build a graph by tracking the execution of `func`.
 
@@ -558,6 +629,8 @@ class Graph(Serializable):
         Args:
             func: The function to track. Its parameters become the graph
                 inputs, its returned tracking objects the graph outputs.
+            convert: Whether the connections may lead between nodes of
+                different backends (see :meth:`connect`).
 
         Returns:
             tuple: A tuple ``(graph, input_ports, output_ports)`` of
@@ -577,7 +650,7 @@ class Graph(Serializable):
         not_used_inputs = []
         input_ports = []
         if len(sig.parameters) > 0:
-            with graph.tracker(n_tracking_vars=len(sig.parameters)) as tracking_vars:
+            with graph.tracker(n_tracking_vars=len(sig.parameters), convert=convert) as tracking_vars:
                 if isinstance(tracking_vars, TrackingObject):
                     tracking_vars = (tracking_vars,)
                 out = func(*tracking_vars)  # type: ignore
@@ -587,7 +660,7 @@ class Graph(Serializable):
                         not_used_inputs.append(i)
                 input_ports = [var.to_ports for var in tracking_vars]  # type: ignore
         else:
-            with graph.tracker():
+            with graph.tracker(convert=convert):
                 out = func()
             tracking_vars = ()
         tracking_vars_idcs = {
@@ -668,7 +741,7 @@ class Graph(Serializable):
         Raises:
             ValueError: If a cycle is detected in the graph.
         """
-        nodes = sorted(self.nodes, key=lambda node: node.node_id)
+        nodes = list(self.nodes)
         in_degree = {node: 0 for node in nodes}
         outgoing_connections = {node: [] for node in nodes}
         for node in nodes:
@@ -703,6 +776,7 @@ class Graph(Serializable):
         self,
         from_: Node | OutputPort,
         to_: Node | InputPort,
+        convert: bool = False,
     ) -> None:
         """Connect two nodes or ports within the graph.
 
@@ -714,6 +788,12 @@ class Graph(Serializable):
         Args:
             from_: The source node or output port.
             to_: The destination node or input port.
+            convert: Whether the two may compute in different backends, e.g.
+                a solver in NumPy after a model in torch. Every run then
+                converts the value, copying it between the host and a GPU
+                where needed (listed in :attr:`transfers`). False (default)
+                makes two backends an error, so no conversion happens
+                unnoticed.
 
         Raises:
             ValueError: If the numbers of ports do not match or an input port
@@ -723,6 +803,7 @@ class Graph(Serializable):
                 was: no node or edge is added.
         """
         self._check_graph_was_sorted()
+        self._follow_moves()
         self._invalidate()
 
         def get_ports(
@@ -759,7 +840,7 @@ class Graph(Serializable):
 
             # Configurations are merged
             for from_port, to_port in zip(from_ports, to_ports):
-                edge = Edge(from_port, to_port)
+                edge = Edge(from_port, to_port, convert=convert)
                 self._merge_edge((), edge)
                 self.incoming_edges[to_node].append(edge)
                 self.outgoing_edges[from_node].append(edge)
@@ -832,6 +913,7 @@ class Graph(Serializable):
                     edge.from_port,
                     edge.to_port,
                     connects_to_outside=edge.connects_to_outside,
+                    convert=edge.convert,
                 )
                 edge_mapping[edge] = new_edge
             return edge_mapping[edge]
@@ -993,7 +1075,7 @@ class Graph(Serializable):
             )
         return ports[0]
 
-    def connect_from_outside_of_graph(self, from_port: Port, to_port: InputPort):
+    def connect_from_outside_of_graph(self, from_port: Port, to_port: InputPort, convert: bool = False):
         """Connect a port outside of this graph to an input port inside it.
 
         The node of `to_port` is added to this graph. The created edge
@@ -1004,6 +1086,8 @@ class Graph(Serializable):
         Args:
             from_port: The port outside of this graph that provides the data.
             to_port: The input port that receives the data.
+            convert: Whether the two may be of different backends (see
+                :meth:`connect`).
 
         Raises:
             ValueError: If `to_port` is already connected.
@@ -1017,13 +1101,13 @@ class Graph(Serializable):
         with self._unchanged_on_mismatch():
             self.add_node(to_node, check_warning=False)
 
-            edge = Edge(from_port, to_port, connects_to_outside=True)
+            edge = Edge(from_port, to_port, connects_to_outside=True, convert=convert)
             self._merge_edge((), edge)
             self.edges_from_outside.append(edge)
             self.incoming_edges[to_node].append(edge)
             self._relate_waiting()
 
-    def connect_to_outside_of_graph(self, from_port: OutputPort, to_port: Port):
+    def connect_to_outside_of_graph(self, from_port: OutputPort, to_port: Port, convert: bool = False):
         """Connect an output port inside this graph to a port outside of it.
 
         The node of `from_port` is added to this graph; `to_port` carries the
@@ -1033,6 +1117,8 @@ class Graph(Serializable):
             from_port: The output port inside this graph that provides the
                 data.
             to_port: The port outside of this graph that receives the data.
+            convert: Whether the two may be of different backends (see
+                :meth:`connect`).
 
         Raises:
             DataConfigMismatchError: If the data configurations of the ports
@@ -1043,7 +1129,7 @@ class Graph(Serializable):
         from_node = from_port.node
         with self._unchanged_on_mismatch():
             self.add_node(from_node, check_warning=False)
-            edge = Edge(from_port, to_port, connects_to_outside=True)
+            edge = Edge(from_port, to_port, connects_to_outside=True, convert=convert)
             self._merge_edge((), edge)
             self.edges_to_outside.append(edge)
             self.outgoing_edges[from_node].append(edge)
@@ -1126,6 +1212,8 @@ class Graph(Serializable):
     # region: Planning and running
 
     def _ensure_plan(self) -> None:
+        self._follow_moves()
+        self._follow_placings()
         if self._plan is None:
             self._make_plan()
 
@@ -1135,6 +1223,19 @@ class Graph(Serializable):
         (see :class:`~qewton.graphs.plan.Plan`)."""
         self._ensure_plan()
         return self._plan
+
+    @property
+    def transfers(self) -> tuple[Transfer, ...]:
+        """The values a run copies between nodes placed on different devices,
+        in order. Each names the port of the value, the input ports that read
+        the copy (`readers`) and both devices; how long it takes is seen in a
+        profiler (`Component.TRANSFER`)::
+
+            print(*graph.transfers, sep="\\n")  # points/points → model/x: cpu → cuda:0
+
+        A gradient through a transfer takes the way back, which is not listed.
+        """
+        return self.plan.transfers
 
     def _make_plan(self) -> None:
         """Match all configurations from the declarations and list the
@@ -1149,10 +1250,20 @@ class Graph(Serializable):
         self._splits = {}
         self._rebuild(refine=True)
         inner_runs: set = set()
-        steps = self._list_steps((), inner_runs)
+        self._steps = self._list_steps((), inner_runs)
         self._inner_runs = frozenset(inner_runs)
-        self._plan = plan_steps(steps, lambda place: self._matched_config(*place))
+        self._plan_steps()
         self._key_initial_values()
+
+    def _plan_steps(self) -> None:
+        """Plan the listed steps for the placements their nodes have."""
+        self._placings = placings()
+        self._placements = tuple(step.node.placement for step in self._steps)
+        self._splits = {}
+        outside = {
+            edge.to_port: self._source((), edge.from_port) for edge in self.edges_to_outside + self.skip_connections
+        }
+        self._plan = plan_steps(self._steps, lambda place: self._matched_config(*place), outside)
 
     def _key_initial_values(self, draw: bool = False) -> None:
         """Give every node, inside GraphNodes too, the key of its initial
@@ -1221,7 +1332,8 @@ class Graph(Serializable):
             kept = frozenset(self.place_of(port) for port in keep)
         self._kept = None
         step = self._step_of(mode, step)
-        splits = self.splits_in(mode)
+        # given values, it runs as part of a node, on the rank's part of them
+        splits = self.splits_in(mode) if given is None else None
         self._values = plan.evaluate(
             {**self._values, **self._keys_of(plan, mode, step), **(given or {})}, mode,
             node_done if on_node_done else None, compiled=compiled, keep=kept, step=step,
@@ -1234,44 +1346,80 @@ class Graph(Serializable):
             self._values = {place: _constant(value) for place, value in self._values.items()}
         plan.assign_states(self._values)
 
-    def to(self, placement: Device | DataParallel) -> None:
-        """Place the nodes of this graph: on one device, or over several ranks.
+    def to(
+        self,
+        placement: Device | DataParallel | str | None = None,
+        backend: type[Backend] | None = None,
+        from_backend: type[Backend] | None = None,
+    ) -> None:
+        """Move the nodes of this graph, inside GraphNodes too, to the device
+        of `placement` and to `backend` (see :meth:`Node.to`); None keeps
+        each. Moved to another backend, the graph matches again before its
+        next run, and the values of the last run are dropped. A graph
+        holding nodes of several backends (e.g. a part computing in NumPy)
+        moves only those of `from_backend` to `backend`, so no part moves
+        unnoticed.
 
-        Placed over several ranks (:class:`~qewton.config.devices.DataParallel`),
-        every rank computes on its own device; its sources provide the
-        rank's part of their samples, and reductions over them combine
-        across the ranks (:class:`~qewton.graphs.splits.Splits`), so that
-        every rank gets the results over all samples. The graph then runs
-        in every rank, as started by `run_on_ranks` or a launcher. A
-        placement is not saved.
+        Placed (`placement` given, the graph not moved as part of a node):
+        on one device, or over several ranks. Placed over several ranks
+        (:class:`~qewton.config.devices.DataParallel`), every rank computes
+        on its own device; its sources provide the rank's part of their
+        samples, and reductions over them combine across the ranks
+        (:class:`~qewton.graphs.splits.Splits`), so that every rank gets the
+        results over all samples. The graph then runs in every rank, as
+        started by `run_on_ranks` or a launcher. A placement is not saved.
+
+        Args:
+            placement: A device, or a placement over several ranks; None
+                (default) keeps each tensor on its device.
+            backend: The backend to move to; None (default) keeps it.
+            from_backend: The backend whose nodes move to `backend`; needed
+                only if the graph holds nodes of several backends.
 
         Raises:
-            ValueError: If the number of ranks running differs from the
-                number of devices of the placement.
+            ValueError: If the graph holds nodes of several backends and
+                `from_backend` is not given; if the number of ranks running
+                differs from the number of devices of the placement.
         """
         from qewton.data.dataloaders.base import DataNode
+        from qewton.graphs.control_nodes.graph_node import GraphNode
 
-        for node in self.nodes:
-            node.to(placement.local_device)
+        if isinstance(placement, str):
+            placement = device_named(placement)
+        if backend is not None and from_backend is None:
+            held = self._backends_held()
+            if len(held) > 1:
+                names = ", ".join(sorted(b.__name__ for b in held))
+                raise ValueError(
+                    f"The graph holds nodes of {names}; give `from_backend` to say whose move."
+                )
+        with moving(self, placement, backend) as move:
+            if move is None:
+                return
+            placed_here = placement is not None and move.root is self
+            if placed_here:  # before anything moves
+                for step in self.plan.evaluations:
+                    if isinstance(step.node, DataNode):
+                        check_ranks(backend or step.node.backend, placement)
+            for node in self.nodes:
+                if backend is not None and node.backend is Backend and isinstance(node, GraphNode):
+                    node.inner_graph.to(placement, backend, from_backend)
+                    node.to(placement, backend)  # its placement; the inner graph moved already
+                elif backend is None or from_backend is None or node.backend is from_backend:
+                    node.to(placement, backend)
+            if backend is not None:
+                self._plan, self._values, self._kept, self._compiled = None, {}, None, False
+        if not placed_here:
+            return
         if placement.world > 1:  # the ranks draw from the keys of rank 0
-            for backend in {step.node.backend for step in self.plan.steps if isinstance(step.node, DataNode)}:
+            for backend in {step.node.backend for step in self.plan.evaluations if isinstance(step.node, DataNode)}:
                 self._seed = agreed(backend, self.run_seed(backend))
-        for step in self.plan.steps:
-            if isinstance(step.node, DataNode):
-                parallel = step.node.backend.parallel
-                if parallel.world() != placement.world:
-                    raise ValueError(
-                        f"The graph is placed over {placement.world} devices but runs on "
-                        f"{parallel.world()} ranks; run it on ranks (`run_on_ranks` or a launcher)."
-                    )
-                step.node.provide_part(parallel.rank() if placement.world > 1 else 0, placement.world)
-        self._placement = placement
         self._splits = {}
 
     def splits_in(self, mode: EvaluationPhase) -> Splits | None:
-        """What a run in `mode` divides across the ranks (see `to`); None on
-        one rank."""
-        if self._placement is None or self._placement.world == 1:
+        """What a run in `mode` divides across the ranks; None if no node is
+        placed over several (see :meth:`Node.placement`)."""
+        if not any(node.placement is not None and node.placement.world > 1 for node in self.nodes):
             return None
         if mode not in self._splits:
             self._splits[mode] = Splits.of(self, mode)
@@ -1299,7 +1447,7 @@ class Graph(Serializable):
         """
         self._ensure_plan()
         self._execute(mode, step=step, given={((), port): value for port, value in inputs.items()})
-        return [self._values.get(self._source((), port)) for port in outputs]
+        return [self._values.get(self._plan.outside.get(port, self._source((), port))) for port in outputs]
 
     # endregion
 
@@ -1571,8 +1719,9 @@ class Graph(Serializable):
                 factor of a space-time domain; geometries missing from it use
                 None (the coarsest mesh). Unused with plain reference data,
                 and with ``run=False`` (the last run's distance is used).
-            device: If given, every node needed for `port` is moved to this
-                device before running, and mesh-mode points are created there.
+            device: If given, every node needed for `port` computes on this
+                device, and mesh-mode points are created there; afterwards the
+                nodes are back where they were placed.
             share_scale: With `reference`, whether the reference and prediction
                 panels share one color scale. The error panel always has its
                 own scale.
@@ -1649,75 +1798,92 @@ class Graph(Serializable):
                     "reference_config is required when reference is plain "
                     "data, not a Port or a callable."
                 )
-            return self._visualize_with_reference(
-                ports[0],
-                reference,
-                error,
-                mask,
-                plot_type,
-                max_vertex_distance,
-                device,
-                share_scale,
-                color_scale,
-                controls,
-                variables,
-                prediction_config,
-                reference_config,
-                mode,
-                **plot_kwargs,
-            )
+            compared = [reference] if isinstance(reference, Port) else []
+            with self._computing_on(device, [*ports, *compared, mask]):
+                return self._visualize_with_reference(
+                    ports[0],
+                    reference,
+                    error,
+                    mask,
+                    plot_type,
+                    max_vertex_distance,
+                    device,
+                    share_scale,
+                    color_scale,
+                    controls,
+                    variables,
+                    prediction_config,
+                    reference_config,
+                    mode,
+                    **plot_kwargs,
+                )
 
         from qewton.data.dataloaders.sampler.point_sampler import discretization_mode
         from qewton.visualization.auto import AutoPlots
         from qewton.visualization.layout import auto_layout
 
         run_ports = (*ports, mask) if mask is not None else tuple(ports)
-        nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
-        if device is not None:
-            for node in nodes_to_run:
-                node.to(device)
-
-        samplers = self._samplers_on_path_to(ports)
-        combined_variable = Variable.compose(variables) if variables else None
-        value = self._shared_value(variables)
-        plots = AutoPlots(controls)
-        # The configurations are read in the mode the values were made in:
-        # in mesh mode the dims bound to the number of points of a sampler
-        # have the number of mesh points. Without running, that is the mode
-        # of the last run, mesh or sampled as usual.
-        distance = max_vertex_distance if run else self._discretization
-        mesh = (
-            discretization_mode(samplers, distance, device)
-            if distance is not None
-            else nullcontext()
-        )
-        with mesh:
-            if run:
-                self._run_nodes_needed_for(
-                    run_ports, mode=mode, discretization=max_vertex_distance
-                )
-            mask_values = self._mask_values(mask)
-
-            # Move right before plotting, not before running - the sampler(s)
-            # and model can stay on the set device
-            for sampler in samplers:
-                for sampled_geometry in sampler.sampled_geometries:
-                    sampled_geometry.to_numpy()
-
-            for p in ports:
-                data = p.node.backend.to_numpy(self.value_of(p))
-                config = self._with_named_features(p.get_data_configuration(self), p)
-                if combined_variable is not None:
-                    data, config = self._narrow_to_variable(
-                        data, config, combined_variable
+        with self._computing_on(device, run_ports):
+            samplers = self._samplers_on_path_to(ports)
+            combined_variable = Variable.compose(variables) if variables else None
+            value = self._shared_value(variables)
+            plots = AutoPlots(controls)
+            # The configurations are read in the mode the values were made in:
+            # in mesh mode the dims bound to the number of points of a sampler
+            # have the number of mesh points. Without running, that is the mode
+            # of the last run, mesh or sampled as usual.
+            distance = max_vertex_distance if run else self._discretization
+            mesh = (
+                discretization_mode(samplers, distance, device)
+                if distance is not None
+                else nullcontext()
+            )
+            with mesh:
+                if run:
+                    self._run_nodes_needed_for(
+                        run_ports, mode=mode, discretization=max_vertex_distance
                     )
-                data, config, panel_kwargs = self._with_mask(data, config, value, mask_values)
-                plots.add(
-                    data, config, plot_type, color_scale=color_scale, **panel_kwargs,
-                    **plot_kwargs,
-                )
+                mask_values = self._mask_values(mask)
+
+                # Move right before plotting, not before running - the sampler(s)
+                # and model can stay on the set device
+                for sampler in samplers:
+                    for sampled_geometry in sampler.sampled_geometries:
+                        sampled_geometry.to_numpy()
+
+                for p in ports:
+                    data = p.node.backend.to_numpy(self.value_of(p))
+                    config = self._with_named_features(p.get_data_configuration(self), p)
+                    if combined_variable is not None:
+                        data, config = self._narrow_to_variable(
+                            data, config, combined_variable
+                        )
+                    data, config, panel_kwargs = self._with_mask(data, config, value, mask_values)
+                    plots.add(
+                        data, config, plot_type, color_scale=color_scale, **panel_kwargs,
+                        **plot_kwargs,
+                    )
         plots.check_controls()
         return auto_layout(plots.plots)
+
+    @contextmanager
+    def _computing_on(self, device: Device | str | None, ports: Iterable[Port | None]) -> Iterator[None]:
+        """Inside, the nodes needed for `ports` are placed on `device`;
+        afterwards each is back where it was. None changes nothing."""
+        from qewton.graphs.control_nodes.graph_node import nodes_inside
+
+        if device is None:
+            yield
+            return
+        needed = self._nodes_needed_for({port.node for port in ports if port is not None})
+        before = [(node, node.placement) for node in nodes_inside(needed)]
+        try:
+            for node in needed:
+                node.to(device)
+            yield
+        finally:
+            for node, placement in before:
+                node.place_back(placement)
 
     def _mask_values(self, mask: Port | None) -> "tuple[np.ndarray, Variable] | None":
         """The value of the run port `mask` as numpy, with its Variable;
@@ -1860,10 +2026,6 @@ class Graph(Serializable):
 
             if callable(reference) and not isinstance(reference, Port):
                 run_ports = (port, mask) if mask is not None else (port,)
-                nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
-                if device is not None:
-                    for node in nodes_to_run:
-                        node.to(device)
 
                 samplers = self._samplers_on_path_to((port,))
                 modes.enter_context(discretization_mode(samplers, max_vertex_distance, device))
@@ -1905,10 +2067,6 @@ class Graph(Serializable):
                 )
 
                 run_ports = (port, ref_port, mask) if mask is not None else (port, ref_port)
-                nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
-                if device is not None:
-                    for node in nodes_to_run:
-                        node.to(device)
 
                 self._run_nodes_needed_for(run_ports, mode=mode)
 
@@ -1938,10 +2096,6 @@ class Graph(Serializable):
                 self._check_reference_variable(port, pred_variable, ref_variable)
 
                 run_ports = (port, mask) if mask is not None else (port,)
-                nodes_to_run = self._nodes_needed_for({p.node for p in run_ports})
-                if device is not None:
-                    for node in nodes_to_run:
-                        node.to(device)
 
                 with active_discretization_mode(samplers, ref_geometry):
                     self._run_nodes_needed_for(run_ports, mode=mode)
@@ -2106,14 +2260,14 @@ class Graph(Serializable):
                 nodes.
         """
         params_collection = TrainableParametersCollection()
-        for node in sorted(self.nodes, key=lambda node: node.node_id):
+        for node in self.nodes:
             p = node._trainable_parameters  # pylint: disable=W0212
             if not p.empty:
                 params_collection.extend(p)
         return params_collection
 
     @contextmanager
-    def tracker(self, n_tracking_vars=1):
+    def tracker(self, n_tracking_vars=1, convert: bool = False):
         """Context manager that builds this graph from node calls.
 
         While active, calling a node with :class:`TrackingObject` arguments
@@ -2125,6 +2279,9 @@ class Graph(Serializable):
         Args:
             n_tracking_vars (int, optional): The number of tracking objects to
                 yield. Default is 1.
+            convert (bool, optional): Whether the connections made may lead
+                between nodes of different backends (see :meth:`connect`).
+                Default is False.
 
         Yields:
             TrackingObject or list[TrackingObject] or None: A single tracking
@@ -2140,7 +2297,8 @@ class Graph(Serializable):
                  graph for tracking or clear the current graph before starting tracking."
             )
         prev_tracked_graph = TrackingObject.current_graph_tracked
-        TrackingObject.current_graph_tracked = self
+        prev_converting = TrackingObject.converting
+        TrackingObject.current_graph_tracked, TrackingObject.converting = self, convert
 
         if prev_tracked_graph is None:
             Node.set_tracking(True)
@@ -2152,7 +2310,7 @@ class Graph(Serializable):
             else:
                 yield
         finally:
-            TrackingObject.current_graph_tracked = prev_tracked_graph
+            TrackingObject.current_graph_tracked, TrackingObject.converting = prev_tracked_graph, prev_converting
             if TrackingObject.current_graph_tracked is None:
                 Node.set_tracking(False)
 
@@ -2199,6 +2357,8 @@ class TrackingObject:
     Attributes:
         current_graph_tracked (Graph or None): Class attribute: the graph
             currently being tracked, None outside of :meth:`Graph.tracker`.
+        converting (bool): Class attribute: whether its connections may lead
+            between backends (`convert` of :meth:`Graph.tracker`).
         last_output_port (OutputPort or None): The output port that produces
             this value.
         to_ports (list[InputPort]): For a graph input, the input ports it was
@@ -2206,6 +2366,7 @@ class TrackingObject:
     """
 
     current_graph_tracked: Graph | None = None
+    converting: bool = False
 
     def __init__(self, last_output_port: OutputPort | None = None):
         self.last_output_port: OutputPort | None = last_output_port
