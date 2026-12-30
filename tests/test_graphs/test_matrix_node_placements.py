@@ -1,4 +1,4 @@
-"""Test matrix of the placement of nodes (graphs P1): kind of node ×
+"""Test matrix of the placement of nodes (graphs RU9, RU10): kind of node ×
 placement, and graph × way of placing it over ranks.
 
 A node keeps the placement it was given; its device in this process, the

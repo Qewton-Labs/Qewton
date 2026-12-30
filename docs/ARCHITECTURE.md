@@ -95,6 +95,7 @@ How code is written: [CODE_DESIGN](CODE_DESIGN.md),
 |---|---|
 | Node | a subclass of `Node` with `forward`; its annotated signature gives the ports. Declare `properties` if it may not be compiled or repeated. See [Writing a node](../src/qewton/algorithms/README.md#writing-a-node). A plain function becomes a node with `FunctionWrappingNode`. |
 | Model | a `GraphNode`, or a function run as one |
+| Data | a `DataSet`; a source making its samples: a `DataNode`; other batches: a `DataLoader` with `epoch_batches`. See [data](../src/qewton/data/README.md#data-of-your-own) |
 | Constraint | a subclass of `Constraint`, usually also a `GraphNode`; pass it to the trainer as an objective |
 | Geometry | a subclass of `Geometry` with `_contains`, `_sample_random_uniform`, `_sample_grid`, `_create_mesh`, as far as they are needed; mark its tensors with `BackendData` |
 | Backend | a `ComputingBackend` or `DeepLearningBackend` with its parts, listed in `KNOWN_BACKENDS`; what the library lacks is declared `Unsupported` |
@@ -130,9 +131,9 @@ Proposed, not decided:
 | How do loops enter a graph? | loop nodes with an inner graph |
 | Who runs graphs without optimizing? | a *runner* as the base of the trainer |
 | What identifies the samples of a batch? | the source that drew them |
-| Is a batch a function of seed, phase and step? | yes, instead of a position in the loader |
 | Do solvers belong to nodes or to groups of nodes? | they are nodes |
 | How do problems (`problems`, on a branch) reach training? | one chain from problem to graph, one way to read data |
 | In which order do packages import? | config, backends, geometries, graphs, data, algorithms, constraints, pipelines and visualization, optim, analyzers |
+| What does "placement" mean? `problems` (on a branch) has a class `Placement` for something else | where a node computes, as here; the other gets another name |
 
-On devices and transfers: [PLAN](../src/qewton/graphs/PLAN.md).
+On devices: [several devices per rank](../src/qewton/backends/DECISIONS.md#model-parallel-training-and-later-stages-r24).

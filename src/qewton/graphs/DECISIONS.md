@@ -335,8 +335,12 @@ paid in every step.
   derivative is taken with respect to the copy if all of u depends on x
   through it, so it is computed where the model computes; else with respect to
   x itself, through the transfer, so no part of it is lost.
-- What cannot be decided is an error of the run, not of planning: `setup`
-  plans a graph before a trainer places it.
+- What cannot be decided is an error, not a guess, and an error of the run,
+  not of planning: `setup` plans a graph before a trainer places it.
+- Where a value lies is its devices and the dims divided over them, so equal
+  devices are not enough to need no transfer. The plan derives it; it is stored
+  on no node and in no declared configuration, which would tie a saved graph to
+  a machine and match anew at every move.
 - A new value of a state goes back to the device of its StateNode, whose
   placement says where the value lies.
 - A compiled region computes on one device and ends at transfers. In a
@@ -390,3 +394,7 @@ in the plan. It is on the CPU whatever the placement of the graph.
   value, as a backend may call from another thread or repeat a call.
 - Sizes of a run (a smaller last batch) come from its inputs, not from the
   matching.
+- The call may come from another thread (torch in the backward pass on a GPU,
+  TensorFlow in compiled functions). A library bound to one thread would need
+  `HostProgram` to run it in a thread of its own; not built, as no such library
+  was tried yet.

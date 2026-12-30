@@ -1,4 +1,4 @@
-"""Test matrix of transfers between devices (graphs P3 to P6): graph ×
+"""Test matrix of transfers between devices (graphs RU10): graph ×
 placement of its nodes × backend × compilation.
 
 `GRAPHS` builds the graphs, `PLACED` lists placements of their nodes with

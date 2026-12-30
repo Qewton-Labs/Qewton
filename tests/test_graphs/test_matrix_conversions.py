@@ -1,4 +1,4 @@
-"""Test matrix of edges between backends (graphs P12, P13): graph with nodes
+"""Test matrix of edges between backends (graphs RU11): graph with nodes
 computing in NumPy × backend × device × compilation.
 
 `GRAPHS` builds graphs whose nodes marked as host nodes compute in the given

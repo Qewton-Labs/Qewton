@@ -589,6 +589,10 @@ then holds the mesh and its place in it. The mesh comes with the first
 strategy that needs it; it changes `config/devices.py`, `Splits` and
 `run_on_ranks`, not the nodes.
 
+Open until then: which rank runs a node placed on a single device in a run
+over several ranks (e.g. a solver on the CPU), and how the others get its
+values. Such a graph raises.
+
 ## Future features checked against this design
 
 | Feature | Fits by |

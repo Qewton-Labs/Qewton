@@ -77,6 +77,13 @@ every run did before; the tuner resets the copy of the trainer each trial
 gets. A state that does not fit (sizes changed) raises instead of being
 dropped silently.
 
+## Without `device`, a trainer keeps the placements
+Where a node computes is said by the node. A trainer with a `device` of its
+own by default would overwrite that, and a solver placed on the CPU next to a
+model on a GPU could not be trained. `device` remains the short way to place
+everything, and the only way to have a trainer start ranks: nodes placed over
+ranks that do not run raise, as starting processes should be asked for.
+
 ## A training over several devices
 `GraphBasedTrainer(device=DataParallel([...]))` places its graphs over
 the devices (graphs RU9); the step averages the gradients (backends
@@ -88,7 +95,9 @@ DECISIONS).
   which holds the optimizer built in that process) and the results of its
   callbacks (`Callback.result`); the trainer sets up its graphs on the
   first device and takes them (`take_result`). Under a launcher the
-  trainer trains in its own process.
+  trainer trains in its own process. The nodes stay on that one device, not
+  on the placement over ranks: the ranks have ended, and a plot can read every
+  inner value without gathering it.
 - Every rank starts from the parameters of rank 0 (broadcast at the
   start), so the ranks stay equal step by step.
 - Callbacks run on every rank, in the same order at the same steps: what

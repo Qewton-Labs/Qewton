@@ -1,5 +1,5 @@
 """Test matrix of the `device` of a trainer: device given × nodes placed
-before (graphs P7). Given, it places every node; without, every node stays
+before (optim O4). Given, it places every node; without, every node stays
 where it is, and nodes never placed compute on the CPU. The devices of a
 training with several are those of `test_matrix_transfers`."""
 

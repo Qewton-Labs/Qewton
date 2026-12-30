@@ -1,4 +1,4 @@
-"""Test matrix of saved placements (graphs P8): placement × written ×
+"""Test matrix of saved placements (config V3): placement × written ×
 applied. They are written and applied only when asked."""
 
 import pytest

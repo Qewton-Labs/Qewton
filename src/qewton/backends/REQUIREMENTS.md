@@ -42,7 +42,7 @@ Status: done, partial (with the gap named), open.
 | R3 | Models with the same weights give the same output, derivatives, loss and weights after optimizer steps in every backend; training converges comparably. | Model matrix green for FCN (PINN), FNO, DeepONet. | T3 | done |
 | R4 | The backend is chosen in one place; a script differs between backends only there. | One example script per scenario S1–S3 parametrized by the backend. | T4 | done |
 | R5 | A training step costs at most 10 % more time than a native implementation in the same backend, or at most 0.2 ms more where that is larger (steps under 2 ms); its peak device memory is at most 25 % above native. L-BFGS is compared with a native L-BFGS loop. | Benchmark per backend against a hand-written native loop (T5 cases), compiled: time and peak memory per step. | T5 | done (see Measurements) |
-| R6 | Mixing backends in one graph is not supported and is found by matching the dtypes of configurations, without dedicated code. | Connecting a torch source to a TF node raises `DataConfigMismatchError`. | T6 | done |
+| R6 | Backends meet in one graph only at edges that say so (`convert=True`, graphs RU11); any other mix is found by matching the dtypes of configurations. | Connecting a torch source to a TF node raises `DataConfigMismatchError`; with `convert=True` the graph runs. | T6 | done |
 | R7 | An op or dtype a backend lacks raises `ValueError` naming backend and op, at setup where possible, else at first use; the README lists them. | Matrix entries marked unsupported raise. | T1, T2 | done |
 | R8 | Qewton imports with any subset of backends installed; the default backend is the first available. | Import with backends blocked. | T7 | done |
 | R9 | Code outside `qewton.backends` uses no backend library directly (no tensor methods like `.detach`, `.item`, `.device`). | Import scan of `src/qewton`. | T8 | done |
@@ -62,7 +62,7 @@ Status: done, partial (with the gap named), open.
 | R19 | Data reaches the device without stalling the step: the next batch is loaded and moved while the step runs. A smaller last batch costs a compiling backend one more compilation per phase. | Benchmark: the step time with data in host memory equals the step time on data already on the device. | T5 | done |
 | R20 | A node runs vectorized over members (`Vectorized`): parameters per member (ensembles) or shared, inputs per member or shared, in every backend, eager and compiled, with derivatives with respect to inputs inside. A member computes what the plain node computes with its parameters and inputs; random nodes draw different numbers per member. | Matrix against a loop over members; an ensemble of n small PINNs trains in less than n times the step of one where one model leaves the device idle. | T3, T5 | done |
 
-Not in scope: mixing deep learning backends in one graph (R6). Later: a
+Not in scope: gradients between two deep learning backends (graphs RU11). Later: a
 graph structure whose execution adds no relevant overhead over native code
 also eagerly.
 
@@ -75,7 +75,7 @@ also eagerly.
 | T3 | Model matrices: model × backend with weights from NumPy; forward, derivatives, loss, n optimizer steps; short training run; saving; custom derivatives; `Vectorized`. |
 | T4 | Example scripts S1–S3 parametrized by backend (`examples/backends`, `tests/test_examples.py`). |
 | T5 | Benchmark `tests/benchmarks/backend_steps.py`, not part of the default run: PINN (FCN, Laplacian; also with L-BFGS and as ensemble), operator learning (FNO, DeepONet, physics-informed DeepONet), large networks (MLP, also with data in host memory; CNN), each against a native implementation in the same backend. |
-| T6 | Mixing raises at connecting. |
+| T6 | Mixing raises at connecting, unless the edge converts (`tests/test_graphs/test_matrix_conversions.py`). |
 | T7 | Import with backends blocked. |
 | T8 | No backend library imported and no backend switched on outside `qewton.backends`. |
 | T9 | Parallel matrices on 2–4 CPU ranks in the normal suite (torch; JAX and TF with `--slow`) against one rank: collectives, launcher environments and failures (`tests/test_backends/test_matrix_parallel.py`), splits (`tests/test_graphs/test_matrix_splits.py`), runs and `value_of` (`test_matrix_placed_runs.py`), trainings and failing ranks (`tests/test_optim/test_matrix_placed_training.py`); on 2 GPUs with NCCL with `--slow` where a machine has them. |
